@@ -75,6 +75,19 @@ type Settings struct {
 	PairedPeerID       string            `json:"pairedPeerId,omitempty"`
 	PairedPeerName     string            `json:"pairedPeerName,omitempty"`
 	PairToken          string            `json:"pairToken,omitempty"`
+
+	// Floating lyrics: pinned above all windows, with its type, style,
+	// animation, font and text size ("" for lyrics alone, classic, slide,
+	// the app font and medium), whether its window is wide rather than
+	// narrow, and whether it hides the next line.
+	FloatingLyrics          bool   `json:"floatingLyrics,omitempty"`
+	FloatingLyricsLayout    string `json:"floatingLyricsLayout,omitempty"`
+	FloatingLyricsStyle     string `json:"floatingLyricsStyle,omitempty"`
+	FloatingLyricsAnimation string `json:"floatingLyricsAnimation,omitempty"`
+	FloatingLyricsFont      string `json:"floatingLyricsFont,omitempty"`
+	FloatingLyricsSize      string `json:"floatingLyricsSize,omitempty"`
+	FloatingLyricsWide      bool   `json:"floatingLyricsWide,omitempty"`
+	FloatingLyricsHideNext  bool   `json:"floatingLyricsHideNext,omitempty"`
 }
 
 type TrayMark string

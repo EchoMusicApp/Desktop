@@ -22,6 +22,7 @@ type desktop struct {
 	trayIcon          string
 	mini              mini
 	notch             notchWindow
+	floating          floatingLyricsWindow
 	notification      *mygo.Notification
 	trayShown         trayState
 	titleShown        string
@@ -42,6 +43,7 @@ func (d *desktop) update(fn func()) {
 		fn()
 		d.invalidateMini()
 		d.invalidateNotch()
+		d.invalidateFloatingLyrics()
 	})
 }
 
@@ -57,6 +59,7 @@ func (d *desktop) invalidate() {
 		d.win.Invalidate()
 		d.invalidateMini()
 		d.invalidateNotch()
+		d.invalidateFloatingLyrics()
 	}
 }
 
@@ -351,6 +354,7 @@ func (d *desktop) close() {
 		return
 	}
 	d.closeNotch()
+	d.closeFloatingLyrics()
 	if d.notch.unwatch != nil {
 		d.notch.unwatch()
 		d.notch.unwatch = nil
@@ -415,6 +419,7 @@ func (a *app) syncDesktop() {
 	a.desktop.setTray(a.trayEnabled(), a.settings.TrayMark, trayState{tip: a.trayTip()}, a.miniPlayer, a.setMiniShown)
 	a.desktop.setTitle(a.windowTitle())
 	a.syncNotch()
+	a.syncFloatingLyrics()
 }
 
 func (a *app) trayEnabled() bool {

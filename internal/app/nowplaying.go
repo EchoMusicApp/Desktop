@@ -90,7 +90,7 @@ func (a *app) setMiniShown(open bool) {
 }
 
 func (a *app) loadPanel() {
-	if a.notch.expanded {
+	if a.notch.expanded || (a.floatingLyricsOn() && !a.current.IsEpisode()) {
 		a.loadLyrics()
 	}
 	if !a.nowPlaying.open && !a.nowPlaying.miniOpen {

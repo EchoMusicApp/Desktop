@@ -150,6 +150,7 @@ type app struct {
 	aiFilter   aiFilterState
 	nowPlaying nowPlayingState
 	notch      notchState
+	floatUI    floatingUI
 
 	historyPath         string
 	history             []history.Entry

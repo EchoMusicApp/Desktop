@@ -1,0 +1,1167 @@
+package app
+
+import (
+	"math"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
+	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+)
+
+// Floating lyrics: a borderless window that stays above every other window
+// (games, browsers, full-screen apps) and shows the line being sung, alone
+// or in a music card, a pill or beside a turning record. The window itself
+// is invisible, and lets the mouse through but where it shows something.
+// Drag it anywhere; its position is remembered. What it shows and how is
+// chosen in Settings > Appearance > Floating lyrics.
+
+const (
+	floatLyricsMinWidth  = 200
+	floatLyricsMinHeight = 50
+	floatLyricsRadius    = 20
+	floatLyricsStateKey  = "echomusic-floating-lyrics"
+	floatControlsHeight  = 40
+	floatCardRadius      = 22
+)
+
+// floatShadow darkens the edges of the words so they stay readable over
+// any window, light or dark, with no panel behind them.
+var floatShadow = ui.RGB(0, 0, 0).Alpha(0.85)
+
+// A floatOption is one choice of a floating lyrics setting: its value in
+// settings.json ("" is the default) and its label.
+type floatOption struct{ value, label string }
+
+var (
+	floatLayouts = []floatOption{{"", "Lyrics"}, {"card", "Music card"}, {"pill", "Pill"}, {"vinyl", "Vinyl"}}
+	floatStyles  = []floatOption{
+		{"", "Classic"}, {"glow", "Glow"}, {"karaoke", "Karaoke"}, {"highlight", "Highlight"},
+		{"neon", "Neon"}, {"sunset", "Sunset"}, {"ice", "Ice"}, {"rainbow", "Rainbow"}, {"minimal", "Minimal"},
+	}
+	floatAnimations = []floatOption{
+		{"", "Slide"}, {"fade", "Fade"}, {"zoom", "Zoom"}, {"blur", "Blur"},
+		{"bounce", "Bounce"}, {"pop", "Pop"}, {"dreamy", "Dreamy"}, {"cascade", "Cascade"},
+		{"wave", "Wave"}, {"none", "None"},
+	}
+	floatFonts = []floatOption{
+		{"", "App font"}, {"serif", "Serif"}, {"elegant", "Elegant"}, {"mono", "Mono"},
+		{"typewriter", "Typewriter"}, {"display", "Display"}, {"condensed", "Condensed"},
+		{"hand", "Handwritten"}, {"script", "Script"}, {"comic", "Comic"},
+	}
+	floatSizes  = []floatOption{{"small", "Small"}, {"", "Medium"}, {"large", "Large"}, {"huge", "Huge"}}
+	floatWidths = []floatOption{{"", "Narrow"}, {"wide", "Wide"}}
+)
+
+// floatingLyricsWindow is the window, and the part of it that takes the
+// mouse.
+type floatingLyricsWindow struct {
+	win    atomic.Pointer[mygo.Window]
+	region mygo.Rectangle
+}
+
+// floatingUI is what the app keeps for the floating lyrics: the artwork it
+// shows and the settings menu that is open.
+type floatingUI struct {
+	cover, disc coverState
+	menu        string
+}
+
+func (a *app) floatingLyricsOn() bool {
+	return a.settings.FloatingLyrics
+}
+
+func (a *app) setFloatingLyrics(on bool) {
+	if a.settings.FloatingLyrics == on {
+		return
+	}
+	a.settings.FloatingLyrics = on
+	if on {
+		a.loadLyrics()
+	}
+	a.syncFloatingLyrics()
+	a.saveSettings()
+}
+
+// floatingResizable reports whether the window can be resized by hand. On
+// Windows it cannot, as its frame would show over the clear window, so its
+// size follows the settings instead.
+func floatingResizable() bool { return runtime.GOOS != "windows" }
+
+// floatingScale is how much larger than medium the text size is; the
+// window and what is in it grow with it.
+func floatingScale(size string) float32 { return floatingFontSize(size) / floatingFontSize("") }
+
+// floatingWindowSize is the window's size for a type, text size and width.
+// Narrow, the line being sung wraps onto two or three lines; wide, it
+// mostly fits on one.
+func floatingWindowSize(layout, size string, wide bool) (width, height int) {
+	narrow, long := [2]float32{340, 210}, [2]float32{640, 170}
+	switch layout {
+	case "card":
+		narrow, long = [2]float32{360, 230}, [2]float32{560, 200}
+	case "pill":
+		narrow, long = [2]float32{400, 72}, [2]float32{640, 72}
+	case "vinyl":
+		narrow, long = [2]float32{470, 180}, [2]float32{700, 180}
+	}
+	wh := narrow
+	if wide {
+		wh = long
+	}
+	k := floatingScale(size)
+	return int(wh[0] * k), int(wh[1] * k)
+}
+
+func (a *app) syncFloatingLyrics() {
+	d := a.desktop
+	if d == nil {
+		return
+	}
+	if !a.floatingLyricsOn() || d.quitting {
+		d.closeFloatingLyrics()
+		return
+	}
+	if w := d.floating.win.Load(); w != nil {
+		w.Invalidate()
+		return
+	}
+	s := &a.settings
+	width, height := floatingWindowSize(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
+	w := mygo.NewWindow(mygo.WindowOptions{
+		Title:     "Echo Music Lyrics",
+		Width:     width,
+		Height:    height,
+		MinWidth:  floatLyricsMinWidth,
+		MinHeight: floatLyricsMinHeight,
+		StateKey:  floatLyricsStateKey,
+		// On Windows a panel is a tool window, and a resizable window keeps a
+		// frame: DWM draws both as a dark box and a line over what should
+		// be clear. AlwaysOnTop and SkipTaskbar do the rest of a panel's job.
+		Panel:         runtime.GOOS == "darwin",
+		DisableResize: !floatingResizable(),
+		AlwaysOnTop:   true,
+		SkipTaskbar:   true,
+		Hidden:        true,
+		Frameless:     true,
+		Transparent:   true,
+		DisableShadow: runtime.GOOS != "darwin",
+		CornerRadius:  pick(runtime.GOOS == "darwin", floatLyricsRadius, 0), // Windows 11 outlines rounded frameless windows
+		Content:       ui.View(a.floatingLyricsView),
+	})
+	d.floating.win.Store(w)
+	borderlessFloatingLyrics(w)
+	if !floatingResizable() {
+		// The remembered size may be another type's, or from a build that
+		// could be resized.
+		w.SetSize(width, height)
+	}
+	w.OnClose(func(e *mygo.CloseEvent) {
+		if d.quitting {
+			return
+		}
+		// Closing the window (Alt+F4, its close button) turns the feature off.
+		e.PreventDefault()
+		d.update(func() { a.setFloatingLyrics(false) })
+	})
+	w.OnClosed(func() { d.floating.win.CompareAndSwap(w, nil) })
+	w.ShowInactive()
+}
+
+// fitFloatingLyrics sizes the window for a type, text size and width the
+// user just chose.
+func (a *app) fitFloatingLyrics(layout, size string, wide bool) {
+	if a.desktop == nil {
+		return
+	}
+	if w := a.desktop.floating.win.Load(); w != nil {
+		w.SetSize(floatingWindowSize(layout, size, wide))
+	}
+}
+
+func (d *desktop) closeFloatingLyrics() {
+	if d == nil {
+		return
+	}
+	if w := d.floating.win.Swap(nil); w != nil {
+		w.Destroy()
+	}
+	d.floating.region = mygo.Rectangle{}
+}
+
+func (d *desktop) invalidateFloatingLyrics() {
+	if w := d.floating.win.Load(); w != nil {
+		w.Invalidate()
+	}
+}
+
+// floatingInputRegion lets the mouse through the window but on hit, what
+// it shows, so that its invisible rest never blocks the app under it.
+func (a *app) floatingInputRegion(hit ui.Rect) {
+	d := a.desktop
+	if d == nil || hit.W <= 0 || hit.H <= 0 {
+		return
+	}
+	w := d.floating.win.Load()
+	if w == nil {
+		return
+	}
+	const pad = 6
+	x, y := int(math.Floor(float64(hit.X)))-pad, int(math.Floor(float64(hit.Y)))-pad
+	r := mygo.Rectangle{
+		X: x, Y: y,
+		Width:  int(math.Ceil(float64(hit.X+hit.W))) + pad - x,
+		Height: int(math.Ceil(float64(hit.Y+hit.H))) + pad - y,
+	}
+	if d.floating.region == r {
+		return
+	}
+	d.floating.region = r
+	w.SetInputRegion([]mygo.Rectangle{r})
+}
+
+// floatingLyricsButton is the pin toggle shown in the player bar and the
+// lyrics panel.
+func (a *app) floatingLyricsButton(c *ui.Context, key string) {
+	on := a.floatingLyricsOn()
+	label := "Pin lyrics on screen"
+	if on {
+		label = "Unpin lyrics from screen"
+	}
+	if m3.IconButton(c, m3.IconButtonSpec{
+		Icon: m3.IconPushPin, Label: label, Key: key, Toggle: true, Selected: on,
+	}).Clicked() {
+		a.setFloatingLyrics(!on)
+	}
+}
+
+func (a *app) floatingLyricsView(c *ui.Context) {
+	a.beginArtFrame()
+	base := a.resolveTheme(c)
+	seed, style := base.Seed, base.Style
+	if colour, ok := a.albumColour(); ok {
+		// The window takes the colors of the album playing, whatever colors
+		// the app has.
+		seed, style = colour, m3.Vibrant
+	} else if style == m3.Gradient {
+		style = m3.Vibrant
+	}
+	theme := *m3.New(m3.Config{Seed: seed, Mode: m3.Dark, Style: style, Font: base.Font}, true)
+	white := ui.RGB(255, 255, 255)
+	theme.Scheme.OnSurface = white
+	theme.Scheme.OnSurfaceVariant = white.Alpha(0.75)
+	m3.Provide(c, &theme)
+	// After Provide: setting the theme paints the root with its surface. The
+	// window shows nothing of its own.
+	c.Root().Background(ui.Transparent)
+	sc := theme.Scheme
+	k := floatingScale(a.settings.FloatingLyricsSize)
+	var hit ui.Element
+	switch a.settings.FloatingLyricsLayout {
+	case "card":
+		hit = a.floatingCard(c, sc, k)
+	case "pill":
+		hit = a.floatingPill(c, sc, k)
+	case "vinyl":
+		hit = a.floatingVinyl(c, sc, k)
+	default:
+		hit = a.floatingLyricsOnly(c, sc)
+	}
+	a.floatingInputRegion(hit.LayoutBounds())
+}
+
+// floatingLyricsOnly shows just the words, with the controls under them
+// while the pointer is on them.
+func (a *app) floatingLyricsOnly(c *ui.Context, sc m3.Scheme) ui.Element {
+	var group ui.Element
+	ui.Column(c.Key("float-lyrics")).Fill().Padding(10, 18).Justify(ui.Center).DragWindow().Label("Floating lyrics").Children(func() {
+		plain := a.floatingShowsPlainLyrics()
+		group = ui.Column(c.Key("float-group")).FillWidth().MinHeight(0).Shrink(1).Gap(12).DragWindow()
+		if plain {
+			group.Grow(1)
+		}
+		hovered := group.Hovered()
+		fade := floatingFade(group, hovered)
+		group.Children(func() {
+			body := ui.Column(c.Key("float-body")).FillWidth().MinHeight(0).Shrink(1).AlignItems(ui.Center)
+			if plain {
+				body.Grow(1) // plain lyrics scroll in all the room there is
+			}
+			body.Children(func() {
+				a.floatingLyricsBody(c, sc, floatBody{scale: 1, maxLines: 3, align: ui.Center, next: true})
+			})
+			a.floatingControls(c, fade, hovered, ui.Center)
+		})
+	})
+	return group
+}
+
+// floatingCard is a see-through music card: the artwork, title and artist,
+// the lyrics and how far the song has played.
+func (a *app) floatingCard(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
+	white := sc.OnSurface
+	card := ui.Column(c.Key("float-card")).Fill().Padding(14*k, 16*k).Gap(10 * k).Radius(floatCardRadius).Clip().
+		DragWindow().Label("Floating music card")
+	floatingSurface(card, sc, floatCardRadius)
+	if a.player.Playing() {
+		c.After(250 * time.Millisecond) // the progress moves on
+	}
+	hovered := card.Hovered()
+	card.Children(func() {
+		ui.Row(c.Key("card-head")).FillWidth().Shrink(0).Gap(12 * k).AlignItems(ui.Center).Children(func() {
+			art := 52 * k
+			a.floatingArt(c, &a.floatUI.cover, art, 12*k)
+			title, artist := a.floatingTitle()
+			ui.Column(c.Key("card-title")).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, title).FontSize(15 * k).FontWeight(700).TextColor(white).SingleLine()
+				if artist != "" {
+					ui.Text(c, artist).FontSize(12.5 * k).TextColor(white.Alpha(0.7)).SingleLine()
+				}
+			})
+			a.floatingCorner(c, sc, hovered)
+		})
+		ui.Column(c.Key("card-lyrics")).FillWidth().Grow(1).MinHeight(0).Justify(ui.Center).Children(func() {
+			a.floatingLyricsBody(c, sc, floatBody{scale: 0.78, maxLines: 2, align: ui.Start, next: true})
+		})
+		a.floatingProgress(c, sc, k)
+	})
+	return card
+}
+
+// floatingPill is a capsule with the artwork and the line being sung, as
+// small as the lyrics get.
+func (a *app) floatingPill(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
+	pill := ui.Row(c.Key("float-pill")).Fill().Padding(6*k, 12*k, 6*k, 6*k).Gap(10 * k).AlignItems(ui.Center).
+		Radius(m3.Full).Clip().DragWindow().Label("Floating lyrics pill")
+	floatingSurface(pill, sc, m3.Full)
+	hovered := pill.Hovered()
+	pill.Children(func() {
+		art := 46 * k
+		a.floatingArt(c, &a.floatUI.cover, art, art/2)
+		ui.Column(c.Key("pill-lyrics")).Grow(1).Basis(0).MinWidth(0).FillHeight().Justify(ui.Center).Children(func() {
+			a.floatingLyricsBody(c, sc, floatBody{scale: 0.62, maxLines: 1, align: ui.Start})
+		})
+		a.floatingCorner(c, sc, hovered)
+	})
+	return pill
+}
+
+// floatingVinyl turns the artwork on a record while the song plays, with
+// the lyrics beside it.
+func (a *app) floatingVinyl(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
+	white := sc.OnSurface
+	row := ui.Row(c.Key("float-vinyl")).Fill().Padding(10*k, 16*k).Gap(16 * k).AlignItems(ui.Center).
+		DragWindow().Label("Floating lyrics record")
+	hovered := row.Hovered()
+	fade := floatingFade(row, hovered)
+	row.Children(func() {
+		a.floatingDisc(c, 160*k)
+		ui.Column(c.Key("vinyl-text")).Grow(1).Basis(0).MinWidth(0).Gap(6 * k).Justify(ui.Center).Children(func() {
+			title, artist := a.floatingTitle()
+			if artist != "" {
+				title += " · " + artist
+			}
+			ui.Text(c, title).FontSize(12*k).FontWeight(600).TextColor(white.Alpha(0.75)).
+				TextShadow(0, 1, 4, floatShadow).SingleLine()
+			a.floatingLyricsBody(c, sc, floatBody{scale: 0.8, maxLines: 2, align: ui.Start, next: true})
+			a.floatingControls(c, fade, hovered, ui.Start)
+		})
+	})
+	return row
+}
+
+// floatingDisc is a record of diameter d with the artwork as its label,
+// turning at 33⅓ rpm while the song plays.
+func (a *app) floatingDisc(c *ui.Context, d float32) {
+	white, vinyl := ui.RGB(255, 255, 255), ui.RGB(17, 17, 19)
+	angle := float32(math.Mod(a.playbackPosition().Seconds()*200, 360))
+	if a.player.Playing() {
+		c.AnimationFrame()
+	}
+	ui.Box(c.Key("vinyl-wrap")).Size(d, d).Shrink(0).Children(func() {
+		ui.Box(c.Key("vinyl-disc")).Size(d, d).Radius(d/2).Clip().Center().Background(vinyl).
+			TransformOrigin(0.5, 0.5).Rotate(angle).Children(func() {
+			for i, f := range []float32{0.94, 0.84, 0.74, 0.64} { // the grooves
+				ring := d * f
+				ui.Box(c.Key(i)).Absolute().Left((d-ring)/2).Top((d-ring)/2).Size(ring, ring).Radius(ring/2).
+					Border(1, white.Alpha(0.07)).PassThrough()
+			}
+			label := d * 0.46
+			a.playerArtwork(&a.floatUI.disc, c, a.current.Thumbnail, 256, label, label/2)
+			ui.Box(c.Key("hole")).Absolute().Left(d/2-4).Top(d/2-4).Size(8, 8).Radius(4).Background(vinyl).PassThrough()
+		})
+		// A light that stays where it is as the record turns under it.
+		ui.Box(c.Key("vinyl-sheen")).Absolute().Left(0).Top(0).Size(d, d).Radius(d/2).
+			Gradient(white.Alpha(0.12), ui.Transparent, 135).PassThrough()
+	})
+}
+
+// albumColour is the color of the playing song's artwork, once it is known.
+func (a *app) albumColour() (ui.Color, bool) {
+	if a.thumbs == nil || a.current.Thumbnail == "" {
+		return ui.Color{}, false
+	}
+	colour, has, _ := a.thumbs.Colour(a.current.Thumbnail)
+	return colour, has
+}
+
+// floatingSurface paints a card or pill in the colors of the album, from a
+// glow at the corner of its artwork to dark, and glides to the next
+// album's as the song changes.
+func floatingSurface(e ui.Element, sc m3.Scheme, radius float32) {
+	glide := ui.Animation{Duration: 700 * time.Millisecond, Ease: ui.EaseInOut, Oklab: true}
+	tint := e.AnimateColor("tint", sc.PrimaryContainer.Alpha(0.8), glide)
+	glow := e.AnimateColor("glow", sc.Primary.Alpha(0.4), glide)
+	edge := e.AnimateColor("edge", sc.Primary.Alpha(0.22), glide)
+	e.Gradient(tint, ui.RGB(10, 10, 14).Alpha(0.74), 135).Border(1, edge)
+	e.Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Clip(r, min(radius, r.H/2), func() {
+			p.FillRadialGradient(r, ui.RadialGradient{
+				Center: ui.Point{X: 0.1, Y: 0.15},
+				Radius: r.W * 0.7,
+				Oklab:  true,
+				Stops: []ui.GradientStop{
+					{Color: glow, At: 0},
+					{Color: ui.Transparent, At: 1},
+				},
+			}, 0)
+		})
+	})
+}
+
+func (a *app) floatingTitle() (title, artist string) {
+	if a.current.VideoID == "" {
+		return "Nothing playing", ""
+	}
+	return a.current.Title, shownArtist(a.current)
+}
+
+// floatingArt is the artwork; clicking it brings Echo Music back.
+func (a *app) floatingArt(c *ui.Context, st *coverState, size, radius float32) {
+	b := ui.ButtonBase(c.Key("float-art")).Size(size, size).Shrink(0).Radius(radius).
+		Label("Open Echo Music").Tooltip("Open Echo Music").Cursor(ui.CursorPointer)
+	b.Children(func() {
+		a.playerArtwork(st, c, a.current.Thumbnail, 192, size, radius)
+	})
+	if b.Clicked() && a.desktop != nil {
+		a.desktop.bringToFront()
+	}
+}
+
+// floatingProgress is how far the song has played, as a thin bar over the
+// times.
+func (a *app) floatingProgress(c *ui.Context, sc m3.Scheme, k float32) {
+	white := sc.OnSurface
+	pos := a.playbackPosition()
+	done := float32(0)
+	if a.total > 0 {
+		done = float32(min(max(pos.Seconds()/a.total.Seconds(), 0), 1))
+	}
+	ui.Column(c.Key("float-progress")).FillWidth().Shrink(0).Gap(4).Children(func() {
+		ui.Row(c.Key("float-track")).FillWidth().Height(4).Radius(2).Clip().Background(white.Alpha(0.18)).Children(func() {
+			ui.Box(c.Key("played")).Grow(done).Basis(0).FillHeight().Background(sc.Primary)
+			ui.Box(c.Key("unplayed")).Grow(1 - done).Basis(0)
+		})
+		ui.Row(c.Key("float-times")).FillWidth().Justify(ui.SpaceBetween).Children(func() {
+			end := "--:--"
+			if a.total > 0 {
+				end = clock(a.total)
+			}
+			for _, s := range []string{clock(pos), end} {
+				ui.Text(c, s).FontSize(10 * k).TextColor(white.Alpha(0.6)).FontFeatures("tnum").SingleLine()
+			}
+		})
+	})
+}
+
+func floatingFade(e ui.Element, hovered bool) float32 {
+	return e.AnimateTo("controls", pick[float32](hovered, 1, 0), ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseInOut, NonMotion: true})
+}
+
+// floatingControls are the playback controls under the lyrics, shown while
+// the pointer is on them. They keep their room while hidden so the words
+// do not jump.
+func (a *app) floatingControls(c *ui.Context, opacity float32, hovered bool, align ui.Align) {
+	ui.Row(c.Key("float-controls")).AlignSelf(align).Shrink(0).Height(floatControlsHeight).
+		Gap(2).Padding(0, 6).Radius(m3.Full).AlignItems(ui.Center).
+		Background(ui.RGB(10, 10, 12).Alpha(0.78)).Opacity(opacity).Disabled(!hovered).Children(func() {
+		a.floatingTransport(c)
+		if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconOpenInNew, Label: "Open Echo Music", Size: m3.ExtraSmall32, Key: "float-open"}).Clicked() && a.desktop != nil {
+			a.desktop.bringToFront()
+		}
+		a.floatingCloseButton(c)
+	})
+}
+
+// floatingCorner shows playback bars in a card or pill, and the controls
+// in their place while the pointer is on it.
+func (a *app) floatingCorner(c *ui.Context, sc m3.Scheme, hovered bool) {
+	ui.Row(c.Key("float-corner")).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
+		switch {
+		case hovered:
+			a.floatingTransport(c)
+			a.floatingCloseButton(c)
+		case a.current.VideoID != "":
+			notchBars(c, a.player.Playing() && a.playErr == "", sc.Primary)
+		}
+	})
+}
+
+func (a *app) floatingCloseButton(c *ui.Context) {
+	if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconClose, Label: "Unpin lyrics", Size: m3.ExtraSmall32, Key: "float-close"}).Clicked() {
+		a.setFloatingLyrics(false)
+	}
+}
+
+func (a *app) floatingTransport(c *ui.Context) {
+	if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconPrevious, Label: "Previous", Size: m3.ExtraSmall32, Key: "float-previous"}).Clicked() {
+		a.previous()
+	}
+	loading := a.loading()
+	icon, label := m3.IconPlay, "Play"
+	if loading {
+		label = "Loading"
+	} else if a.player.Playing() {
+		icon, label = m3.IconPause, "Pause"
+	}
+	if m3.IconButton(c, m3.IconButtonSpec{Icon: icon, Label: label, Size: m3.ExtraSmall32, Loading: loading, Key: "float-play-pause"}).Clicked() {
+		a.togglePlay()
+	}
+	if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconNext, Label: "Next", Size: m3.ExtraSmall32, Key: "float-next"}).Clicked() {
+		a.advance()
+	}
+}
+
+// floatingShowsPlainLyrics reports whether the window shows lyrics without
+// timing, which scroll.
+func (a *app) floatingShowsPlainLyrics() bool {
+	l := &a.nowPlaying.lyrics
+	return a.current.VideoID != "" && !a.current.IsEpisode() && !l.load.busy() &&
+		l.videoID == a.current.VideoID && l.err == "" && len(l.synced) == 0
+}
+
+// textShadow is a text shadow that can be given both to an element and to
+// a span; its zero value casts none.
+type textShadow struct {
+	x, y, blur float32
+	color      ui.Color
+}
+
+func (s textShadow) span() ui.TextShadow { return ui.NewTextShadow(s.x, s.y, s.blur, s.color) }
+
+func (s textShadow) apply(t ui.Element, scale float32) {
+	if s.color.A > 0 {
+		t.TextShadow(s.x*scale, s.y*scale, s.blur*scale, s.color)
+	}
+}
+
+// floatLook is how a style draws the words.
+type floatLook struct {
+	sung, unsung ui.Color   // words sung so far (or a whole line) and the rest
+	shadow       textShadow // the words not being sung
+	sungShadow   textShadow // the word being sung, or a line without word timing
+	highlight    ui.Color   // a pill behind the word being sung
+	onHighlight  ui.Color   // the word in the pill
+	rainbow      bool       // every word its own color, the colors flowing
+	weight       int
+}
+
+func floatingLook(style string, sc m3.Scheme) floatLook {
+	white, black := ui.RGB(255, 255, 255), ui.RGB(0, 0, 0)
+	dark := textShadow{0, 2, 8, floatShadow}
+	glow := func(c ui.Color, blur float32) textShadow { return textShadow{0, 0, blur, c} }
+	look := floatLook{sung: white, unsung: white.Alpha(0.55), shadow: dark, sungShadow: dark, weight: 800}
+	switch style {
+	case "glow":
+		look.unsung = white.Alpha(0.5)
+		look.sungShadow = glow(sc.Primary.Alpha(0.95), 18)
+	case "karaoke":
+		look.sung, look.unsung = sc.Primary, white.Alpha(0.95)
+	case "highlight":
+		look.highlight, look.onHighlight = sc.Primary, sc.OnPrimary
+	case "neon":
+		look.sung, look.unsung = sc.Primary, sc.Primary.Alpha(0.45)
+		look.shadow, look.sungShadow = glow(sc.Primary.Alpha(0.9), 14), glow(sc.Primary, 24)
+		look.weight = 700
+	case "sunset":
+		look.sung, look.unsung = ui.RGB(255, 200, 96), white.Alpha(0.6)
+		look.sungShadow = glow(ui.RGB(255, 112, 48).Alpha(0.95), 20)
+	case "ice":
+		look.sung, look.unsung = ui.RGB(186, 236, 255), white.Alpha(0.55)
+		look.sungShadow = glow(ui.RGB(64, 190, 255).Alpha(0.95), 18)
+	case "rainbow":
+		look.rainbow = true
+	case "minimal":
+		look.unsung = white.Alpha(0.4)
+		look.shadow = textShadow{0, 1, 3, black.Alpha(0.55)}
+		look.sungShadow = look.shadow
+		look.weight = 500
+	}
+	return look
+}
+
+// spans returns the words of a line in the look: the words sung so far
+// lit, the one being sung in its own shadow or pill, and the rest dim. A
+// line without word timing is lit whole, a span for each word, so that its
+// words can come in one by one too.
+func (look floatLook) spans(line lyrics.Line, index int, at time.Duration) []ui.Span {
+	type word struct {
+		text  string
+		state int // -1 sung, 0 being sung, 1 not yet
+	}
+	var words []word
+	whole := len(line.Words) == 0
+	if whole {
+		text := line.Text
+		if strings.TrimSpace(text) == "" {
+			text = "♪"
+		}
+		fields := strings.Fields(text)
+		for i, f := range fields {
+			if i < len(fields)-1 {
+				f += " "
+			}
+			words = append(words, word{f, 0})
+		}
+	} else {
+		sung := lyrics.IndexWordAt(line.Words, at)
+		for i, w := range line.Words {
+			state := 1
+			switch {
+			case i < sung:
+				state = -1
+			case i == sung:
+				state = 0
+			}
+			words = append(words, word{w.Text, state})
+		}
+	}
+	spans := make([]ui.Span, 0, len(words)+1)
+	for i, w := range words {
+		color, shadow := look.unsung, look.shadow
+		switch w.state {
+		case -1:
+			color = look.sung
+		case 0:
+			color, shadow = look.sung, look.sungShadow
+		}
+		if look.rainbow {
+			hue := rainbow(float64(index*47+i*36) + at.Seconds()*24)
+			color = hue
+			if w.state > 0 {
+				color = hue.Alpha(0.5)
+			}
+			if w.state == 0 {
+				shadow = textShadow{0, 0, 16, hue}
+			}
+		}
+		if w.state == 0 && !whole && look.highlight.A > 0 {
+			// The pill hugs the word, not the space after it.
+			text := strings.TrimRight(w.text, " ")
+			spans = append(spans, ui.Span{Text: text, Color: look.onHighlight, Background: look.highlight, Radius: 8, PaddingY: 2})
+			if rest := w.text[len(text):]; rest != "" {
+				spans = append(spans, ui.Span{Text: rest})
+			}
+			continue
+		}
+		spans = append(spans, ui.Span{Text: w.text, Color: color, Shadow: shadow.span()})
+	}
+	return spans
+}
+
+// style gives text the look's font and weight, at scale times the size for
+// the smaller lines.
+func (look floatLook) style(t ui.Element, font floatFont, size, scale float32) {
+	weight := look.weight
+	if scale < 1 {
+		weight = max(weight-200, 400)
+	}
+	if font.maxWeight > 0 {
+		weight = min(weight, font.maxWeight)
+	}
+	t.FontSize(size * scale).FontWeight(weight)
+	if font.family != "" {
+		t.Font(font.family)
+	}
+}
+
+// rainbow is a bright color of the hue h, in degrees.
+func rainbow(h float64) ui.Color {
+	const s, v = 0.5, 1.0
+	h = math.Mod(h, 360)
+	if h < 0 {
+		h += 360
+	}
+	chroma := v * s
+	x := chroma * (1 - math.Abs(math.Mod(h/60, 2)-1))
+	var r, g, b float64
+	switch {
+	case h < 60:
+		r, g = chroma, x
+	case h < 120:
+		r, g = x, chroma
+	case h < 180:
+		g, b = chroma, x
+	case h < 240:
+		g, b = x, chroma
+	case h < 300:
+		r, b = x, chroma
+	default:
+		r, b = chroma, x
+	}
+	m := v - chroma
+	channel := func(c float64) uint8 { return uint8(math.Round((c + m) * 255)) }
+	return ui.RGB(channel(r), channel(g), channel(b))
+}
+
+// floatFont is a font for the lyrics: families to try in order, the
+// Windows one, then the macOS one, then others, and the heaviest weight
+// the font has, so that it is not made bold by smearing; 0 for no limit.
+type floatFont struct {
+	family    string
+	maxWeight int
+}
+
+func floatingFont(name string) floatFont {
+	switch name {
+	case "serif":
+		return floatFont{"Georgia, Times New Roman, serif", 700}
+	case "elegant":
+		return floatFont{"Palatino Linotype, Didot, Palatino, Book Antiqua, serif", 700}
+	case "mono":
+		return floatFont{"Cascadia Mono, Consolas, Menlo, monospace", 700}
+	case "typewriter":
+		return floatFont{"Courier New, American Typewriter, Courier, monospace", 700}
+	case "display":
+		return floatFont{"Impact, Haettenschweiler, Arial Black", 400}
+	case "condensed":
+		return floatFont{"Bahnschrift Condensed, Bahnschrift, Avenir Next Condensed, Arial Narrow", 700}
+	case "hand":
+		return floatFont{"Ink Free, Marker Felt, Segoe Print", 400}
+	case "script":
+		return floatFont{"Segoe Script, Snell Roundhand, Brush Script MT", 700}
+	case "comic":
+		return floatFont{"Comic Sans MS, Chalkboard SE, Comic Neue", 700}
+	}
+	return floatFont{}
+}
+
+// floatingTransition is how a new line comes in and the old one goes.
+func floatingTransition(animation string) ui.ElementTransition {
+	t := ui.ElementTransition{Duration: 320 * time.Millisecond, Ease: ui.EaseOut, Position: true}
+	switch animation {
+	case "fade":
+		t.Duration = 420 * time.Millisecond
+		t.Enter, t.Exit = &ui.Motion{}, &ui.Motion{}
+	case "zoom":
+		t.Enter, t.Exit = &ui.Motion{Scale: 0.8}, &ui.Motion{Scale: 1.15}
+	case "blur":
+		t.Duration = 380 * time.Millisecond
+		t.Enter, t.Exit = &ui.Motion{Blur: 10}, &ui.Motion{Blur: 10}
+	case "bounce":
+		t = m3.SpatialFast.Motion()
+		t.Position = true
+		t.Enter, t.Exit = &ui.Motion{Y: 28, Scale: 0.9}, &ui.Motion{Y: -12}
+	case "pop": // springs up from small, and bursts on its way out
+		t = m3.Spring{Stiffness: 520, Damping: 0.5}.Motion()
+		t.Position = true
+		t.Enter, t.Exit = &ui.Motion{Scale: 0.55}, &ui.Motion{Scale: 1.25, Blur: 6}
+		t.ExitDuration = 180 * time.Millisecond
+	case "dreamy": // slow, out of focus
+		t.Duration = 650 * time.Millisecond
+		t.Ease = ui.EaseInOut
+		t.Enter, t.Exit = &ui.Motion{Blur: 14, Scale: 1.08}, &ui.Motion{Blur: 14, Scale: 0.94}
+	case "none":
+		t.Duration = -1
+	default: // slide: the lines roll up
+		t.Enter, t.Exit = &ui.Motion{Y: 18}, &ui.Motion{Y: -18}
+	}
+	return t
+}
+
+// floatWordTransition is how the i-th word of a new line comes in for the
+// animations that bring the words in one after another; the old line goes
+// all at once.
+func floatWordTransition(i int, wave bool) ui.ElementTransition {
+	delay := time.Duration(i) * 45 * time.Millisecond
+	if wave { // each word springs up from below
+		return ui.ElementTransition{
+			Animation:    &ui.Animation{Spring: ui.SpringOptions{Duration: 560 * time.Millisecond, Bounce: 0.45}, Delay: delay},
+			Position:     true,
+			Enter:        &ui.Motion{Y: 22, Scale: 0.85},
+			Exit:         &ui.Motion{Y: -10},
+			ExitDuration: 160 * time.Millisecond,
+			ExitDelay:    -1,
+		}
+	}
+	// cascade: each word comes into focus
+	return ui.ElementTransition{
+		Animation:    &ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.EaseOut, Delay: delay},
+		Position:     true,
+		Enter:        &ui.Motion{Y: 6, Blur: 8},
+		Exit:         &ui.Motion{Blur: 6},
+		ExitDuration: 160 * time.Millisecond,
+		ExitDelay:    -1,
+	}
+}
+
+func floatingFontSize(size string) float32 {
+	switch size {
+	case "small":
+		return 20
+	case "large":
+		return 34
+	case "huge":
+		return 44
+	}
+	return 26
+}
+
+// Keys of the lines and words, of types of their own so that the line being
+// sung never takes the key the next line had: it would move up rather than
+// come in as its animation says.
+type (
+	floatLineKey struct {
+		line int
+		next bool
+	}
+	floatWordKey struct{ line, word int }
+)
+
+// floatBody is how a type shows the lyrics: at scale times the text size,
+// the line being sung in up to maxLines lines, aligned so, and the next
+// line under it if next.
+type floatBody struct {
+	scale    float32
+	maxLines int
+	align    ui.Align
+	next     bool
+}
+
+func (a *app) floatingLyricsBody(c *ui.Context, sc m3.Scheme, o floatBody) {
+	l := &a.nowPlaying.lyrics
+	white := sc.OnSurface
+	look := floatingLook(a.settings.FloatingLyricsStyle, sc)
+	font := floatingFont(a.settings.FloatingLyricsFont)
+	size := floatingFontSize(a.settings.FloatingLyricsSize) * o.scale
+	dim := func(msg string) {
+		ui.Text(c, msg).FontSize(max(13, 15*o.scale)).FontWeight(600).TextColor(white.Alpha(0.8)).TextShadow(0, 1, 6, floatShadow).
+			TextAlign(o.align).MaxLines(min(2, o.maxLines)).FillWidth()
+	}
+	switch {
+	case a.current.VideoID == "":
+		dim("Play a song to see its lyrics here")
+	case a.current.IsEpisode():
+		dim("Lyrics aren't available for podcasts")
+	case l.load.busy() || l.videoID != a.current.VideoID && l.err == "":
+		m3.LoadingIndicatorIn(c, 24, white).Label("Loading lyrics")
+	case l.err != "":
+		dim(l.err)
+		if l.videoID == "" && o.maxLines > 1 {
+			if m3.Button(c, m3.ButtonSpec{Label: "Retry", Size: m3.ExtraSmall32, Kind: m3.TextOnly, Key: "float-retry"}).Clicked() {
+				a.loadLyrics()
+			}
+		}
+	case len(l.synced) > 0:
+		at := a.playbackPosition()
+		if a.player.Playing() {
+			c.AnimationFrame()
+		}
+		now := lyrics.IndexAt(l.synced, at)
+		line, _ := lineAt(l.synced, now)
+		end := line.At + 4*time.Second
+		if next, ok := lineAt(l.synced, now+1); ok {
+			end = next.At
+		}
+		progress := lineProgress(line, end, at)
+		animation := a.settings.FloatingLyricsAnimation
+		ui.Column(c.Key(l.videoID)).FillWidth().AlignItems(o.align).Gap(6 * o.scale).Children(func() {
+			switch animation {
+			case "cascade", "wave":
+				words := func() ui.Element {
+					return floatingWords(c, line, now, at, look, font, size, o, animation == "wave")
+				}
+				if o.maxLines == 1 {
+					floatingTicker(c, progress, words)
+				} else {
+					words()
+				}
+			default:
+				ui.Column(c.Key(floatLineKey{line: now})).FillWidth().AlignItems(o.align).Transition(floatingTransition(animation)).Children(func() {
+					floatingLine(c, line, now, at, look, font, size, o, progress)
+				})
+			}
+			if !o.next || a.settings.FloatingLyricsHideNext {
+				return
+			}
+			next, ok := lineAt(l.synced, now+1)
+			if !ok || strings.TrimSpace(next.Text) == "" {
+				return
+			}
+			fade := ui.ElementTransition{Duration: 300 * time.Millisecond, Enter: &ui.Motion{}}
+			ui.Column(c.Key(floatLineKey{line: now + 1, next: true})).FillWidth().AlignItems(o.align).Transition(fade).Children(func() {
+				t := ui.Text(c, next.Text).TextColor(look.unsung).TextAlign(o.align).SingleLine().FillWidth()
+				look.style(t, font, size, 0.58)
+				look.shadow.apply(t, 0.6)
+			})
+		})
+	default:
+		// Only plain lyrics: let the user scroll through them.
+		ui.Scroll(c.Key("float-static")).Grow(1).MinHeight(0).FillWidth().Children(func() {
+			t := ui.Text(c, l.text).LineHeight(1.45).TextColor(look.sung).TextAlign(o.align).FillWidth()
+			look.style(t, font, size, 0.6)
+			look.shadow.apply(t, 0.7)
+		})
+	}
+}
+
+// floatingLine draws the line being sung as one text, word by word when
+// the lyrics time each word. In one line of room, it slides along as it is
+// sung, progress of the way through it.
+func floatingLine(c *ui.Context, line lyrics.Line, index int, at time.Duration, look floatLook, font floatFont, size float32, o floatBody, progress float32) {
+	text := func() ui.Element {
+		t := ui.RichText(c.Key("float-line"), look.spans(line, index, at)...)
+		look.style(t, font, size, 1)
+		return t.LineHeight(1.25).TextAlign(o.align)
+	}
+	if o.maxLines == 1 {
+		floatingTicker(c, progress, text)
+		return
+	}
+	text().MaxLines(o.maxLines).FillWidth()
+}
+
+// floatingWords draws the line being sung with each word its own element,
+// for the animations that bring the words in one after another. The row
+// stays from line to line, so that the words of each new line come into it.
+// Words never shrink: in a row too narrow for them, each would end in "…".
+func floatingWords(c *ui.Context, line lyrics.Line, index int, at time.Duration, look floatLook, font floatFont, size float32, o floatBody, wave bool) ui.Element {
+	row := ui.Row(c.Key("float-words")).Justify(o.align).AlignItems(ui.Center).Gap(size * 0.24)
+	if o.maxLines > 1 {
+		row.FillWidth().Wrap()
+	}
+	row.Children(func() {
+		for i, word := range floatWordGroups(look.spans(line, index, at)) {
+			t := ui.RichText(c.Key(floatWordKey{index, i}), word...)
+			look.style(t, font, size, 1)
+			t.LineHeight(1.2).Shrink(0).Transition(floatWordTransition(i, wave))
+		}
+	})
+	return row
+}
+
+// floatingTicker shows a line in one line of room. A line too long for it
+// slides along as it is sung, progress of the way through, keeping the
+// words being sung in the middle of the room; a line that fits stays put.
+func floatingTicker(c *ui.Context, progress float32, content func() ui.Element) {
+	// Room above and below, outside the layout, for glows and shadows,
+	// which the clip would cut off.
+	const halo = 14
+	view := ui.Row(c.Key("float-ticker")).FillWidth().Padding(halo, 0).Margin(-halo, 0).Clip().AlignItems(ui.Center)
+	room := view.LayoutBounds().W
+	view.Children(func() {
+		line := content().Shrink(0)
+		if width := line.LayoutBounds().W; room > 0 && width > room {
+			line.Translate(-min(max(progress*width-room/2, 0), width-room), 0)
+		}
+	})
+}
+
+// lineProgress is how far through a line the singing is at, from 0 to 1:
+// by the letters of the words sung, and of the one being sung by its time,
+// when the lyrics time each word; else by the time until the next line,
+// which starts at end.
+func lineProgress(line lyrics.Line, end, at time.Duration) float32 {
+	fraction := func(from, to time.Duration) float64 {
+		if to <= from {
+			return 1
+		}
+		return min(max(float64(at-from)/float64(to-from), 0), 1)
+	}
+	words := line.Words
+	if len(words) == 0 {
+		return float32(fraction(line.At, end))
+	}
+	i := lyrics.IndexWordAt(words, at)
+	if i < 0 {
+		return 0
+	}
+	total, before := 0, 0
+	for j, w := range words {
+		n := utf8.RuneCountInString(w.Text)
+		total += n
+		if j < i {
+			before += n
+		}
+	}
+	if total == 0 {
+		return 0
+	}
+	wordEnd := end
+	if i+1 < len(words) {
+		wordEnd = words[i+1].At
+	}
+	sung := float64(before) + fraction(words[i].At, wordEnd)*float64(utf8.RuneCountInString(words[i].Text))
+	return float32(sung / float64(total))
+}
+
+// floatWordGroups gathers spans into the words on screen: syllables timed
+// apart stay together until a space. The spaces go, as the row spaces the
+// words.
+func floatWordGroups(spans []ui.Span) [][]ui.Span {
+	var groups [][]ui.Span
+	var word []ui.Span
+	flush := func() {
+		if len(word) > 0 {
+			groups = append(groups, word)
+			word = nil
+		}
+	}
+	for _, s := range spans {
+		if strings.HasPrefix(s.Text, " ") {
+			flush()
+		}
+		end := strings.HasSuffix(s.Text, " ")
+		if s.Text = strings.Trim(s.Text, " "); s.Text != "" {
+			word = append(word, s)
+		}
+		if end {
+			flush()
+		}
+	}
+	flush()
+	return groups
+}
+
+// floatingLyricsCard is the settings card for the floating lyrics window.
+// Its choices show only while the window is on.
+func (a *app) floatingLyricsCard(c *ui.Context) {
+	a.settingsCard(c, "Floating lyrics", m3.IconPushPin, func() {
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Pin lyrics on screen", "Show the line being sung in an invisible window above every app. Drag it anywhere.").Grow(1)
+			on := a.floatingLyricsOn()
+			if m3.Switch(c, &on, "Turn on floating lyrics").Changed() {
+				a.setFloatingLyrics(on)
+			}
+		})
+		if !a.floatingLyricsOn() {
+			return
+		}
+		s := &a.settings
+		a.floatDropdown(c, "Type", "Just the lyrics, or with them a music card, a pill or a turning record.", "float-type", floatLayouts, &s.FloatingLyricsLayout, a.floatingLyricsResized)
+		a.floatDropdown(c, "Style", "How the words look.", "float-style", floatStyles, &s.FloatingLyricsStyle, a.floatingLyricsChanged)
+		a.floatDropdown(c, "Font", "Fonts your computer lacks fall back to the app font.", "float-font", floatFonts, &s.FloatingLyricsFont, a.floatingLyricsChanged)
+		a.floatDropdown(c, "Animation", "How each new line comes in. Cascade and Wave bring the words in one by one.", "float-animation", floatAnimations, &s.FloatingLyricsAnimation, a.floatingLyricsChanged)
+		a.floatDropdown(c, "Text size", "The window grows with it.", "float-size", floatSizes, &s.FloatingLyricsSize, a.floatingLyricsResized)
+		width := pick(s.FloatingLyricsWide, "wide", "")
+		a.floatDropdown(c, "Width", "Narrow wraps each line onto two or three lines. Wide keeps it on one.", "float-width", floatWidths, &width, func() {
+			s.FloatingLyricsWide = width == "wide"
+			a.floatingLyricsResized()
+		})
+		if s.FloatingLyricsLayout != "pill" {
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+				settingLabel(c, "Show next line", "Preview the line that comes next, smaller, under the current one.").Grow(1)
+				on := !s.FloatingLyricsHideNext
+				if m3.Switch(c, &on, "Show next line").Changed() {
+					s.FloatingLyricsHideNext = !on
+					a.floatingLyricsChanged()
+				}
+			})
+		}
+	})
+}
+
+// floatDropdown is a settings row whose choices open in a menu from a
+// button that names the one chosen.
+func (a *app) floatDropdown(c *ui.Context, title, body, key string, options []floatOption, value *string, changed func()) {
+	sc := m3.Of(c).Scheme
+	ui.Row(c.Key(key + "-row")).Gap(16).AlignItems(ui.Center).Children(func() {
+		settingLabel(c, title, body).Grow(1)
+		chosen := floatChosen(options, *value)
+		open := a.floatUI.menu == key
+		anchor := m3.Button(c, m3.ButtonSpec{
+			Label: chosen.label, Icon: m3.IconExpandMore, IconRotation: pick[float32](open, 180, 0),
+			Kind: m3.Tonal, Size: m3.Small40, Key: key,
+		})
+		if anchor.Clicked() {
+			open = !open
+		}
+		if open {
+			m3.Menu(c, anchor, &open, 220, func() {
+				ui.Scroll(c.Key(key + "-menu")).MaxHeight(400).Children(func() {
+					for _, o := range options {
+						item := m3.MenuItem(c, o.label, nil)
+						if o.value == chosen.value {
+							item.Background(sc.SecondaryContainer)
+						}
+						if item.Clicked() {
+							open = false
+							if *value != o.value {
+								*value = o.value
+								changed()
+							}
+						}
+					}
+				})
+			})
+		}
+		switch {
+		case open:
+			a.floatUI.menu = key
+		case a.floatUI.menu == key:
+			a.floatUI.menu = ""
+		}
+	})
+}
+
+// floatChosen is the option a setting's value picks: the default for a
+// value no longer offered, which draws as the default.
+func floatChosen(options []floatOption, value string) floatOption {
+	chosen := options[0]
+	for _, o := range options {
+		if o.value == value {
+			return o
+		}
+		if o.value == "" {
+			chosen = o
+		}
+	}
+	return chosen
+}
+
+// floatingLyricsChanged redraws the floating window in the new look and
+// saves it.
+func (a *app) floatingLyricsChanged() {
+	if a.desktop != nil {
+		a.desktop.invalidateFloatingLyrics()
+	}
+	a.saveSettings()
+}
+
+// floatingLyricsResized sizes the window for a new type, text size or
+// width, and saves it.
+func (a *app) floatingLyricsResized() {
+	s := &a.settings
+	a.fitFloatingLyrics(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
+	a.floatingLyricsChanged()
+}
+
+func lineAt(lines []lyrics.Line, i int) (lyrics.Line, bool) {
+	if i < 0 || i >= len(lines) {
+		return lyrics.Line{}, false
+	}
+	return lines[i], true
+}
+
+func pick[T any](cond bool, yes, no T) T {
+	if cond {
+		return yes
+	}
+	return no
+}
