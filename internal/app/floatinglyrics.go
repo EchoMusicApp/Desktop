@@ -83,11 +83,15 @@ func (a *app) setFloatingLyrics(on bool) {
 	}
 	a.settings.FloatingLyrics = on
 	if on {
-		a.loadLyrics()
+		a.loadFloatingLyrics()
 	}
 	a.syncFloatingLyrics()
 	a.saveSettings()
 }
+
+// loadFloatingLyrics looks up the lyrics of the song playing, if any, for
+// the floating lyrics turning on.
+func (a *app) loadFloatingLyrics() { a.loadLyrics() }
 
 // floatingResizable reports whether the window can be resized by hand. On
 // Windows it cannot, as its frame would show over the clear window, so its
@@ -157,10 +161,13 @@ func (a *app) syncFloatingLyrics() {
 	})
 	d.floating.win.Store(w)
 	borderlessFloatingLyrics(w)
-	if !floatingResizable() {
-		// The remembered size may be another type's, or from a build that
-		// could be resized.
-		w.SetSize(width, height)
+	// The window comes back where it was, at the size it had: the size of
+	// the type, text size and width it was fitted to, or one the user gave
+	// it by hand, which stays. For others, chosen while it was closed, it
+	// takes theirs where it is. On Windows, which cannot resize it by
+	// hand, it always does: the size may be from a build that could.
+	if !floatingResizable() || s.FloatingLyricsFit != floatingFit(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide) {
+		a.fitFloatingLyrics(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
 	}
 	w.OnClose(func(e *mygo.CloseEvent) {
 		if d.quitting {
@@ -174,15 +181,28 @@ func (a *app) syncFloatingLyrics() {
 	w.ShowInactive()
 }
 
-// fitFloatingLyrics sizes the window for a type, text size and width the
-// user just chose.
+// fitFloatingLyrics sizes the window, where it is, for a type, text size
+// and width, and remembers that its size is theirs. A window that is
+// closed is fitted when it opens.
 func (a *app) fitFloatingLyrics(layout, size string, wide bool) {
 	if a.desktop == nil {
 		return
 	}
-	if w := a.desktop.floating.win.Load(); w != nil {
-		w.SetSize(floatingWindowSize(layout, size, wide))
+	w := a.desktop.floating.win.Load()
+	if w == nil {
+		return
 	}
+	w.SetSize(floatingWindowSize(layout, size, wide))
+	if fit := floatingFit(layout, size, wide); a.settings.FloatingLyricsFit != fit {
+		a.settings.FloatingLyricsFit = fit
+		a.saveSettings()
+	}
+}
+
+// floatingFit names a type, text size and width, for which a window size
+// was chosen.
+func floatingFit(layout, size string, wide bool) string {
+	return layout + "|" + size + "|" + pick(wide, "wide", "narrow")
 }
 
 func (d *desktop) closeFloatingLyrics() {
@@ -309,7 +329,7 @@ func (a *app) floatingCard(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 	card := ui.Column(c.Key("float-card")).Fill().Padding(14*k, 16*k).Gap(10 * k).Radius(floatCardRadius).Clip().
 		DragWindow().Label("Floating music card")
 	floatingSurface(card, sc, floatCardRadius)
-	if a.player.Playing() {
+	if a.effectivePlaying() {
 		c.After(250 * time.Millisecond) // the progress moves on
 	}
 	hovered := card.Hovered()
@@ -380,8 +400,8 @@ func (a *app) floatingVinyl(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 // turning at 33⅓ rpm while the song plays.
 func (a *app) floatingDisc(c *ui.Context, d float32) {
 	white, vinyl := ui.RGB(255, 255, 255), ui.RGB(17, 17, 19)
-	angle := float32(math.Mod(a.playbackPosition().Seconds()*200, 360))
-	if a.player.Playing() {
+	angle := float32(math.Mod(a.effectivePosition().Seconds()*200, 360))
+	if a.effectivePlaying() {
 		c.AnimationFrame()
 	}
 	ui.Box(c.Key("vinyl-wrap")).Size(d, d).Shrink(0).Children(func() {
@@ -458,7 +478,7 @@ func (a *app) floatingArt(c *ui.Context, st *coverState, size, radius float32) {
 // times.
 func (a *app) floatingProgress(c *ui.Context, sc m3.Scheme, k float32) {
 	white := sc.OnSurface
-	pos := a.playbackPosition()
+	pos := a.effectivePosition()
 	done := float32(0)
 	if a.total > 0 {
 		done = float32(min(max(pos.Seconds()/a.total.Seconds(), 0), 1))
@@ -508,7 +528,7 @@ func (a *app) floatingCorner(c *ui.Context, sc m3.Scheme, hovered bool) {
 			a.floatingTransport(c)
 			a.floatingCloseButton(c)
 		case a.current.VideoID != "":
-			notchBars(c, a.player.Playing() && a.playErr == "", sc.Primary)
+			notchBars(c, a.effectivePlaying() && a.playErr == "", sc.Primary)
 		}
 	})
 }
@@ -527,7 +547,7 @@ func (a *app) floatingTransport(c *ui.Context) {
 	icon, label := m3.IconPlay, "Play"
 	if loading {
 		label = "Loading"
-	} else if a.player.Playing() {
+	} else if a.effectivePlaying() {
 		icon, label = m3.IconPause, "Pause"
 	}
 	if m3.IconButton(c, m3.IconButtonSpec{Icon: icon, Label: label, Size: m3.ExtraSmall32, Loading: loading, Key: "float-play-pause"}).Clicked() {
@@ -728,6 +748,17 @@ type floatFont struct {
 	maxWeight int
 }
 
+// fallingBackTo puts the app font after the font's own families, so that
+// a computer with none of them, or a character none of them has, draws in
+// the app font rather than the system's. A family the computer has still
+// comes first.
+func (f floatFont) fallingBackTo(app string) floatFont {
+	if f.family != "" && app != "" {
+		f.family += ", " + app
+	}
+	return f
+}
+
 func floatingFont(name string) floatFont {
 	switch name {
 	case "serif":
@@ -848,29 +879,38 @@ func (a *app) floatingLyricsBody(c *ui.Context, sc m3.Scheme, o floatBody) {
 	l := &a.nowPlaying.lyrics
 	white := sc.OnSurface
 	look := floatingLook(a.settings.FloatingLyricsStyle, sc)
-	font := floatingFont(a.settings.FloatingLyricsFont)
+	font := floatingFont(a.settings.FloatingLyricsFont).fallingBackTo(m3.Of(c).Font)
 	size := floatingFontSize(a.settings.FloatingLyricsSize) * o.scale
-	dim := func(msg string) {
-		ui.Text(c, msg).FontSize(max(13, 15*o.scale)).FontWeight(600).TextColor(white.Alpha(0.8)).TextShadow(0, 1, 6, floatShadow).
-			TextAlign(o.align).MaxLines(min(2, o.maxLines)).FillWidth()
+	dim := func(msg string) ui.Element {
+		return ui.Text(c, msg).FontSize(max(13, 15*o.scale)).FontWeight(600).TextColor(white.Alpha(0.8)).TextShadow(0, 1, 6, floatShadow).
+			TextAlign(o.align).MaxLines(min(2, o.maxLines))
 	}
 	switch {
 	case a.current.VideoID == "":
-		dim("Play a song to see its lyrics here")
+		dim("Play a song to see its lyrics here").FillWidth()
 	case a.current.IsEpisode():
-		dim("Lyrics aren't available for podcasts")
+		dim("Lyrics aren't available for podcasts").FillWidth()
 	case l.load.busy() || l.videoID != a.current.VideoID && l.err == "":
 		m3.LoadingIndicatorIn(c, 24, white).Label("Loading lyrics")
 	case l.err != "":
-		dim(l.err)
-		if l.videoID == "" && o.maxLines > 1 {
-			if m3.Button(c, m3.ButtonSpec{Label: "Retry", Size: m3.ExtraSmall32, Kind: m3.TextOnly, Key: "float-retry"}).Clicked() {
+		retry := l.videoID == "" // the lookup failed; a song without lyrics has none to retry
+		if o.maxLines > 1 {
+			dim(l.err).FillWidth()
+			if retry && m3.Button(c, m3.ButtonSpec{Label: "Retry", Size: m3.ExtraSmall32, Kind: m3.TextOnly, Key: "float-retry"}).Clicked() {
 				a.loadLyrics()
 			}
+			break
 		}
+		// One line of room, in the pill: the retry goes beside the message.
+		ui.Row(c.Key("float-error")).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+			dim(l.err).Grow(1).Basis(0).MinWidth(0)
+			if retry && m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconRefresh, Label: "Retry", Size: m3.ExtraSmall32, Key: "float-retry"}).Clicked() {
+				a.loadLyrics()
+			}
+		})
 	case len(l.synced) > 0:
-		at := a.playbackPosition()
-		if a.player.Playing() {
+		at := a.effectivePosition()
+		if a.effectivePlaying() {
 			c.AnimationFrame()
 		}
 		now := lyrics.IndexAt(l.synced, at)

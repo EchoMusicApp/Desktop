@@ -388,6 +388,16 @@ func (a *app) effectivePlaying() bool {
 	return a.player.Playing()
 }
 
+// effectivePosition is how far into the song playback is on the device
+// that playback commands go to: the Echo Connect device being controlled,
+// whose position the app follows, or else this one.
+func (a *app) effectivePosition() time.Duration {
+	if _, ok := a.activeLANPeer(); ok {
+		return time.Duration(a.scrub * float64(time.Second))
+	}
+	return a.playbackPosition()
+}
+
 func (a *app) attachLANControllerByID(peerID string) {
 	if peerID == "" {
 		return
@@ -425,7 +435,8 @@ func (a *app) syncUIFromRemotePeerState(st lansync.PeerState) {
 	}
 	if st.Current != nil && st.Current.VideoID != "" {
 		item := trackDTOToMusicItem(*st.Current)
-		if a.current.VideoID != item.VideoID || a.current.Title != item.Title {
+		newSong := a.current.VideoID != item.VideoID
+		if newSong || a.current.Title != item.Title {
 			a.current = item
 			a.loadLyrics()
 			a.loadFullScreenLyrics(true)
@@ -434,6 +445,12 @@ func (a *app) syncUIFromRemotePeerState(st lansync.PeerState) {
 			a.total = time.Duration(st.DurationMs) * time.Millisecond
 		} else {
 			a.total = parseDuration(item.Duration)
+		}
+		if newSong {
+			// Look up what the panels and the floating lyrics show for
+			// it, as a song starting here does, now that its length is
+			// known.
+			a.loadPanel()
 		}
 	}
 	if !a.scrubbing {
