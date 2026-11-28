@@ -144,7 +144,8 @@ jobs:
             ./scripts/fetch-tools.sh --minimal "$platform"
           fi
           if [[ "$platform" == windows-* ]]; then
-            export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modfile=$(./scripts/dux-go-modfile.sh)"
+            modfile="$(./scripts/dux-go-modfile.sh)"
+            export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modfile=$modfile"
           fi
           go tool mygo build -o dist -platform "${platform/-//}"
 

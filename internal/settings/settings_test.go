@@ -57,6 +57,24 @@ func TestWriterKeepsTheLastStateAndLoadRepairsIt(t *testing.T) {
 	}
 }
 
+func TestWriterSnapshotsMutableSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	w := &Writer{Path: path}
+	s := Defaults()
+	enabled := true
+	s.UsagePing = &enabled
+	s.EQBands = []float64{1, 2, 3}
+	w.Save(&s)
+	enabled = false
+	s.EQBands[0] = -1
+	w.Wait()
+
+	got := Load(path)
+	if got.UsagePing == nil || !*got.UsagePing || len(got.EQBands) != 3 || got.EQBands[0] != 1 {
+		t.Fatalf("saved preferences did not retain their values at Save: %+v", got)
+	}
+}
+
 func TestClampZoomKeepsTheInterfaceReadable(t *testing.T) {
 	for _, tc := range []struct{ in, want int }{
 		{0, DefaultZoom},

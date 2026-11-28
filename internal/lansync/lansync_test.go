@@ -2,7 +2,11 @@ package lansync
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -10,6 +14,7 @@ import (
 type fakeHandler struct {
 	state    PeerState
 	episodes []EpisodeDTO
+	unpaired []string
 }
 
 func (f *fakeHandler) GetState() PeerState { return f.state }
@@ -39,14 +44,82 @@ func (f *fakeHandler) MergeEpisodes(episodes []EpisodeDTO) []EpisodeDTO {
 	f.episodes = MergeEpisodeLists(f.episodes, episodes)
 	return f.episodes
 }
-func (f *fakeHandler) OnPeersChanged([]Peer)                 {}
-func (f *fakeHandler) OnPairStart(PairStartPayload)          {}
+func (f *fakeHandler) OnPeersChanged([]Peer)        {}
+func (f *fakeHandler) OnPairStart(PairStartPayload) {}
 func (f *fakeHandler) OnPairVerify(PairVerifyRequest) PairVerifyResponse {
 	return PairVerifyResponse{OK: true}
 }
-func (f *fakeHandler) OnUnpair(string)                       {}
-func (f *fakeHandler) BuildSyncBundle() SyncBundle           { return SyncBundle{} }
+func (f *fakeHandler) OnUnpair(id string)                      { f.unpaired = append(f.unpaired, id) }
+func (f *fakeHandler) BuildSyncBundle() SyncBundle             { return SyncBundle{} }
 func (f *fakeHandler) ApplySyncBundle(b SyncBundle) SyncBundle { return b }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCanceledRequestDoesNotFallBackToLocalhost(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			peer := Peer{Host: "192.0.2.1", Port: preferredAndroidPort}
+			mgr := NewManager("desktop", "Test", "desktop", nil)
+			mgr.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Hostname() != peer.Host {
+					t.Errorf("unexpected fallback to %s after cancellation", r.URL.Hostname())
+				}
+				cancel()
+				return nil, r.Context().Err()
+			})
+			var err error
+			if method == http.MethodGet {
+				_, err = mgr.FetchState(ctx, peer)
+			} else {
+				_, err = mgr.SendControl(ctx, peer, ControlCommand{Action: "play"})
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("request = %v, want context cancellation", err)
+			}
+		})
+	}
+}
+
+func TestCanceledFallbackReturnsParentContextError(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			peer := Peer{Host: "192.0.2.1", Port: preferredAndroidPort}
+			mgr := NewManager("desktop", "Test", "desktop", nil)
+			mgr.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Hostname() == peer.Host {
+					return nil, errors.New("direct peer unreachable")
+				}
+				cancel()
+				return nil, r.Context().Err()
+			})
+			var err error
+			if method == http.MethodGet {
+				_, err = mgr.FetchState(ctx, peer)
+			} else {
+				_, err = mgr.SendControl(ctx, peer, ControlCommand{Action: "play"})
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("request = %v, want context cancellation", err)
+			}
+		})
+	}
+}
+
+func TestUnpairRejectsMalformedBody(t *testing.T) {
+	h := &fakeHandler{}
+	mgr := NewManager("desktop", "Test", "desktop", h)
+	w := httptest.NewRecorder()
+	mgr.handlePairUnpair(w, httptest.NewRequest(http.MethodPost, "/v1/pair/unpair", strings.NewReader(`{"deviceId":`)))
+	if w.Code != http.StatusBadRequest || len(h.unpaired) != 0 {
+		t.Fatalf("unpair response = %d, calls = %v", w.Code, h.unpaired)
+	}
+}
 
 func TestMDNSPacketRoundtrip(t *testing.T) {
 	pkt := buildServiceResponse(

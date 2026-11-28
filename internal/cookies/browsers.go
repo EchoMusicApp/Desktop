@@ -322,7 +322,7 @@ func firstSession(ctx context.Context, label string, places []string, read func(
 	var failure error
 	for _, place := range places {
 		cookie, err := read(ctx, place)
-		if err == nil && strings.Contains(cookie, "SAPISID=") {
+		if err == nil && hasSessionCookie(cookie) {
 			return cookie, nil
 		}
 		if err != nil {

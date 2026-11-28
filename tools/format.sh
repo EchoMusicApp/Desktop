@@ -19,10 +19,12 @@ fi
 
 cd "${BUILD_WORKSPACE_DIRECTORY:?run this with bazel run //:format}"
 
-# Only the repository's own files: the bazel-* trees and .git are skipped, so
-# the formatter never rewrites a generated or vendored copy.
-mapfile -t files < <(find . -name '*.go' -not -path './bazel-*' -not -path './.git/*')
-if [[ ${#files[@]} -eq 0 ]]; then
+# Skip generated Bazel output, Git metadata, and MyGo's patched dependencies.
+files=()
+while IFS= read -r -d '' file; do
+	files+=("$file")
+done < <(find . \( -path './bazel-*' -o -path './.git' -o -path './.mygo' \) -prune -o -type f -name '*.go' -print0)
+if [[ -z "${files[0]:-}" ]]; then
 	echo "no Go files found" >&2
 	exit 1
 fi

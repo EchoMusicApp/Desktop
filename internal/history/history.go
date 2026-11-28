@@ -137,16 +137,20 @@ type Summary struct {
 
 func Summarize(entries []Entry, now time.Time, days int) Summary {
 	var summary Summary
+	if days <= 0 {
+		return summary
+	}
 	tracks := make(map[string]*Count)
 	artists := make(map[string]*Count)
-	cutoff := startOfDay(now).AddDate(0, 0, -days+1)
+	cutoff := calendarDate(now).AddDate(0, 0, -days+1)
 	summary.ByDay = make([]Day, days)
 	for d := range summary.ByDay {
 		summary.ByDay[d].Day = cutoff.AddDate(0, 0, d)
 	}
 	firstDay := CalendarDay(cutoff)
 	for _, e := range entries {
-		if e.PlayedAt.Before(cutoff) {
+		i := CalendarDay(e.PlayedAt.In(now.Location())) - firstDay
+		if i < 0 || i >= days {
 			continue
 		}
 		summary.Plays++
@@ -168,9 +172,7 @@ func Summarize(entries []Entry, now time.Time, days int) Summary {
 			}
 			ac.Plays++
 		}
-		if i := CalendarDay(e.PlayedAt) - firstDay; i >= 0 && i < days {
-			summary.ByDay[i].Plays++
-		}
+		summary.ByDay[i].Plays++
 	}
 	summary.Artists = len(artists)
 	summary.TopTracks = top(tracks, 5)
@@ -179,8 +181,7 @@ func Summarize(entries []Entry, now time.Time, days int) Summary {
 }
 
 func CalendarDay(t time.Time) int {
-	y, m, d := t.Date()
-	return int(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / 86400)
+	return int(calendarDate(t).Unix() / 86400)
 }
 
 func top(counts map[string]*Count, n int) []Count {
@@ -192,12 +193,16 @@ func top(counts map[string]*Count, n int) []Count {
 		if all[i].Plays != all[j].Plays {
 			return all[i].Plays > all[j].Plays
 		}
-		return all[i].Title < all[j].Title
+		if all[i].Title != all[j].Title {
+			return all[i].Title < all[j].Title
+		}
+		return all[i].Artist < all[j].Artist
 	})
 	return all[:min(len(all), n)]
 }
 
-func startOfDay(t time.Time) time.Time {
+// Store calendar labels in UTC so local clock transitions cannot shift their dates.
+func calendarDate(t time.Time) time.Time {
 	y, m, d := t.Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }

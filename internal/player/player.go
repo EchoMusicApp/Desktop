@@ -88,7 +88,7 @@ func (p *Player) Play(url string) error {
 func (p *Player) PlayContext(ctx context.Context, url string) error {
 	p.ctl.Lock()
 	defer p.ctl.Unlock()
-	return p.start(ctx, url, 0, false)
+	return p.start(ctx, url, 0, false, p.speed)
 }
 
 func (p *Player) PlayAt(url string, at time.Duration, paused bool) error {
@@ -98,7 +98,7 @@ func (p *Player) PlayAt(url string, at time.Duration, paused bool) error {
 func (p *Player) PlayAtContext(ctx context.Context, url string, at time.Duration, paused bool) error {
 	p.ctl.Lock()
 	defer p.ctl.Unlock()
-	return p.start(ctx, url, max(at, 0), paused)
+	return p.start(ctx, url, max(at, 0), paused, p.speed)
 }
 
 func (p *Player) Preload(tag, url string) error {
@@ -113,15 +113,15 @@ func (p *Player) PreloadContext(ctx context.Context, tag, url string) error {
 	if err != nil {
 		return err
 	}
-	p.mu.Lock()
-	loaded := p.session != nil
-	p.mu.Unlock()
-	if !loaded {
-		return nil
-	}
 	p.ctl.Lock()
 	eq, speed := p.eqBands, p.speed
+	p.mu.Lock()
+	current := p.session
+	p.mu.Unlock()
 	p.ctl.Unlock()
+	if current == nil {
+		return nil
+	}
 	next, err := p.decode(ctx, ffmpeg, url, 0, eq, speed)
 	if err != nil {
 		return err
@@ -131,11 +131,11 @@ func (p *Player) PreloadContext(ctx context.Context, tag, url string) error {
 	next.eq.Set(p.eqBands)
 	next.fade.setHold(p.crossfade)
 	p.mu.Lock()
-	if p.session == nil || p.speed != speed {
+	if err := ctx.Err(); err != nil || p.session != current || p.speed != speed {
 		p.mu.Unlock()
 		p.ctl.Unlock()
 		next.discard()
-		return nil
+		return err
 	}
 	old := p.next
 	p.next = next
@@ -226,7 +226,7 @@ func (p *Player) SeekContext(ctx context.Context, at time.Duration) {
 	if s == nil || at < 0 {
 		return
 	}
-	_ = p.start(ctx, url, at, paused)
+	_ = p.start(ctx, url, at, paused, p.speed)
 }
 
 func (p *Player) Stop() {
@@ -322,7 +322,6 @@ func (p *Player) SetSpeed(ctx context.Context, speed float64) error {
 		return nil
 	}
 	p.mu.Lock()
-	p.speed = speed
 	s := p.session
 	var url string
 	var at time.Duration
@@ -330,11 +329,13 @@ func (p *Player) SetSpeed(ctx context.Context, speed float64) error {
 	if s != nil {
 		url, at, paused, ended = s.url, s.played(), s.paused, p.endedLocked(s)
 	}
-	p.mu.Unlock()
 	if s == nil || ended {
+		p.speed = speed
+		p.mu.Unlock()
 		return nil
 	}
-	return p.start(ctx, url, at, paused)
+	p.mu.Unlock()
+	return p.start(ctx, url, at, paused, speed)
 }
 
 func (p *Player) Speed() float64 {
@@ -466,7 +467,7 @@ func (p *Player) endedLocked(s *session) bool {
 	return endOfStream(s.source.read.Load(), s.source.eof.Load(), s.out.IsPlaying(), s.paused)
 }
 
-func (p *Player) start(ctx context.Context, url string, at time.Duration, paused bool) error {
+func (p *Player) start(ctx context.Context, url string, at time.Duration, paused bool, speed float64) error {
 	if strings.TrimSpace(url) == "" {
 		return errors.New("player: stream URL is empty")
 	}
@@ -478,17 +479,21 @@ func (p *Player) start(ctx context.Context, url string, at time.Duration, paused
 	if err != nil {
 		return err
 	}
-	p.stop()
-
-	s, err := p.decode(ctx, ffmpeg, url, at, p.eqBands, p.speed)
+	s, err := p.decode(ctx, ffmpeg, url, at, p.eqBands, speed)
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		s.discard()
+		return err
+	}
+	p.stop()
 	s.paused = paused
 	s.fade.setHold(p.crossfade)
 	s.out = audioCtx.newPlayer(s.source)
 	p.mu.Lock()
 	s.out.SetVolume(p.volume)
+	p.speed = speed
 	p.session = s
 	p.mu.Unlock()
 	if !paused {
@@ -498,6 +503,9 @@ func (p *Player) start(ctx context.Context, url string, at time.Duration, paused
 }
 
 func (p *Player) decode(ctx context.Context, ffmpeg, url string, at time.Duration, eq []float64, speed float64) (*session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), ffmpeg, streamArgs(url, at, p.rangedHTTP, speed)...)
 	hideWindow(cmd)
 	pipe, writer, err := os.Pipe()

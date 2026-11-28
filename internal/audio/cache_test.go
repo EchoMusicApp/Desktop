@@ -3,9 +3,11 @@ package audio
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -91,6 +93,88 @@ func TestCacheFromDownloadToRestart(t *testing.T) {
 	path, _ = cache.Get("long")
 	if data, _ := os.ReadFile(path); !bytes.Equal(data, long) {
 		t.Error("a track downloaded by ranges was not cached byte for byte")
+	}
+}
+
+func TestFetchValidatesPartialResponses(t *testing.T) {
+	type part struct{ contentRange, body string }
+	for _, tt := range []struct {
+		name  string
+		parts []part
+		valid bool
+	}{
+		{"short ranges", []part{{"bytes 0-1/4", "ab"}, {"bytes 2-3/4", "cd"}}, true},
+		{"short body", []part{{"bytes 0-3/4", "ab"}}, false},
+		{"long body", []part{{"bytes 0-1/2", "abc"}}, false},
+		{"invalid bounds", []part{{"bytes 0-3/2", "abcd"}}, false},
+		{"changed size", []part{{"bytes 0-1/4", "ab"}, {"bytes 2-2/3", "c"}}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var requested atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				i := int(requested.Add(1)) - 1
+				if i >= len(tt.parts) {
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				chunk := tt.parts[i]
+				w.Header().Set("Content-Range", chunk.contentRange)
+				w.Header().Set("Content-Length", fmt.Sprint(len(chunk.body)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte(chunk.body))
+			}))
+			defer server.Close()
+
+			dir := t.TempDir()
+			path, err := Fetch(t.Context(), server.URL, dir)
+			if tt.valid {
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil || string(data) != "abcd" {
+					t.Fatalf("download = %q, %v", data, err)
+				}
+			} else {
+				if err == nil {
+					t.Fatal("accepted an invalid partial response")
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("failed download left entries: %v, %v", entries, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCacheDoesNotInstallACanceledFetchAfterReenabling(t *testing.T) {
+	cache, _, err := Open(t.TempDir(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp := filepath.Join(t.TempDir(), "fetch", "audio.webm")
+	if err := os.Mkdir(filepath.Dir(temp), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(temp, []byte("audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	cache.fetch = func(context.Context, string, string) (string, error) {
+		close(started)
+		<-release
+		return temp, nil
+	}
+	cache.Add("track", "https://media.test/track")
+	<-started
+	cache.SetLimit(0)
+	cache.SetLimit(2)
+	close(release)
+	cache.worker.Wait()
+	cache.Close()
+	if _, ok := cache.Get("track"); ok {
+		t.Fatal("a canceled download was cached")
 	}
 }
 

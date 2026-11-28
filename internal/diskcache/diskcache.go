@@ -3,6 +3,7 @@ package diskcache
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -70,22 +71,20 @@ func (c *Cache) Has(key string) bool {
 func (c *Cache) Get(key string) ([]byte, bool) {
 	file := name(key)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	e, ok := c.files[file]
-	if ok {
-		e.used = time.Now()
-		c.files[file] = e
-	}
-	c.mu.Unlock()
 	if !ok {
 		return nil, false
 	}
 	data, err := os.ReadFile(filepath.Join(c.dir, file))
 	if err != nil {
-		c.mu.Lock()
-		c.forgetLocked(file)
-		c.mu.Unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			c.forgetLocked(file)
+		}
 		return nil, false
 	}
+	e.used = time.Now()
+	c.files[file] = e
 	_ = os.Chtimes(filepath.Join(c.dir, file), e.used, e.used)
 	return data, true
 }
@@ -95,11 +94,11 @@ func (c *Cache) Put(key string, data []byte) {
 		return
 	}
 	file := name(key)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if err := fsutil.WriteFileAtomic(filepath.Join(c.dir, file), data, 0o600); err != nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.forgetLocked(file)
 	c.files[file] = entry{size: int64(len(data)), used: time.Now()}
 	c.size += int64(len(data))
@@ -130,7 +129,8 @@ func (c *Cache) trimLocked(keep string) {
 		if c.size <= target {
 			return
 		}
-		_ = os.Remove(filepath.Join(c.dir, file))
-		c.forgetLocked(file)
+		if err := os.Remove(filepath.Join(c.dir, file)); err == nil || errors.Is(err, os.ErrNotExist) {
+			c.forgetLocked(file)
+		}
 	}
 }

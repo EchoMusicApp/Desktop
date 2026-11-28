@@ -40,7 +40,7 @@ func TestAlbumCoverLoadsFromPlayerMetadata(t *testing.T) {
 	if err := tt.Click("Go to album: After Hours"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(time.Second)
+	tt.Advance(themeGlide + 20*time.Millisecond)
 	if a.router.Path() != "/album/MPREb_nested" || a.page.detail.title != "After Hours" || a.page.detail.art != "https://img.test/album.png" || !tt.HasText("Album Track One") {
 		t.Fatalf("album link lost the header or tracks: path %q, detail %+v, texts %q", a.router.Path(), a.page.detail, tt.Texts())
 	}
@@ -1348,6 +1348,9 @@ func TestSettingsPersistAcrossRestarts(t *testing.T) {
 	a.saver.Path = path
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 900)
+	if err := tt.Click("Appearance"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tt.Click("Dark"); err != nil {
 		t.Fatal(err)
 	}
@@ -1897,18 +1900,23 @@ func TestGoingBackRestoresWhereAPageWasScrolled(t *testing.T) {
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 500)
 	tt.Frame()
+	if err := tt.Click("Playback & Sound"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	tt.Scroll(500, 300, 0, 1500)
 	tt.Frame()
-	if a.page.scroll.Y == 0 {
+	tab := a.settingsTab
+	scrolledY := a.settingsScrolls[tab].Y
+	if scrolledY == 0 {
 		t.Fatal("settings did not scroll")
 	}
-	scrolledY := a.page.scroll.Y
 	a.navigate(routeStats)
 	tt.Frame()
 	a.router.Back()
 	tt.Frame()
-	if a.router.Path() != "/settings" || a.page.scroll.Y != scrolledY {
-		t.Fatalf("settings did not come back where it was left: scroll %.0f (want %.0f) at %q", a.page.scroll.Y, scrolledY, a.router.Path())
+	if got := a.settingsScrolls[a.settingsTab].Y; a.router.Path() != "/settings" || a.settingsTab != tab || got != scrolledY {
+		t.Fatalf("settings did not come back where it was left: scroll %.0f (want %.0f) at %q", got, scrolledY, a.router.Path())
 	}
 }
 

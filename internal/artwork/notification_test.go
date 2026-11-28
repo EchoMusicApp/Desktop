@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +75,18 @@ func TestNotificationIconAddsOpaqueBackgroundToTransparentArtwork(t *testing.T) 
 	}
 	if pixel := color.RGBAModel.Convert(icon.At(0, 0)).(color.RGBA); pixel != (color.RGBA{R: 32, G: 33, B: 36, A: 255}) {
 		t.Errorf("transparent corner = %v, want opaque dark background", pixel)
+	}
+}
+
+func TestArtworkRejectsOversizedDimensionsBeforeDecoding(t *testing.T) {
+	var source bytes.Buffer
+	if err := png.Encode(&source, image.NewRGBA(image.Rect(0, 0, maxArtworkDimension+1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeBitmap(source.Bytes(), 96, true); err == nil || !strings.Contains(err.Error(), "invalid artwork dimensions") {
+		t.Fatalf("decodeBitmap returned %v", err)
+	}
+	if _, err := notificationIconPNG(source.Bytes()); err == nil || !strings.Contains(err.Error(), "invalid artwork dimensions") {
+		t.Fatalf("notificationIconPNG returned %v", err)
 	}
 }

@@ -9,8 +9,8 @@
 # MyGo owns the bundle and the package layout of each system, and the
 # platform tooling it drives (codesign, hdiutil, NSIS) only exists on the
 # system it targets, so this target prepares the resources and then hands the
-# bundle to `mygo build`. Bazel caches the Go compiles that produce the app
-# itself; see //:meiro and the --config=<platform> cross builds.
+# bundle to `mygo build`. For a Bazel cross-build of the binary, use
+# `bazel build //:echo_music --platforms=//platforms:linux_arm64`.
 set -euo pipefail
 
 cd "${BUILD_WORKSPACE_DIRECTORY:?run this with bazel run //:dist}"

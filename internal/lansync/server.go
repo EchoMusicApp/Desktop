@@ -449,7 +449,10 @@ func (m *Manager) handlePairUnpair(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
 		DeviceID string `json:"deviceId"`
 	}
-	_ = decodeJSONBody(r.Body, &payload)
+	if err := decodeJSONBody(r.Body, &payload); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	m.handler.OnUnpair(payload.DeviceID)
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -474,13 +477,16 @@ func (m *Manager) FetchState(ctx context.Context, peer Peer) (PeerState, error) 
 	pCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 	out, err := m.fetchStateURL(pCtx, peer.BaseURL()+"/v1/state")
 	cancel()
-	if err != nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
-		fbCtx, fbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if err != nil && ctx.Err() == nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
+		fbCtx, fbCancel := context.WithTimeout(ctx, 2*time.Second)
 		fb, fbErr := m.fetchStateURL(fbCtx, fmt.Sprintf("http://127.0.0.1:%d/v1/state", peer.Port))
 		fbCancel()
 		if fbErr == nil {
 			return fb, nil
 		}
+	}
+	if err != nil && ctx.Err() != nil {
+		return out, ctx.Err()
 	}
 	return out, err
 }
@@ -545,13 +551,16 @@ func (m *Manager) postJSONWithFallback(ctx context.Context, peer Peer, path stri
 	pCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 	err := m.postJSON(pCtx, peer.BaseURL()+path, body, out)
 	cancel()
-	if err != nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
-		fbCtx, fbCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	if err != nil && ctx.Err() == nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
+		fbCtx, fbCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 		fbErr := m.postJSON(fbCtx, fmt.Sprintf("http://127.0.0.1:%d%s", peer.Port, path), body, out)
 		fbCancel()
 		if fbErr == nil {
 			return nil
 		}
+	}
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return err
 }

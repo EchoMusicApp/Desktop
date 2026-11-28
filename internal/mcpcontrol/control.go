@@ -128,10 +128,14 @@ func (s *Server) serveClient(ctx context.Context, conn net.Conn, handler Handler
 		} else {
 			response = runTool(ctx, request, handler)
 		}
-		_ = conn.SetWriteDeadline(time.Now().Add(callTimeout))
-		if err := json.NewEncoder(conn).Encode(response); err != nil {
-			return
+		data, err := json.Marshal(response)
+		if err != nil {
+			data = []byte(`{"error":"could not encode the Echo Music reply"}`)
+		} else if len(data) >= resultLimit {
+			data = []byte(`{"error":"tool result exceeds Echo Music’s 1 MiB limit"}`)
 		}
+		_ = conn.SetWriteDeadline(time.Now().Add(callTimeout))
+		_, _ = conn.Write(append(data, '\n'))
 	}
 }
 

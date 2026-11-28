@@ -1,6 +1,8 @@
 package offline
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,6 +52,7 @@ func TestReadKeepsListedSongsAndSweepsUnlistedAudio(t *testing.T) {
 	}
 	var lib Library
 	lib.Add(Song{Item: youtube.MusicItem{VideoID: "v1", Title: "One"}, File: listed})
+	lib.Add(song("missing", true))
 	lib.AddCollection(playlist("VLPLa", "v1"))
 	if err := Write(dir, lib); err != nil {
 		t.Fatal(err)
@@ -66,5 +69,54 @@ func TestReadKeepsListedSongsAndSweepsUnlistedAudio(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
 			t.Errorf("%s exists = %v, want %v", name, err == nil, want)
 		}
+	}
+	if _, ok := read.Song("missing"); ok {
+		t.Error("read kept a song whose audio file is missing")
+	}
+}
+
+func TestDownloadingAgainUsesANewFile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/webm")
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	first, err := Download(t.Context(), dir, "video", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Download(t.Context(), dir, "video", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == first {
+		t.Fatal("a pending removal of the older copy would delete the new copy")
+	}
+	var lib Library
+	lib.Add(Song{Item: youtube.MusicItem{VideoID: "video"}, File: second})
+	if err := Write(dir, lib); err != nil {
+		t.Fatal(err)
+	}
+	read := Read(dir)
+	if _, ok := read.Song("video"); !ok {
+		t.Fatal("the latest copy did not survive reopening the library")
+	}
+	if _, err := os.Stat(filepath.Join(dir, first)); !os.IsNotExist(err) {
+		t.Fatalf("the older unlisted copy was not swept: %v", err)
+	}
+}
+
+func TestCollectionUpdatePreservesPreviousLibrary(t *testing.T) {
+	var lib Library
+	lib.AddCollection(playlist("VLPLa", "original"))
+	previous := lib
+	if !lib.SetCollectionTracks("VLPLa", []string{"new"}) {
+		t.Fatal("could not update collection")
+	}
+	oldCollection, _ := previous.Collection("VLPLa")
+	if !slices.Equal(oldCollection.Tracks, []string{"original"}) {
+		t.Fatalf("previous library changed to %q", oldCollection.Tracks)
 	}
 }

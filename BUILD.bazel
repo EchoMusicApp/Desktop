@@ -30,10 +30,9 @@ gazelle(
 # hermetically and caches.
 #
 # They are also shell commands for the machine you run Bazel on, so they carry
-# the host-only tag: a release-target build leaves them out (see .bazelrc),
-# where building one for a Windows target platform would ask for the launcher
-# rules_shell makes for it, which wants a C++ toolchain this project does not
-# carry.
+# the host-only tag. Cross-builds of all targets can exclude them with
+# --build_tag_filters=-host-only, since the Windows shell launcher needs a
+# C++ toolchain.
 
 # Live reload: `bazel run //:dev`.
 sh_binary(

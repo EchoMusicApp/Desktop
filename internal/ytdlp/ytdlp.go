@@ -45,15 +45,11 @@ func Resolve(ctx context.Context, videoID, cookie string) (string, time.Duration
 	if err == nil {
 		return streamURL, total, run, nil
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, ErrMissing) {
 		return "", 0, run, err
 	}
 	log.Printf("playback: js-less resolve failed video_id=%s, retrying with the solver: %v", videoID, err)
 	return resolveFormat(ctx, videoID, "bestaudio", false, "")
-}
-
-func resolve(ctx context.Context, videoID string, jsless bool, cookie string) (string, time.Duration, Run, error) {
-	return resolveFormat(ctx, videoID, "bestaudio", jsless, cookie)
 }
 
 func resolveFormat(ctx context.Context, videoID, format string, jsless bool, cookie string) (string, time.Duration, Run, error) {

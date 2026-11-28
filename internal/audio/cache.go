@@ -85,9 +85,8 @@ func openDir(dir string, limit int) (*Cache, error) {
 	}
 	c.mu.Lock()
 	c.scanLocked()
-	evicted := c.trimLocked("")
+	c.trimLocked("")
 	c.mu.Unlock()
-	c.removeFiles(evicted)
 	return c, nil
 }
 
@@ -113,9 +112,8 @@ func (c *Cache) SetLimit(limit int) {
 	if c.limit == 0 && c.cancel != nil {
 		c.cancel()
 	}
-	evicted := c.trimLocked("")
+	c.trimLocked("")
 	c.mu.Unlock()
-	c.removeFiles(evicted)
 }
 
 func (c *Cache) Warmable() bool {
@@ -142,10 +140,14 @@ func (c *Cache) Get(videoID string) (string, bool) {
 		return "", false
 	}
 	now := time.Now()
+	if err := os.Chtimes(file.path, now, now); errors.Is(err, os.ErrNotExist) {
+		delete(c.files, file.key)
+		c.mu.Unlock()
+		return "", false
+	}
 	file.used = now
 	c.files[file.key] = file
 	c.mu.Unlock()
-	_ = os.Chtimes(file.path, now, now)
 	return file.path, true
 }
 
@@ -215,22 +217,18 @@ func (c *Cache) drain() {
 
 		if limit > 0 {
 			temp, err := c.fetch(ctx, download.streamURL, c.dir)
+			c.mu.Lock()
 			cancelled := ctx.Err() != nil
 			cancel()
-			c.mu.Lock()
 			c.cancel = nil
-			var evicted []string
-			if err == nil && c.limit > 0 {
-				var installErr error
-				evicted, installErr = c.installLocked(download.videoID, temp)
-				if installErr != nil {
+			if err == nil && !cancelled && !c.closed && c.limit > 0 {
+				if installErr := c.installLocked(download.videoID, temp); installErr != nil {
 					log.Printf("caching audio video_id=%s: %v", download.videoID, installErr)
 				}
 			} else if err != nil && !cancelled {
 				log.Printf("caching audio video_id=%s: %v", download.videoID, err)
 			}
 			c.mu.Unlock()
-			c.removeFiles(evicted)
 			if temp != "" {
 				_ = os.RemoveAll(filepath.Dir(temp))
 			}
@@ -242,31 +240,32 @@ func (c *Cache) drain() {
 	}
 }
 
-func (c *Cache) installLocked(videoID, temp string) ([]string, error) {
+func (c *Cache) installLocked(videoID, temp string) error {
 	if temp == "" {
-		return nil, errors.New("the download left no audio file")
+		return errors.New("the download left no audio file")
 	}
 	key := audioCacheKey(videoID)
 	if _, cached := c.files[key]; cached {
-		return nil, nil
+		return nil
 	}
 	ext := strings.ToLower(filepath.Ext(temp))
 	if !audioCacheExtension(ext) {
-		return nil, fmt.Errorf("the download left an unsupported audio file %q", ext)
+		return fmt.Errorf("the download left an unsupported audio file %q", ext)
 	}
 	if err := os.Chmod(temp, 0o600); err != nil {
-		return nil, fmt.Errorf("secure audio file: %w", err)
+		return fmt.Errorf("secure audio file: %w", err)
 	}
 	now := time.Now()
 	if err := os.Chtimes(temp, now, now); err != nil {
-		return nil, fmt.Errorf("mark audio as recently used: %w", err)
+		return fmt.Errorf("mark audio as recently used: %w", err)
 	}
 	final := filepath.Join(c.dir, key+ext)
 	if err := os.Rename(temp, final); err != nil {
-		return nil, fmt.Errorf("store audio file: %w", err)
+		return fmt.Errorf("store audio file: %w", err)
 	}
 	c.files[key] = cachedFile{key: key, path: final, used: now}
-	return c.trimLocked(key), nil
+	c.trimLocked(key)
+	return nil
 }
 
 func (c *Cache) findLocked(videoID string) (cachedFile, bool) {
@@ -274,10 +273,10 @@ func (c *Cache) findLocked(videoID string) (cachedFile, bool) {
 	return file, cached
 }
 
-func (c *Cache) trimLocked(keep string) []string {
+func (c *Cache) trimLocked(keep string) {
 	excess := len(c.files) - c.limit
 	if excess <= 0 {
-		return nil
+		return
 	}
 	candidates := make([]cachedFile, 0, len(c.files))
 	for _, file := range c.files {
@@ -285,24 +284,13 @@ func (c *Cache) trimLocked(keep string) []string {
 			candidates = append(candidates, file)
 		}
 	}
-	if len(candidates) == 0 {
-		return nil
-	}
 	slices.SortFunc(candidates, func(a, b cachedFile) int {
 		return a.used.Compare(b.used)
 	})
-	evicted := make([]string, 0, min(excess, len(candidates)))
 	for _, file := range candidates[:min(excess, len(candidates))] {
 		delete(c.files, file.key)
-		evicted = append(evicted, file.path)
-	}
-	return evicted
-}
-
-func (c *Cache) removeFiles(paths []string) {
-	for _, path := range paths {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("evicting cached audio %s: %v", path, err)
+		if err := os.Remove(file.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("evicting cached audio %s: %v", file.path, err)
 		}
 	}
 }
@@ -412,7 +400,7 @@ func downloadRanges(ctx context.Context, client *http.Client, streamURL, base st
 	total := int64(-1)
 	var contentType string
 	for total < 0 || written < total {
-		n, size, kind, err := appendRange(ctx, client, streamURL, written, file)
+		n, size, kind, err := appendRange(ctx, client, streamURL, written, total, file)
 		if err != nil {
 			_ = file.Close()
 			return "", err
@@ -432,35 +420,47 @@ func downloadRanges(ctx context.Context, client *http.Client, streamURL, base st
 	return path, nil
 }
 
-func appendRange(ctx context.Context, client *http.Client, streamURL string, offset int64, file io.Writer) (written, total int64, contentType string, err error) {
+func appendRange(ctx context.Context, client *http.Client, streamURL string, offset, previousTotal int64, file io.Writer) (written, total int64, contentType string, err error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("prepare audio download: %w", err)
 	}
 	request.Header.Set("User-Agent", browserUserAgent)
-	request.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+downloadRange-1))
+	// Limit the last request to the known resource size once we have received it.
+	rangeBytes := int64(downloadRange)
+	if previousTotal >= 0 {
+		rangeBytes = min(rangeBytes, previousTotal-offset)
+	}
+	end := offset + rangeBytes - 1
+	request.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, end))
 	response, err := client.Do(request)
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("download audio: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
+	expected := response.ContentLength
+	var body io.Reader = response.Body
 	switch {
 	case response.StatusCode == http.StatusPartialContent:
 		var first, last int64
 		contentRange := response.Header.Get("Content-Range")
-		if _, err := fmt.Sscanf(contentRange, "bytes %d-%d/%d", &first, &last, &total); err != nil || first != offset {
+		if _, err := fmt.Sscanf(contentRange, "bytes %d-%d/%d", &first, &last, &total); err != nil ||
+			first != offset || last < first || last > end || total <= last ||
+			(previousTotal >= 0 && total != previousTotal) {
 			return 0, 0, "", fmt.Errorf("download audio: unexpected range %q", contentRange)
 		}
+		expected = last - first + 1
+		body = io.LimitReader(body, expected+1)
 	case response.StatusCode == http.StatusOK && offset == 0:
 	default:
 		return 0, 0, "", fmt.Errorf("download audio: unexpected status %s", response.Status)
 	}
-	written, err = io.Copy(file, response.Body)
+	written, err = io.Copy(file, body)
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("download audio: %w", err)
 	}
-	if response.ContentLength >= 0 && written != response.ContentLength {
-		return 0, 0, "", fmt.Errorf("download audio: got %d of %d bytes", written, response.ContentLength)
+	if expected >= 0 && written != expected {
+		return 0, 0, "", fmt.Errorf("download audio: got %d of %d bytes", written, expected)
 	}
 	if written == 0 {
 		return 0, 0, "", errors.New("download audio: the response was empty")

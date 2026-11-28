@@ -147,7 +147,6 @@ type thumb struct {
 type thumbColour struct {
 	colour ui.Color
 	has    bool
-	ready  bool
 }
 
 const thumbColours = 256
@@ -405,13 +404,22 @@ func (t *Cache) NotificationIcon(ctx context.Context, url string) ([]byte, error
 
 const notificationIconSize = 96
 
-func notificationIconPNG(data []byte) ([]byte, error) {
+const maxArtworkDimension = 4096
+
+func artworkConfig(data []byte) (image.Config, error) {
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("read notification artwork dimensions: %w", err)
+		return image.Config{}, err
 	}
-	if config.Width <= 0 || config.Height <= 0 || config.Width > 4096 || config.Height > 4096 {
-		return nil, fmt.Errorf("notification artwork dimensions %dx%d are invalid", config.Width, config.Height)
+	if config.Width <= 0 || config.Height <= 0 || config.Width > maxArtworkDimension || config.Height > maxArtworkDimension {
+		return image.Config{}, fmt.Errorf("invalid artwork dimensions %dx%d", config.Width, config.Height)
+	}
+	return config, nil
+}
+
+func notificationIconPNG(data []byte) ([]byte, error) {
+	if _, err := artworkConfig(data); err != nil {
+		return nil, fmt.Errorf("read notification artwork dimensions: %w", err)
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -449,7 +457,7 @@ func (t *Cache) decode(keys thumbKeys, data []byte, keepSource bool) bool {
 }
 
 func decodeBitmap(data []byte, side int, wide bool) (*ui.Bitmap, error) {
-	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	config, err := artworkConfig(data)
 	if err != nil {
 		return nil, err
 	}
@@ -709,7 +717,7 @@ func (t *Cache) Colour(url string) (colour ui.Color, has, ready bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	base := sizeless(url)
-	if taken, ok := t.colours[base]; ok && taken.ready {
+	if taken, ok := t.colours[base]; ok {
 		return taken.colour, taken.has, true
 	}
 	fetch, ok := t.colourSourceLocked(base)
@@ -746,15 +754,17 @@ func (t *Cache) takeColour(base, fetch string, data []byte, store Store) {
 	if data == nil && store != nil {
 		data, _ = store.Get(fetch)
 	}
-	if img, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-		colour, has = dominantColour(img)
+	if _, err := artworkConfig(data); err == nil {
+		if img, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+			colour, has = dominantColour(img)
+		}
 	}
 	t.mu.Lock()
 	delete(t.colouring, base)
 	if len(t.colours) >= thumbColours {
 		t.colours = make(map[string]thumbColour)
 	}
-	t.colours[base] = thumbColour{colour: colour, has: has, ready: true}
+	t.colours[base] = thumbColour{colour: colour, has: has}
 	t.mu.Unlock()
 	t.notify()
 }

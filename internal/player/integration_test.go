@@ -140,6 +140,23 @@ func TestSetSpeedGoesOnFromWhereTheStreamIs(t *testing.T) {
 	}
 }
 
+func TestFailedSpeedChangeKeepsCurrentSession(t *testing.T) {
+	p, wav := newTestPlayer(t)
+	if err := p.PlayAt(wav, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	p.lookMu.Lock()
+	p.ffmpegPath = filepath.Join(t.TempDir(), "missing-ffmpeg")
+	p.lookMu.Unlock()
+
+	if err := p.SetSpeed(t.Context(), 2); err == nil {
+		t.Fatal("speed change succeeded without a decoder")
+	}
+	if !p.Paused() || p.Speed() != 1 {
+		t.Fatalf("failed change left paused=%v, speed=%v", p.Paused(), p.Speed())
+	}
+}
+
 func TestPlaysOverHTTP(t *testing.T) {
 	p, wav := newTestPlayer(t)
 	server := httptest.NewServer(http.FileServer(http.Dir(filepath.Dir(wav))))

@@ -42,6 +42,7 @@ go_test(
         "search_test.go",
         "subscription_test.go",
         "upnext_test.go",
+        "video_probe_test.go",
     ],
     embed = [":youtube"],
 )

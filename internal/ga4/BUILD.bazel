@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ga4",
+    srcs = ["ga4.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/ga4",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "ga4_test",
+    srcs = ["ga4_test.go"],
+    embed = [":ga4"],
+)

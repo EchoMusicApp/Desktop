@@ -16,6 +16,10 @@ func TestTheSoundCardSwitchAndPreset(t *testing.T) {
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 4400)
 	tt.Frame()
+	if err := tt.Click("Playback & Sound"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 
 	if err := tt.Click("Equaliser on"); err != nil {
 		t.Fatal(err)
@@ -60,6 +64,10 @@ func TestCrossfadeSwitchAndSliderReachThePlayerAndSurviveARestart(t *testing.T) 
 	a.saver.Path = path
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 4400)
+	tt.Frame()
+	if err := tt.Click("Playback & Sound"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if got := a.player.Crossfade(); got != 0 {
 		t.Fatalf("crossfade starts at %v, want off", got)
