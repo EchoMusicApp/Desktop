@@ -230,3 +230,46 @@ func TestLyricWordsLightAsTheyAreSung(t *testing.T) {
 		t.Fatalf("the word still to come is lit: %#v", spans)
 	}
 }
+
+func TestFullScreenLyricsFollowTheTrackThatStarts(t *testing.T) {
+	a := newTestApp(t)
+	a.lyricsSource = func(_ context.Context, q lyrics.Query) (lyrics.Result, error) {
+		return lyrics.Result{Source: "Better Lyrics", Synced: []lyrics.Line{{At: 0, Text: "lyrics of " + q.Title}}}, nil
+	}
+	a.queue.restore(playstate.State{Items: tracks("a", "b"), Index: 0, RecStart: -1})
+	a.current = a.queue.current()
+	a.fullScreen.open, a.fullScreen.lyricsMode = true, true
+	a.loadLyrics()
+	if got := a.nowPlaying.lyrics.videoID; got != "a" {
+		t.Fatalf("the lyrics are for %q before the track changes", got)
+	}
+	a.fullScreen.followed, a.fullScreen.center = 3, false
+	next := a.queue.at(1)
+	_, changed := a.enterTrack(next, true)
+	a.afterEnter(next, changed)
+	l := &a.nowPlaying.lyrics
+	if l.videoID != "b" || len(l.synced) != 1 || l.synced[0].Text != "lyrics of Track b" {
+		t.Fatalf("the full-screen lyrics are %q for %q after the next track starts", l.synced, l.videoID)
+	}
+	if a.fullScreen.followed != -1 || !a.fullScreen.center {
+		t.Fatalf("the view kept the last track's scroll: followed=%d center=%t", a.fullScreen.followed, a.fullScreen.center)
+	}
+}
+
+func TestFullScreenLyricsAreNotLoadedWhileHidden(t *testing.T) {
+	a := newTestApp(t)
+	asked := 0
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		asked++
+		return lyrics.Result{}, nil
+	}
+	a.queue.restore(playstate.State{Items: tracks("a", "b"), Index: 0, RecStart: -1})
+	a.current = a.queue.current()
+	for _, shown := range []struct{ open, lyricsMode bool }{{false, false}, {true, false}, {false, true}} {
+		a.fullScreen.open, a.fullScreen.lyricsMode = shown.open, shown.lyricsMode
+		a.loadFullScreenLyrics(true)
+	}
+	if asked != 0 {
+		t.Fatalf("lyrics were looked up %d times with the full-screen lyrics hidden", asked)
+	}
+}
