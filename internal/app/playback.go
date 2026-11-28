@@ -221,6 +221,7 @@ func (a *app) afterEnter(item youtube.MusicItem, changed bool) {
 	}
 	a.ensureUpNext()
 	a.loadPanel()
+	a.loadFullScreenLyrics(changed)
 	if changed {
 		if runtime.GOOS != "darwin" && a.settings.NotifyTrack {
 			a.notifyTrack(item)

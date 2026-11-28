@@ -21,6 +21,21 @@ type fullScreenState struct {
 	artColorOK   bool
 }
 
+// loadFullScreenLyrics keeps the full-screen lyrics view on the track that
+// is playing. loadPanel only covers the side panel, mini player and notch,
+// so without this the view kept waiting on the previous track's lyrics
+// after a track change.
+func (a *app) loadFullScreenLyrics(changed bool) {
+	if !a.fullScreen.open || !a.fullScreen.lyricsMode {
+		return
+	}
+	if changed {
+		a.fullScreen.followed = -1
+		a.fullScreen.center = true
+	}
+	a.loadLyrics()
+}
+
 func (a *app) openFullScreen() {
 	a.fullScreen.open = true
 	a.fullScreen.followed = -1
