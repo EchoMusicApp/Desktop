@@ -1,7 +1,10 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,7 +12,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EchoMusicApp/Echo-Music/internal/lansync"
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 )
 
 // floatingTestLines are a line timed word by word, sung from first, and a
@@ -216,5 +221,142 @@ func TestThePillShowsALongLine(t *testing.T) {
 		if !tt.HasText("pill") {
 			t.Fatalf("%s: the long line is missing", animation.label)
 		}
+	}
+}
+
+// A font's own families come first, and the app font after them draws what
+// the computer lacks; choosing the app font leaves the font to the theme.
+func TestFloatingFontFallsBackToTheAppFont(t *testing.T) {
+	display := floatingFont("display").fallingBackTo("Google Sans").family
+	if !strings.HasPrefix(display, "Impact,") || !strings.HasSuffix(display, ", Google Sans") {
+		t.Fatalf("the display font is %q, want its families, then the app font", display)
+	}
+	if got := floatingFont("").fallingBackTo("Google Sans").family; got != "" {
+		t.Fatalf("the app font choice sets %q, want the theme's", got)
+	}
+	if got, want := floatingFont("serif").fallingBackTo("").family, floatingFont("serif").family; got != want {
+		t.Fatalf("without an app font, the serif font is %q, want %q", got, want)
+	}
+}
+
+// Each type, text size and width names its own fit, so that a window
+// opening for others than its size was fitted to takes their size.
+func TestEveryFloatingFitIsItsOwn(t *testing.T) {
+	seen := map[string]bool{}
+	for _, layout := range floatLayouts {
+		for _, size := range floatSizes {
+			for _, wide := range []bool{false, true} {
+				fit := floatingFit(layout.value, size.value, wide)
+				if seen[fit] {
+					t.Fatalf("%q names two fits", fit)
+				}
+				seen[fit] = true
+			}
+		}
+	}
+}
+
+// The pill offers a retry for a lookup that failed, which looks the lyrics
+// up again, and none for a song without lyrics.
+func TestThePillRetriesAFailedLookup(t *testing.T) {
+	a := floatingTestApp(t)
+	a.settings.FloatingLyricsLayout = "pill"
+	asked := 0
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		asked++
+		return lyrics.Result{Synced: floatingTestLines(0)}, nil
+	}
+	l := &a.nowPlaying.lyrics
+	l.synced, l.err = nil, "No lyrics for this song."
+	tt := ui.NewTester(a.floatingLyricsView, 400, 72)
+	tt.Frame()
+	if _, ok := tt.Find("Retry"); ok || !tt.HasText(l.err) {
+		t.Fatalf("a song without lyrics shows %q, want its message and no retry", tt.Texts())
+	}
+	l.err, l.videoID = "Couldn't load lyrics. Try again in a moment.", ""
+	// The pointer comes onto the pill, which shows its controls, before it
+	// clicks.
+	tt.Move(200, 36)
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	if asked != 1 || !tt.HasText("there") {
+		t.Fatalf("the retry looked the lyrics up %d times and shows %q", asked, tt.Texts())
+	}
+}
+
+// While Echo Connect controls another device, the floating lyrics follow
+// the song there, not this device's player.
+func TestFloatingLyricsFollowTheDeviceBeingControlled(t *testing.T) {
+	a := floatingTestApp(t)
+	a.resumeID = "" // this device has played none of the song
+	a.lan = lansync.NewManager("desktop", "Desktop", "desktop", nil)
+	a.lanPeers = []lansync.Peer{{ID: "phone", Name: "Phone"}}
+	a.lanActivePeerID = "phone"
+	a.lanRemoteStates = map[string]lansync.PeerState{"phone": {DeviceID: "phone", Playing: true}}
+	a.scrub = 6 // the phone is on the second line
+	tt := ui.NewTester(a.floatingLyricsView, 640, 300)
+	tt.Advance(400 * time.Millisecond)
+	if tt.HasText("there") || !tt.HasText("Second line") {
+		t.Fatalf("the floating lyrics show %q, want the phone's line", tt.Texts())
+	}
+}
+
+// When the device being controlled moves on to another song, its lyrics are
+// looked up, once: not again as its position comes in.
+func TestFloatingLyricsLookUpTheControlledDevicesNewSong(t *testing.T) {
+	a := floatingTestApp(t)
+	var asked []string
+	a.lyricsSource = func(_ context.Context, q lyrics.Query) (lyrics.Result, error) {
+		asked = append(asked, q.Title)
+		return lyrics.Result{Synced: floatingTestLines(0)}, nil
+	}
+	a.lanActivePeerID = "phone"
+	state := lansync.PeerState{DeviceID: "phone", Playing: true, Current: &lansync.TrackDTO{VideoID: "b", Title: "Track b", DurationSec: 50}}
+	for _, ms := range []int64{1000, 2000, 3000} {
+		state.PositionMs = ms
+		a.syncUIFromRemotePeerState(state)
+	}
+	if len(asked) != 1 || asked[0] != "Track b" || a.nowPlaying.lyrics.videoID != "b" {
+		t.Fatalf("looked up %q for the phone's new song", asked)
+	}
+}
+
+// Turning the floating lyrics on in settings.json looks up the song's
+// lyrics, as the switch does; changing how they look, or turning them off,
+// does not.
+func TestFloatingLyricsTurnedOnInTheSettingsFileLookUpTheLyrics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	a := notchTestApp(t)
+	a.saver.Path = path
+	writeSettingsFile(t, path, a.settings)
+	a.settingsSeen, _ = os.ReadFile(path)
+	asked := 0
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		asked++
+		// A lookup that failed goes out again whenever one is asked for.
+		return lyrics.Result{}, errors.New("offline")
+	}
+	edit := func(change func(*settings.Settings)) {
+		t.Helper()
+		next := a.settings
+		change(&next)
+		writeSettingsFile(t, path, next)
+		a.checkSettings()
+	}
+	edit(func(s *settings.Settings) { s.FloatingLyricsStyle = "neon" })
+	if asked != 0 {
+		t.Fatalf("changing the style while off looked the lyrics up %d times", asked)
+	}
+	edit(func(s *settings.Settings) { s.FloatingLyrics = true })
+	if !a.settings.FloatingLyrics || asked != 1 {
+		t.Fatalf("turning the floating lyrics on looked the lyrics up %d times, want 1", asked)
+	}
+	edit(func(s *settings.Settings) { s.FloatingLyricsStyle = "glow" })
+	edit(func(s *settings.Settings) { s.FloatingLyrics = false })
+	if a.settings.FloatingLyrics || asked != 1 {
+		t.Fatalf("changing the style or turning off looked the lyrics up: %d lookups, want 1", asked)
 	}
 }

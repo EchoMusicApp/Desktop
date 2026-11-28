@@ -194,9 +194,7 @@ func (a *app) lyricsView(c *ui.Context, compact bool) {
 	default:
 		timed := len(l.synced) > 0
 		synced := timed && !a.settings.StaticLyrics
-		if timed {
-			a.lyricsModes(c, synced)
-		}
+		a.lyricsModes(c, timed, synced)
 		if synced {
 			a.syncedLyrics(c, compact)
 			return
@@ -212,23 +210,28 @@ func (a *app) lyricsView(c *ui.Context, compact bool) {
 	}
 }
 
-func (a *app) lyricsModes(c *ui.Context, synced bool) {
+// lyricsModes is the header over the lyrics, timed or not: the switch
+// between synced and static lyrics for timed ones, and the pin.
+func (a *app) lyricsModes(c *ui.Context, timed, synced bool) {
 	sc := m3.Of(c).Scheme
 	l := &a.nowPlaying.lyrics
 	ui.Row(c).Padding(0, 16, 4).Gap(18).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, m3.IconSchedule).FontSize(18).TextColor(sc.OnSurfaceVariant)
-		on := synced
-		if m3.CompactSwitch(c, &on, "Synced lyrics").Tooltip("Synced lyrics").Changed() {
-			a.settings.StaticLyrics = !on
-			if !a.settings.StaticLyrics {
-				l.followed, l.settled = -1, false
-				l.mini.followed, l.mini.settled = -1, false
+		if timed {
+			ui.Icon(c, m3.IconSchedule).FontSize(18).TextColor(sc.OnSurfaceVariant)
+			on := synced
+			if m3.CompactSwitch(c, &on, "Synced lyrics").Tooltip("Synced lyrics").Changed() {
+				a.settings.StaticLyrics = !on
+				if !a.settings.StaticLyrics {
+					l.followed, l.settled = -1, false
+					l.mini.followed, l.mini.settled = -1, false
+				}
+				a.saveSettings()
 			}
-			a.saveSettings()
 		}
 		ui.Box(c).Grow(1)
 		a.floatingLyricsButton(c, "lyrics-float")
-		if l.footer != "" {
+		// Plain lyrics name their source under them instead.
+		if timed && l.footer != "" {
 			if m3.IconButton(c, m3.IconButtonSpec{
 				Icon: m3.IconHelp, Label: "Where these lyrics come from", Key: "lyrics-source",
 			}).Clicked() {

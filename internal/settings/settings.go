@@ -88,6 +88,9 @@ type Settings struct {
 	FloatingLyricsSize      string `json:"floatingLyricsSize,omitempty"`
 	FloatingLyricsWide      bool   `json:"floatingLyricsWide,omitempty"`
 	FloatingLyricsHideNext  bool   `json:"floatingLyricsHideNext,omitempty"`
+	// FloatingLyricsFit is the type, text size and width the floating
+	// lyrics window's remembered size was fitted to.
+	FloatingLyricsFit string `json:"floatingLyricsFit,omitempty"`
 }
 
 type TrayMark string

@@ -201,6 +201,9 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		a.keyboard.keys = nil
 		a.keyboard.problem = ""
 	}
+	if s.FloatingLyrics && !previous.FloatingLyrics {
+		a.loadFloatingLyrics()
+	}
 	if s.ShowTray != previous.ShowTray || s.TrayMark != previous.TrayMark || s.ShowNotch != previous.ShowNotch ||
 		s.FloatingLyrics != previous.FloatingLyrics ||
 		s.FloatingLyricsStyle != previous.FloatingLyricsStyle || s.FloatingLyricsAnimation != previous.FloatingLyricsAnimation ||

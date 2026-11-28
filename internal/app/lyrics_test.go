@@ -273,3 +273,32 @@ func TestFullScreenLyricsAreNotLoadedWhileHidden(t *testing.T) {
 		t.Fatalf("lyrics were looked up %d times with the full-screen lyrics hidden", asked)
 	}
 }
+
+// Plain lyrics, without timing, can be pinned on screen too, from a header
+// without the synced lyrics switch.
+func TestPlainLyricsCanBePinned(t *testing.T) {
+	a := newTestApp(t)
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		return lyrics.Result{Plain: "just the words"}, nil
+	}
+	a.queue.restore(playstate.State{Items: tracks("a"), Index: 0, RecStart: -1})
+	a.current = a.queue.current()
+	a.nowPlaying.tab = tabLyrics
+	tt := ui.NewTester(a.miniPlayer, miniWidth, miniHeight)
+	a.setMiniShown(true)
+	for range 4 {
+		tt.Frame()
+	}
+	if !tt.HasText("just the words") {
+		t.Fatalf("the lyrics are %q", tt.Texts())
+	}
+	if _, ok := tt.Find("Synced lyrics"); ok {
+		t.Fatal("lyrics without timing offer the synced lyrics switch")
+	}
+	if err := tt.Click("Pin lyrics on screen"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.settings.FloatingLyrics {
+		t.Fatal("the pin did not turn the floating lyrics on")
+	}
+}
