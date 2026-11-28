@@ -88,7 +88,7 @@ func (p *Player) Play(url string) error {
 func (p *Player) PlayContext(ctx context.Context, url string) error {
 	p.ctl.Lock()
 	defer p.ctl.Unlock()
-	return p.start(ctx, url, 0, false, p.speed)
+	return p.start(ctx, url, 0, false, p.speed, nil)
 }
 
 func (p *Player) PlayAt(url string, at time.Duration, paused bool) error {
@@ -98,7 +98,7 @@ func (p *Player) PlayAt(url string, at time.Duration, paused bool) error {
 func (p *Player) PlayAtContext(ctx context.Context, url string, at time.Duration, paused bool) error {
 	p.ctl.Lock()
 	defer p.ctl.Unlock()
-	return p.start(ctx, url, max(at, 0), paused, p.speed)
+	return p.start(ctx, url, max(at, 0), paused, p.speed, nil)
 }
 
 func (p *Player) Preload(tag, url string) error {
@@ -226,13 +226,13 @@ func (p *Player) SeekContext(ctx context.Context, at time.Duration) {
 	if s == nil || at < 0 {
 		return
 	}
-	_ = p.start(ctx, url, at, paused, p.speed)
+	_ = p.start(ctx, url, at, paused, p.speed, s)
 }
 
 func (p *Player) Stop() {
 	p.ctl.Lock()
 	defer p.ctl.Unlock()
-	p.stop()
+	p.stop(nil)
 }
 
 func (p *Player) SetVolume(volume float64) {
@@ -335,7 +335,7 @@ func (p *Player) SetSpeed(ctx context.Context, speed float64) error {
 		return nil
 	}
 	p.mu.Unlock()
-	return p.start(ctx, url, at, paused, speed)
+	return p.start(ctx, url, at, paused, speed, s)
 }
 
 func (p *Player) Speed() float64 {
@@ -467,7 +467,7 @@ func (p *Player) endedLocked(s *session) bool {
 	return endOfStream(s.source.read.Load(), s.source.eof.Load(), s.out.IsPlaying(), s.paused)
 }
 
-func (p *Player) start(ctx context.Context, url string, at time.Duration, paused bool, speed float64) error {
+func (p *Player) start(ctx context.Context, url string, at time.Duration, paused bool, speed float64, expected *session) error {
 	if strings.TrimSpace(url) == "" {
 		return errors.New("player: stream URL is empty")
 	}
@@ -487,7 +487,10 @@ func (p *Player) start(ctx context.Context, url string, at time.Duration, paused
 		s.discard()
 		return err
 	}
-	p.stop()
+	if !p.stop(expected) {
+		s.discard()
+		return nil
+	}
 	s.paused = paused
 	s.fade.setHold(p.crossfade)
 	s.out = audioCtx.newPlayer(s.source)
@@ -654,8 +657,14 @@ func (p *Player) pendingSamples(s *session) bool {
 	}
 }
 
-func (p *Player) stop() {
+func (p *Player) stop(expected *session) bool {
 	p.mu.Lock()
+	// A seek or speed change belongs to the session it started from. Gapless
+	// handoff can replace that session while the new decoder is starting.
+	if expected != nil && p.session != expected {
+		p.mu.Unlock()
+		return false
+	}
 	s, next := p.session, p.next
 	p.session, p.next, p.advanced = nil, nil, ""
 	if s != nil {
@@ -665,15 +674,11 @@ func (p *Player) stop() {
 	if next != nil {
 		next.discard()
 	}
-	if s == nil {
-		return
+	if s != nil {
+		s.discard()
+		s.out.PauseAndStopReading()
 	}
-	close(s.quit)
-	if s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-	}
-	_ = s.pipe.Close()
-	s.out.PauseAndStopReading()
+	return true
 }
 
 func (s *session) discard() {

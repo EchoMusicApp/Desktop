@@ -45,4 +45,5 @@ go_test(
         "video_probe_test.go",
     ],
     embed = [":youtube"],
+    env_inherit = ["ECHO_LIVE_YOUTUBE_TESTS"],
 )

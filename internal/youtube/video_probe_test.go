@@ -10,7 +10,7 @@ import (
 
 func TestProbeVideoStream(t *testing.T) {
 	if os.Getenv("ECHO_LIVE_YOUTUBE_TESTS") != "1" {
-		t.Skip("set ECHO_LIVE_YOUTUBE_TESTS=1 to run the live YouTube probe")
+		t.Skip("set ECHO_LIVE_YOUTUBE_TESTS=1 to run the live YouTube probe. With Bazel, you can also pass --test_env=ECHO_LIVE_YOUTUBE_TESTS=1")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()

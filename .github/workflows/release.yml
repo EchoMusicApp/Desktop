@@ -40,7 +40,10 @@ jobs:
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           tag="${REQUESTED_TAG:-$GITHUB_REF_NAME}"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.+-]+)?$ ]] || ! git check-ref-format "refs/tags/$tag"; then
+          identifier='[0-9A-Za-z-]+'
+          prerelease="(-$identifier(\.$identifier)*)?"
+          build_metadata="(\+$identifier(\.$identifier)*)?"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$prerelease$build_metadata$ ]] || ! git check-ref-format "refs/tags/$tag"; then
             echo "Invalid release tag: $tag" >&2
             exit 1
           fi
