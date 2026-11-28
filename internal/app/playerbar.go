@@ -450,6 +450,7 @@ func (a *app) playerBar(c *ui.Context) {
 			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconQueue, Label: "Up next", Key: "bar-queue"}).Clicked() {
 				a.openPlayer(tabQueue, true)
 			}
+			a.floatingLyricsButton(c, "bar-float-lyrics")
 			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconFullscreen, Label: "Full screen", Key: "bar-fullscreen"}).Clicked() {
 				a.openFullScreen()
 			}

@@ -84,6 +84,19 @@ type Settings struct {
 	AudioQuality       AudioQuality      `json:"audioQuality,omitempty"`
 	LoudnessPreset     LoudnessPreset    `json:"loudnessPreset,omitempty"`
 	ShowCodec          bool              `json:"showCodecOnPlayer,omitempty"`
+
+	// Floating lyrics: pinned above all windows, with its type, style,
+	// animation, font and text size ("" for lyrics alone, classic, slide,
+	// the app font and medium), whether its window is wide rather than
+	// narrow, and whether it hides the next line.
+	FloatingLyrics          bool   `json:"floatingLyrics,omitempty"`
+	FloatingLyricsLayout    string `json:"floatingLyricsLayout,omitempty"`
+	FloatingLyricsStyle     string `json:"floatingLyricsStyle,omitempty"`
+	FloatingLyricsAnimation string `json:"floatingLyricsAnimation,omitempty"`
+	FloatingLyricsFont      string `json:"floatingLyricsFont,omitempty"`
+	FloatingLyricsSize      string `json:"floatingLyricsSize,omitempty"`
+	FloatingLyricsWide      bool   `json:"floatingLyricsWide,omitempty"`
+	FloatingLyricsHideNext  bool   `json:"floatingLyricsHideNext,omitempty"`
 }
 
 type TrayMark string

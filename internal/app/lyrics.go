@@ -269,6 +269,7 @@ func (a *app) lyricsModes(c *ui.Context, synced bool) {
 			})
 		}
 		ui.Box(c).Grow(1)
+		a.floatingLyricsButton(c, "lyrics-float")
 		if l.footer != "" {
 			if m3.IconButton(c, m3.IconButtonSpec{
 				Icon: m3.IconHelp, Label: "Where these lyrics come from", Key: "lyrics-source",
