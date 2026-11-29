@@ -84,6 +84,9 @@ type floatingUI struct {
 	// seeing is set while the transparency slider is dragged, which saves
 	// the setting once it lets go.
 	seeing bool
+	// reveal brings the floating lyrics' settings card into view once it
+	// is laid out.
+	reveal bool
 	// resizing is set while the card's grip is dragged, the card's size
 	// following it.
 	resizing     bool
@@ -352,7 +355,7 @@ func init() {
 func (a *app) openFloatingLyricsSettings() {
 	if i := appearanceTab; i >= 0 {
 		a.settingsTab = i
-		a.settingsScrolls[i].ScrollTo(0, math.MaxFloat32, ui.Animation{Duration: 400 * time.Millisecond, Ease: ui.EaseInOut})
+		a.floatUI.reveal = true
 	}
 	a.navigate(routeSettings)
 }
@@ -1416,6 +1419,17 @@ func floatWordGroups(spans []ui.Span) [][]ui.Span {
 // floatingLyricsCard is the settings card for the floating lyrics window.
 // Its choices show only while the window is on.
 func (a *app) floatingLyricsCard(c *ui.Context) {
+	// Opened from a pin button, the card comes into view, in whichever
+	// layout's scroll holds it, once the page is laid out.
+	holder := ui.Column(c.Key("float-settings")).FillWidth()
+	if a.floatUI.reveal {
+		a.floatUI.reveal = false
+		holder.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+	}
+	holder.Children(func() { a.floatingLyricsCardBody(c) })
+}
+
+func (a *app) floatingLyricsCardBody(c *ui.Context) {
 	a.settingsCard(c, "Floating lyrics", m3.IconPushPin, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Pin lyrics on screen", "Show the line being sung in an invisible window above every app. Drag it anywhere.").Grow(1)

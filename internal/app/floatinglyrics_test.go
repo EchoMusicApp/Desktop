@@ -634,3 +634,18 @@ func TestDoubleClickingThePinOpensItsSettings(t *testing.T) {
 		t.Fatalf("Settings opened at %q", category.title)
 	}
 }
+
+// Opened from a pin button, Settings shows the floating lyrics' card, in
+// the wide layout and the narrow one.
+func TestThePinsSettingsShowTheCard(t *testing.T) {
+	for _, width := range []int{1200, 700} {
+		a := floatingTestApp(t)
+		a.openFloatingLyricsSettings()
+		tt := ui.NewTester(a.view, width, 600)
+		tt.Advance(time.Second)
+		card, ok := tt.Find("Floating lyrics")
+		if !ok || card.Y < 0 || card.Y > 600 {
+			t.Fatalf("%d wide: the floating lyrics card is at %v, not in view", width, card)
+		}
+	}
+}
