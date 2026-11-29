@@ -139,7 +139,14 @@ if [[ "$variant" == minimal ]]; then
   cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-CLEAN=$(printf '%s' "$PATH" | sed -e "s|^$HERE:||" -e "s|:$HERE||")
+CLEAN=""
+old_ifs=$IFS
+IFS=:
+for entry in $PATH; do
+  [ "$entry" = "$HERE" ] && continue
+  CLEAN="${CLEAN:+$CLEAN:}$entry"
+done
+IFS=$old_ifs
 PATH="$CLEAN"
 export PATH
 exec "$HERE/usr/bin/echo-music" "$@"
