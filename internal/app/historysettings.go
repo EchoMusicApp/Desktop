@@ -44,6 +44,12 @@ func (a *app) historyCard(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Wrapped", "Nine stories from your listening history.").Grow(1)
+			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-wrapped"}).Clicked() {
+				a.navigate(routeWrapped)
+			}
+		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Echo Find", "Offline song recognition over your indexed music library.").Grow(1)
 			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-recognition"}).Clicked() {
 				a.navigate(routeRecognition)

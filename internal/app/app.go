@@ -219,6 +219,11 @@ type app struct {
 	autoEQTask    task
 	autoEQStatus  string
 
+	// Wrapped stories built from local listening history.
+	wrappedSlide     int
+	wrappedPaused    bool
+	wrappedRangeDays int
+
 	// YouTube comments for the current song.
 	commentsOpen  bool
 	commentsPage  *youtube.CommentPage

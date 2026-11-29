@@ -31,6 +31,7 @@ const (
 	routePodcast
 	routeRecognition
 	routeAutoEQ
+	routeWrapped
 )
 
 type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
@@ -128,6 +129,10 @@ func appRoutes() []route {
 		{
 			id: routeAutoEQ, pattern: "/autoeq", title: "AutoEq", heading: heading("AutoEq"), nav: routeSettings, appOwned: true,
 			view: (*app).autoEQPage,
+		},
+		{
+			id: routeWrapped, pattern: "/wrapped", title: "Wrapped", heading: heading("Your Wrapped"), nav: routeSettings, appOwned: true,
+			view: (*app).wrappedPage, open: (*app).loadHistory,
 		},
 		{
 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,
