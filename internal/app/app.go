@@ -27,6 +27,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/player"
 	"github.com/EchoMusicApp/Echo-Music/internal/posthog"
 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
+	"github.com/EchoMusicApp/Echo-Music/internal/recognition"
 	"github.com/EchoMusicApp/Echo-Music/internal/report"
 	"github.com/EchoMusicApp/Echo-Music/internal/sentry"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
@@ -209,6 +210,13 @@ type app struct {
 
 	eqApplied  [player.EQBandCount]float64
 	eqDebounce task
+
+	// Echo Find: offline recognition over an indexed local music library.
+	recognitionSvc      *recognition.Service
+	recognitionTask     task
+	recognitionStatus   string
+	recognitionProgress string
+	recognitionHit      *recognition.Hit
 
 	lyricsSource   lyrics.Source
 	lyricsPrefetch task

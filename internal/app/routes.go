@@ -29,6 +29,7 @@ const (
 	routePlaylist
 	routeArtist
 	routePodcast
+	routeRecognition
 )
 
 type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
@@ -118,6 +119,10 @@ func appRoutes() []route {
 		{
 			id: routeStats, pattern: "/stats", title: "Stats", heading: heading("Listening stats"), nav: routeSettings, appOwned: true,
 			view: (*app).statsPage, open: (*app).loadHistory,
+		},
+		{
+			id: routeRecognition, pattern: "/recognition", title: "Echo Find", heading: heading("Echo Find"), nav: routeSettings, appOwned: true,
+			view: (*app).recognitionPage,
 		},
 		{
 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,

@@ -29,7 +29,7 @@ func TestRouteTableIsComplete(t *testing.T) {
 			t.Errorf("%s leads to %s with id %q", r.path(id), got.pattern, gotID)
 		}
 	}
-	for id := routeNotFound + 1; id <= routeArtist; id++ {
+	for id := routeNotFound + 1; id <= routeRecognition; id++ {
 		if !seen[id] {
 			t.Errorf("route %d has no entry in routes", id)
 		}
