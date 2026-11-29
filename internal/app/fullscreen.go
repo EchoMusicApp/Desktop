@@ -134,6 +134,11 @@ func (a *app) fullScreenView(c *ui.Context) {
 			}).Clicked() {
 				a.closeFullScreen()
 			}
+			if m3.Button(c, m3.ButtonSpec{
+				Label: "Comments", Kind: m3.Tonal, Size: m3.Small40, Key: "fs-comments",
+			}).Clicked() {
+				a.openComments()
+			}
 			picked := 0
 			if a.fullScreen.lyricsMode {
 				picked = 1

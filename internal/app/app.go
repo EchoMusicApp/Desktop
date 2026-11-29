@@ -211,6 +211,12 @@ type app struct {
 	eqApplied  [player.EQBandCount]float64
 	eqDebounce task
 
+	// YouTube comments for the current song.
+	commentsOpen  bool
+	commentsPage  *youtube.CommentPage
+	commentsTask  task
+	commentsError string
+
 	// Echo Find: offline recognition over an indexed local music library.
 	recognitionSvc      *recognition.Service
 	recognitionTask     task
