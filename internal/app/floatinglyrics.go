@@ -1096,7 +1096,7 @@ func (a *app) floatingLyricsCard(c *ui.Context) {
 		s := &a.settings
 		a.floatDropdown(c, "Type", "Just the lyrics, or with them a music card, a pill or a turning record.", "float-type", floatLayouts, &s.FloatingLyricsLayout, a.floatingLyricsResized)
 		a.floatDropdown(c, "Style", "How the words look.", "float-style", floatStyles, &s.FloatingLyricsStyle, a.floatingLyricsChanged)
-		a.floatDropdown(c, "Font", "Fonts your computer lacks fall back to the app font.", "float-font", floatFonts, &s.FloatingLyricsFont, a.floatingLyricsChanged)
+		a.floatDropdown(c, "Font", "A font your computer lacks falls back to a similar one.", "float-font", floatFonts, &s.FloatingLyricsFont, a.floatingLyricsChanged)
 		a.floatDropdown(c, "Animation", "How each new line comes in. Cascade and Wave bring the words in one by one.", "float-animation", floatAnimations, &s.FloatingLyricsAnimation, a.floatingLyricsChanged)
 		a.floatDropdown(c, "Text size", "The window grows with it.", "float-size", floatSizes, &s.FloatingLyricsSize, a.floatingLyricsResized)
 		width := pick(s.FloatingLyricsWide, "wide", "")
