@@ -14,6 +14,7 @@ import (
 
 	"github.com/EchoMusicApp/Echo-Music/internal/lansync"
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
+	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 )
 
@@ -32,6 +33,9 @@ func floatingTestApp(t *testing.T) *app {
 	t.Helper()
 	a := notchTestApp(t)
 	a.settings.FloatingLyrics = true
+	// Moving colors draw frame after frame; TestTheCardResizesByItsCorner
+	// draws them. Still, the other tests settle quickly.
+	a.settings.FloatingLyricsStill = true
 	l := &a.nowPlaying.lyrics
 	l.videoID, l.total, l.synced = a.current.VideoID, a.total, floatingTestLines(0)
 	return a
@@ -358,5 +362,179 @@ func TestFloatingLyricsTurnedOnInTheSettingsFileLookUpTheLyrics(t *testing.T) {
 	edit(func(s *settings.Settings) { s.FloatingLyrics = false })
 	if a.settings.FloatingLyrics || asked != 1 {
 		t.Fatalf("changing the style or turning off looked the lyrics up: %d lookups, want 1", asked)
+	}
+}
+
+// Dragging the card's corner resizes it, and the size stays until the text
+// size or width changes. Moving colors or not, the card draws.
+func TestTheCardResizesByItsCorner(t *testing.T) {
+	a := floatingTestApp(t)
+	s := &a.settings
+	s.FloatingLyricsLayout = "card"
+	tt := ui.NewTester(a.floatingLyricsView, 360, 270)
+	tt.Move(180, 115)
+	tt.Advance(300 * time.Millisecond)
+	grip, ok := tt.Find("Resize the card")
+	if !ok {
+		t.Fatal("the card has no resize grip")
+	}
+	x, y := grip.X+grip.W/2, grip.Y+grip.H/2
+	tt.Press(x, y)
+	tt.Move(x+20, y+15)
+	tt.Move(x+40, y+30)
+	tt.Release(x+40, y+30)
+	tt.Frame()
+	if s.FloatingLyricsCardWidth != 400 || s.FloatingLyricsCardHeight != 300 {
+		t.Fatalf("card size = %dx%d, want 400x300", s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight)
+	}
+	if w, h := a.floatingSize("card", "", false); w != 400 || h != 300 {
+		t.Fatalf("the window would be %dx%d, not the card's 400x300", w, h)
+	}
+	a.floatingLyricsRescaled()
+	if s.FloatingLyricsCardWidth != 0 || s.FloatingLyricsCardHeight != 0 {
+		t.Fatal("a new text size kept the dragged size")
+	}
+	for _, still := range []bool{false, true} {
+		s.FloatingLyricsStill = still
+		tt := ui.NewTester(a.floatingLyricsView, 360, 230)
+		tt.Advance(time.Second)
+		if !tt.HasText(a.current.Title) {
+			t.Fatalf("still=%v: the card is missing its title", still)
+		}
+	}
+}
+
+// Over the card or pill, the light follows the pointer and the artwork
+// lifts, or, with the hover effect off, nothing lights up.
+func TestTheCardLightsUpUnderThePointer(t *testing.T) {
+	a := floatingTestApp(t)
+	s := &a.settings
+	for _, layout := range []string{"card", "pill"} {
+		for _, off := range []bool{false, true} {
+			s.FloatingLyricsLayout, s.FloatingLyricsNoHover = layout, off
+			a.floatUI.spotX, a.floatUI.spotY = 0, 0
+			tt := ui.NewTester(a.floatingLyricsView, 360, 230)
+			tt.Move(270, 60)
+			tt.Advance(time.Second)
+			lit := a.floatUI.spotX > 0.7 && a.floatUI.spotY > 0.1
+			if lit == off {
+				t.Fatalf("%s, hover effect off %v: the light is at %.2f, %.2f", layout, off, a.floatUI.spotX, a.floatUI.spotY)
+			}
+			tt.Move(-50, -50)
+			tt.Advance(time.Second)
+		}
+	}
+}
+
+// The word being sung swells with the voice; the others, and every word in
+// a line without timed words, stay their size.
+func TestWordsFollowTheVoice(t *testing.T) {
+	line := floatingTestLines(0)[0] // "Hello " at 0, "there " at 1s, "world" at 2s
+	for _, c := range []struct {
+		at   time.Duration
+		want int
+	}{{-time.Second, -1}, {0, 0}, {1200 * time.Millisecond, 1}, {3 * time.Second, 2}} {
+		if got := activeWordGroup(line, c.at); got != c.want {
+			t.Errorf("at %v the word sung is %d, want %d", c.at, got, c.want)
+		}
+	}
+	syllables := lyrics.Line{Text: "beautiful day", Words: []lyrics.Word{
+		{At: 0, Text: "beau"}, {At: time.Second, Text: "ti"}, {At: 2 * time.Second, Text: "ful "}, {At: 3 * time.Second, Text: "day"},
+	}}
+	if got := activeWordGroup(syllables, 1500*time.Millisecond); got != 0 {
+		t.Errorf("a syllable of the first word is in word %d", got)
+	}
+	if got := activeWordGroup(syllables, 3*time.Second); got != 1 {
+		t.Errorf("the second word is word %d", got)
+	}
+
+	sc := m3.New(m3.Config{Mode: m3.Dark}, true).Scheme
+	look, o := floatingLook("", sc), floatBody{scale: 1, maxLines: 3, align: ui.Center, voice: true}
+	for _, l := range []lyrics.Line{line, {Text: "no timed words"}} {
+		for _, voice := range []float32{0, 1} {
+			for _, animation := range []string{"", "wave"} {
+				tt := ui.NewTester(func(c *ui.Context) {
+					floatingVoiceWords(c, l, 0, 1200*time.Millisecond, look, floatFont{}, 26, o, voice, animation)
+				}, 400, 160)
+				tt.Advance(300 * time.Millisecond)
+				if !tt.HasText("timed") && !tt.HasText("there") {
+					t.Fatalf("%q with voice %v: the words are gone", l.Text, voice)
+				}
+			}
+		}
+	}
+
+	a := floatingTestApp(t)
+	for _, off := range []bool{false, true} {
+		a.settings.FloatingLyricsVoiceOff = off
+		tt := ui.NewTester(a.floatingLyricsView, 360, 210)
+		tt.Advance(300 * time.Millisecond)
+		if !tt.HasText("there") {
+			t.Fatalf("voice off %v: the lyrics stopped drawing", off)
+		}
+	}
+}
+
+// The card can be dragged no smaller than fits all it shows, and no
+// larger than a card, at every text size; a size saved beyond those comes
+// back inside them.
+func TestTheCardStaysBetweenItsLimits(t *testing.T) {
+	for _, size := range floatSizes {
+		k := floatingScale(size.value)
+		w, h := floatingCardBounds(size.value, 10, 10)
+		if w != 320*k || h != 245*k {
+			t.Errorf("%s: the smallest card is %vx%v", size.label, w, h)
+		}
+		w, h = floatingCardBounds(size.value, 5000, 5000)
+		if w != 760*k || h != 420*k {
+			t.Errorf("%s: the largest card is %vx%v", size.label, w, h)
+		}
+		for _, wide := range []bool{false, true} {
+			dw, dh := floatingWindowSize("card", size.value, wide)
+			if bw, bh := floatingCardBounds(size.value, float32(dw), float32(dh)); int(bw) != dw || int(bh) != dh {
+				t.Errorf("%s, wide %v: the card's own size %dx%d is out of its limits", size.label, wide, dw, dh)
+			}
+		}
+	}
+	a := floatingTestApp(t)
+	a.settings.FloatingLyricsCardWidth, a.settings.FloatingLyricsCardHeight = 120, 2000
+	if w, h := a.floatingSize("card", "", false); w != 320 || h != 420 {
+		t.Fatalf("a saved 120x2000 card comes back %dx%d", w, h)
+	}
+}
+
+// Every card look draws the card, and at the smallest a card gets, the
+// lyrics stay clear of the progress bar, which plays from where it is
+// clicked.
+func TestEveryCardLookFitsAndSeeks(t *testing.T) {
+	a := floatingTestApp(t)
+	s := &a.settings
+	s.FloatingLyricsLayout = "card"
+	for _, look := range floatCardLooks {
+		for _, size := range floatSizes {
+			s.FloatingLyricsCardLook, s.FloatingLyricsSize = look.value, size.value
+			w, h := floatingCardBounds(size.value, 0, 0)
+			tt := ui.NewTester(a.floatingLyricsView, int(w), int(h))
+			tt.Advance(300 * time.Millisecond)
+			tt.Frame()
+			next, ok := tt.Find("Second line")
+			bar, okBar := tt.Find("Song position")
+			if !ok || !okBar || !tt.HasText(a.current.Title) {
+				t.Fatalf("%s, %s: the card lost its title, next line or progress bar", look.label, size.label)
+			}
+			if next.Y+next.H > bar.Y+4 {
+				t.Fatalf("%s, %s: the next line (to %.0f) runs into the progress bar (from %.0f)", look.label, size.label, next.Y+next.H, bar.Y)
+			}
+		}
+	}
+	s.FloatingLyricsCardLook, s.FloatingLyricsSize = "", ""
+	tt := ui.NewTester(a.floatingLyricsView, 360, 270)
+	tt.Advance(300 * time.Millisecond)
+	bar, _ := tt.Find("Song position")
+	tt.Press(bar.X+bar.W*0.75, bar.Y+bar.H/2)
+	tt.Release(bar.X+bar.W*0.75, bar.Y+bar.H/2)
+	tt.Frame()
+	if a.floatUI.scrub < a.total.Seconds()*0.55 || a.floatUI.scrub > a.total.Seconds()*0.95 {
+		t.Fatalf("clicking three quarters along the bar went to %.1fs of %v", a.floatUI.scrub, a.total)
 	}
 }

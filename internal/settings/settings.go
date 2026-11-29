@@ -91,6 +91,21 @@ type Settings struct {
 	// FloatingLyricsFit is the type, text size and width the floating
 	// lyrics window's remembered size was fitted to.
 	FloatingLyricsFit string `json:"floatingLyricsFit,omitempty"`
+	// FloatingLyricsStill keeps the colors of the floating music card and
+	// pill from drifting, and FloatingLyricsNoHover them from lighting up
+	// under the pointer; FloatingLyricsCardWidth and CardHeight are the
+	// size the card was dragged to, 0 for its size for the text size and
+	// width.
+	FloatingLyricsStill      bool `json:"floatingLyricsStill,omitempty"`
+	FloatingLyricsNoHover    bool `json:"floatingLyricsNoHover,omitempty"`
+	FloatingLyricsCardWidth  int  `json:"floatingLyricsCardWidth,omitempty"`
+	FloatingLyricsCardHeight int  `json:"floatingLyricsCardHeight,omitempty"`
+	// FloatingLyricsVoiceOff keeps the words of the floating lyrics from
+	// following the singer's voice.
+	FloatingLyricsVoiceOff bool `json:"floatingLyricsVoiceOff,omitempty"`
+	// FloatingLyricsCardLook is the floating music card's background: ""
+	// for the album's colors, "artwork", "vivid", "glass" or "dark".
+	FloatingLyricsCardLook string `json:"floatingLyricsCardLook,omitempty"`
 }
 
 type TrayMark string

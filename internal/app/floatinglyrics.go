@@ -29,6 +29,7 @@ const (
 	floatLyricsStateKey  = "echomusic-floating-lyrics"
 	floatControlsHeight  = 40
 	floatCardRadius      = 22
+	floatCardRoom        = 12 // around the card, to lift and tilt into
 )
 
 // floatShadow darkens the edges of the words so they stay readable over
@@ -55,6 +56,9 @@ var (
 		{"typewriter", "Typewriter"}, {"display", "Display"}, {"condensed", "Condensed"},
 		{"hand", "Handwritten"}, {"script", "Script"}, {"comic", "Comic"},
 	}
+	floatCardLooks = []floatOption{
+		{"", "Album colours"}, {"artwork", "Album art"}, {"vivid", "Vivid"}, {"glass", "Glass"}, {"dark", "Dark"},
+	}
 	floatSizes  = []floatOption{{"small", "Small"}, {"", "Medium"}, {"large", "Large"}, {"huge", "Huge"}}
 	floatWidths = []floatOption{{"", "Narrow"}, {"wide", "Wide"}}
 )
@@ -69,8 +73,47 @@ type floatingLyricsWindow struct {
 // floatingUI is what the app keeps for the floating lyrics: the artwork it
 // shows and the settings menu that is open.
 type floatingUI struct {
-	cover, disc coverState
-	menu        string
+	cover, disc, backdrop coverState
+	menu                  string
+	// scrub is where the card's progress bar is, which scrubbing is set
+	// while it is dragged.
+	scrub     float64
+	scrubbing bool
+	// resizing is set while the card's grip is dragged, the card's size
+	// following it.
+	resizing     bool
+	cardW, cardH float32
+	// spotX and spotY are where the pointer was last over the card or
+	// pill, as fractions of its width and height.
+	spotX, spotY float32
+}
+
+// floatSpot is the light that follows the pointer over a card or pill: at
+// x, y, as fractions of its width and height, as strong as strength, 0
+// for none.
+type floatSpot struct{ x, y, strength float32 }
+
+// floatingHover lights e up under the pointer, unless the setting says
+// not to: the light follows the pointer, and fades in as it comes over e
+// and out as it leaves. The window's root follows the pointer, not e: an
+// element that follows it is no longer one that only drags the window,
+// and pressing e would no longer move it.
+func (a *app) floatingHover(c *ui.Context, e ui.Element) floatSpot {
+	if a.settings.FloatingLyricsNoHover {
+		return floatSpot{}
+	}
+	u := &a.floatUI
+	if x, y, over := c.Root().PointerPosition(); over && e.Hovered() {
+		if b := e.LayoutBounds(); b.W > 0 && b.H > 0 {
+			u.spotX, u.spotY = (x-b.X)/b.W, (y-b.Y)/b.H
+		}
+	}
+	follow := ui.Animation{Spring: ui.SpringOptions{Duration: 350 * time.Millisecond}}
+	return floatSpot{
+		x:        e.AnimateTo("spot-x", u.spotX, follow),
+		y:        e.AnimateTo("spot-y", u.spotY, follow),
+		strength: e.AnimateTo("spot", pick[float32](e.Hovered(), 1, 0), ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseInOut, NonMotion: true}),
+	}
 }
 
 func (a *app) floatingLyricsOn() bool {
@@ -109,7 +152,7 @@ func floatingWindowSize(layout, size string, wide bool) (width, height int) {
 	narrow, long := [2]float32{340, 210}, [2]float32{640, 170}
 	switch layout {
 	case "card":
-		narrow, long = [2]float32{360, 230}, [2]float32{560, 200}
+		narrow, long = [2]float32{360, 270}, [2]float32{560, 250}
 	case "pill":
 		narrow, long = [2]float32{400, 72}, [2]float32{640, 72}
 	case "vinyl":
@@ -137,7 +180,7 @@ func (a *app) syncFloatingLyrics() {
 		return
 	}
 	s := &a.settings
-	width, height := floatingWindowSize(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
+	width, height := a.floatingSize(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:     "Echo Music Lyrics",
 		Width:     width,
@@ -192,11 +235,31 @@ func (a *app) fitFloatingLyrics(layout, size string, wide bool) {
 	if w == nil {
 		return
 	}
-	w.SetSize(floatingWindowSize(layout, size, wide))
+	w.SetSize(a.floatingSize(layout, size, wide))
 	if fit := floatingFit(layout, size, wide); a.settings.FloatingLyricsFit != fit {
 		a.settings.FloatingLyricsFit = fit
 		a.saveSettings()
 	}
+}
+
+// floatingSize is the window's size for a type, text size and width: for
+// the card, the size it was dragged to, if it was.
+func (a *app) floatingSize(layout, size string, wide bool) (width, height int) {
+	s := &a.settings
+	if layout == "card" && s.FloatingLyricsCardWidth > 0 && s.FloatingLyricsCardHeight > 0 {
+		w, h := floatingCardBounds(size, float32(s.FloatingLyricsCardWidth), float32(s.FloatingLyricsCardHeight))
+		return int(w), int(h)
+	}
+	return floatingWindowSize(layout, size, wide)
+}
+
+// floatingCardBounds keeps a card's window, of width w and height h, as
+// large as its title, two lines of lyrics, the next line and the progress
+// need at the text size, so that none of them runs into another, and as
+// small as stays a card rather than a box of empty room.
+func floatingCardBounds(size string, w, h float32) (float32, float32) {
+	k := floatingScale(size)
+	return min(max(w, 320*k), 760*k), min(max(h, 245*k), 420*k)
 }
 
 // floatingFit names a type, text size and width, for which a window size
@@ -314,7 +377,7 @@ func (a *app) floatingLyricsOnly(c *ui.Context, sc m3.Scheme) ui.Element {
 				body.Grow(1) // plain lyrics scroll in all the room there is
 			}
 			body.Children(func() {
-				a.floatingLyricsBody(c, sc, floatBody{scale: 1, maxLines: 3, align: ui.Center, next: true})
+				a.floatingLyricsBody(c, sc, floatBody{scale: 1, maxLines: 3, align: ui.Center, next: true, voice: true})
 			})
 			a.floatingControls(c, fade, hovered, ui.Center)
 		})
@@ -326,14 +389,35 @@ func (a *app) floatingLyricsOnly(c *ui.Context, sc m3.Scheme) ui.Element {
 // the lyrics and how far the song has played.
 func (a *app) floatingCard(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 	white := sc.OnSurface
-	card := ui.Column(c.Key("float-card")).Fill().Padding(14*k, 16*k).Gap(10 * k).Radius(floatCardRadius).Clip().
-		DragWindow().Label("Floating music card")
-	floatingSurface(card, sc, floatCardRadius)
 	if a.effectivePlaying() {
 		c.After(250 * time.Millisecond) // the progress moves on
 	}
+	var card ui.Element
+	room := ui.Box(c.Key("float-card-room")).Fill().Padding(floatCardRoom)
+	room.Children(func() {
+		card = ui.Column(c.Key("float-card")).Fill().Padding(14*k, 16*k).Gap(10 * k).Radius(floatCardRadius).Clip().
+			DragWindow().Label("Floating music card")
+		spot := a.floatingHover(c, card)
+		floatingSurface(card, sc, floatCardRadius, a.settings.FloatingLyricsCardLook, !a.settings.FloatingLyricsStill, a.effectivePlaying(), spot)
+		// Under the pointer the whole card lifts and leans toward it, over a
+		// shadow; not while its corner is dragged, which a tilt would throw.
+		if lift := spot.strength; lift > 0.01 && !a.floatUI.resizing {
+			grow := 1 + 0.035*lift
+			card.TransformOrigin(0.5, 0.5).Scale(grow, grow).
+				RotateX((0.5-spot.y)*8*lift).RotateY((spot.x-0.5)*10*lift).Perspective(900).
+				Shadow(0, 8*lift, 18*lift, 0, ui.RGB(0, 0, 0).Alpha(0.35*lift))
+		}
+		a.floatingCardBody(c, sc, k, card, room, white)
+	})
+	return card
+}
+
+func (a *app) floatingCardBody(c *ui.Context, sc m3.Scheme, k float32, card, room ui.Element, white ui.Color) {
 	hovered := card.Hovered()
 	card.Children(func() {
+		if a.settings.FloatingLyricsCardLook == "artwork" {
+			a.floatingBackdrop(c, card)
+		}
 		ui.Row(c.Key("card-head")).FillWidth().Shrink(0).Gap(12 * k).AlignItems(ui.Center).Children(func() {
 			art := 52 * k
 			a.floatingArt(c, &a.floatUI.cover, art, 12*k)
@@ -346,12 +430,12 @@ func (a *app) floatingCard(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 			})
 			a.floatingCorner(c, sc, hovered)
 		})
-		ui.Column(c.Key("card-lyrics")).FillWidth().Grow(1).MinHeight(0).Justify(ui.Center).Children(func() {
+		ui.Column(c.Key("card-lyrics")).FillWidth().Grow(1).MinHeight(0).Justify(ui.Center).Clip().Children(func() {
 			a.floatingLyricsBody(c, sc, floatBody{scale: 0.78, maxLines: 2, align: ui.Start, next: true})
 		})
 		a.floatingProgress(c, sc, k)
+		a.floatingCardGrip(c, room, hovered)
 	})
-	return card
 }
 
 // floatingPill is a capsule with the artwork and the line being sung, as
@@ -359,7 +443,8 @@ func (a *app) floatingCard(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 func (a *app) floatingPill(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 	pill := ui.Row(c.Key("float-pill")).Fill().Padding(6*k, 12*k, 6*k, 6*k).Gap(10 * k).AlignItems(ui.Center).
 		Radius(m3.Full).Clip().DragWindow().Label("Floating lyrics pill")
-	floatingSurface(pill, sc, m3.Full)
+	spot := a.floatingHover(c, pill)
+	floatingSurface(pill, sc, m3.Full, "", !a.settings.FloatingLyricsStill, a.effectivePlaying(), spot)
 	hovered := pill.Hovered()
 	pill.Children(func() {
 		art := 46 * k
@@ -433,25 +518,111 @@ func (a *app) albumColour() (ui.Color, bool) {
 
 // floatingSurface paints a card or pill in the colors of the album, from a
 // glow at the corner of its artwork to dark, and glides to the next
-// album's as the song changes.
-func floatingSurface(e ui.Element, sc m3.Scheme, radius float32) {
+// album's as the song changes. Moving, two glows of the album's colors
+// drift slowly around it while the song plays. Under the pointer, a
+// light follows it and the edge glows (spot).
+func floatingSurface(e ui.Element, sc m3.Scheme, radius float32, look string, moving, playing bool, spot floatSpot) {
 	glide := ui.Animation{Duration: 700 * time.Millisecond, Ease: ui.EaseInOut, Oklab: true}
-	tint := e.AnimateColor("tint", sc.PrimaryContainer.Alpha(0.8), glide)
+	tint := e.AnimateColor("tint", sc.PrimaryContainer, glide)
 	glow := e.AnimateColor("glow", sc.Primary.Alpha(0.4), glide)
-	edge := e.AnimateColor("edge", sc.Primary.Alpha(0.22), glide)
-	e.Gradient(tint, ui.RGB(10, 10, 14).Alpha(0.74), 135).Border(1, edge)
+	glow2 := e.AnimateColor("glow2", sc.Tertiary.Alpha(0.3), glide)
+	edge := e.AnimateColor("edge", sc.Primary, glide).Alpha(0.22 + 0.5*spot.strength)
+	light := e.AnimateColor("light", sc.Primary, glide)
+	white, dark := ui.RGB(255, 255, 255), ui.RGB(10, 10, 14)
+	glows := true // the album's colors glowing in it
+	switch look {
+	case "artwork": // floatingBackdrop draws the album art in it
+		e.Border(1, edge)
+		glows = false
+	case "vivid":
+		deep := e.AnimateColor("deep", sc.TertiaryContainer, glide)
+		e.Gradient(tint.Alpha(0.95), deep.Alpha(0.95), 135).Border(1, edge)
+	case "glass":
+		e.Gradient(white.Alpha(0.18), white.Alpha(0.05), 160).Border(1, white.Alpha(0.28+0.3*spot.strength))
+	case "dark":
+		e.Background(dark.Alpha(0.94)).Border(1, white.Alpha(0.08+0.3*spot.strength))
+		glows = false
+	default:
+		e.Gradient(tint.Alpha(0.8), dark.Alpha(0.74), 135).Border(1, edge)
+	}
 	e.Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Clip(r, min(radius, r.H/2), func() {
+		fill := func(center ui.Point, size float32, color ui.Color) {
 			p.FillRadialGradient(r, ui.RadialGradient{
-				Center: ui.Point{X: 0.1, Y: 0.15},
-				Radius: r.W * 0.7,
+				Center: center,
+				Radius: r.W * size,
 				Oklab:  true,
 				Stops: []ui.GradientStop{
-					{Color: glow, At: 0},
+					{Color: color, At: 0},
 					{Color: ui.Transparent, At: 1},
 				},
 			}, 0)
+		}
+		p.Clip(r, min(radius, r.H/2), func() {
+			if spot.strength > 0.01 {
+				defer fill(ui.Point{X: spot.x, Y: spot.y}, 0.45, light.Alpha(0.35*spot.strength))
+			}
+			switch {
+			case !glows:
+				return
+			case !moving:
+				fill(ui.Point{X: 0.1, Y: 0.15}, 0.7, glow)
+				return
+			}
+			if playing {
+				p.AnimationFrameRate(30)
+			}
+			t := float64(p.Now().UnixMilli()) / 1000
+			fill(ui.Point{X: float32(0.5 + 0.45*math.Cos(t*0.35)), Y: float32(0.5 + 0.4*math.Sin(t*0.5))}, 0.7, glow)
+			fill(ui.Point{X: float32(0.5 + 0.45*math.Cos(t*0.27+2.5)), Y: float32(0.5 + 0.4*math.Sin(t*0.41+1.2))}, 0.6, glow2)
 		})
+	})
+}
+
+// floatingBackdrop fills the card with the album art, blurred and
+// darkened under what the card shows.
+func (a *app) floatingBackdrop(c *ui.Context, card ui.Element) {
+	b := card.LayoutBounds()
+	if b.W <= 0 || b.H <= 0 {
+		return
+	}
+	side := max(b.W, b.H) * 1.2 // past the edges, which the blur would fade
+	ui.Box(c.Key("card-backdrop")).Absolute().Left((b.W-side)/2).Top((b.H-side)/2).Size(side, side).
+		PassThrough().Blur(22).Children(func() {
+		a.playerArtwork(&a.floatUI.backdrop, c, a.current.Thumbnail, 256, side, 0)
+	})
+	ui.Box(c.Key("card-shade")).Absolute().Left(0).Top(0).Size(b.W, b.H).PassThrough().
+		Gradient(ui.RGB(0, 0, 0).Alpha(0.3), ui.RGB(0, 0, 0).Alpha(0.68), 180)
+}
+
+// floatingCardGrip is the handle in the card's corner that resizes it, and
+// the window, which room fills.
+func (a *app) floatingCardGrip(c *ui.Context, room ui.Element, hovered bool) {
+	u, s := &a.floatUI, &a.settings
+	grip := ui.ButtonBase(c.Key("card-grip")).Absolute().Right(4).Bottom(4).Size(20, 20).
+		Cursor(ui.CursorResizeNWSE).Label("Resize the card").Tooltip("Drag to resize")
+	dx, dy, dragging := grip.Dragged()
+	switch {
+	case dragging:
+		if !u.resizing {
+			b := room.LayoutBounds()
+			u.resizing, u.cardW, u.cardH = true, b.W, b.H
+		}
+		u.cardW, u.cardH = floatingCardBounds(s.FloatingLyricsSize, u.cardW+dx, u.cardH+dy)
+		if a.desktop != nil {
+			if w := a.desktop.floating.win.Load(); w != nil {
+				w.SetSize(int(u.cardW), int(u.cardH))
+			}
+		}
+	case u.resizing:
+		u.resizing = false
+		s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight = int(u.cardW), int(u.cardH)
+		a.saveSettings()
+	}
+	dot := ui.RGB(255, 255, 255).Alpha(0.55)
+	grip.Opacity(pick[float32](hovered || u.resizing, 1, 0)).Draw(func(p *ui.Painter, r ui.Rect) {
+		for _, d := range [][2]float32{{1, 1}, {2, 1}, {3, 1}, {1, 2}, {2, 2}, {1, 3}} {
+			p.Fill(ui.Rect{X: r.X + r.W - d[0]*5, Y: r.Y + r.H - d[1]*5, W: 2.5, H: 2.5}, dot, 1.25)
+		}
 	})
 }
 
@@ -463,8 +634,8 @@ func (a *app) floatingTitle() (title, artist string) {
 }
 
 // floatingArt is the artwork; clicking it brings Echo Music back.
-func (a *app) floatingArt(c *ui.Context, st *coverState, size, radius float32) {
-	b := ui.ButtonBase(c.Key("float-art")).Size(size, size).Shrink(0).Radius(radius).
+func (a *app) floatingArt(c *ui.Context, st *coverState, size, radius float32) ui.Element {
+	b := ui.ButtonBase(c.Key("float-art")).Size(size, size).Shrink(0).Radius(radius).TransformOrigin(0.5, 0.5).
 		Label("Open Echo Music").Tooltip("Open Echo Music").Cursor(ui.CursorPointer)
 	b.Children(func() {
 		a.playerArtwork(st, c, a.current.Thumbnail, 192, size, radius)
@@ -472,28 +643,41 @@ func (a *app) floatingArt(c *ui.Context, st *coverState, size, radius float32) {
 	if b.Clicked() && a.desktop != nil {
 		a.desktop.bringToFront()
 	}
+	return b
 }
 
 // floatingProgress is how far the song has played, as a thin bar over the
 // times.
+// The bar can be clicked or dragged to play from elsewhere in the song.
 func (a *app) floatingProgress(c *ui.Context, sc m3.Scheme, k float32) {
+	u := &a.floatUI
 	white := sc.OnSurface
-	pos := a.effectivePosition()
-	done := float32(0)
-	if a.total > 0 {
-		done = float32(min(max(pos.Seconds()/a.total.Seconds(), 0), 1))
+	known := a.total > 0
+	total, pos := a.total.Seconds(), &u.scrub
+	if !known {
+		var zero float64
+		total, pos = 1, &zero
+	} else if !u.scrubbing {
+		u.scrub = min(max(a.effectivePosition().Seconds(), 0), total)
 	}
-	ui.Column(c.Key("float-progress")).FillWidth().Shrink(0).Gap(4).Children(func() {
-		ui.Row(c.Key("float-track")).FillWidth().Height(4).Radius(2).Clip().Background(white.Alpha(0.18)).Children(func() {
-			ui.Box(c.Key("played")).Grow(done).Basis(0).FillHeight().Background(sc.Primary)
-			ui.Box(c.Key("unplayed")).Grow(1 - done).Basis(0)
+	ui.Column(c.Key("float-progress")).FillWidth().Shrink(0).Children(func() {
+		slider := m3.Slider(c, pos, 0, total, m3.SliderSpec{
+			Label: "Song position", Key: "float-position", Thickness: 4,
+			Wavy: a.settings.WavyProgress, Waving: a.effectivePlaying(), Disabled: !known,
 		})
+		changed := slider.Changed()
+		was := u.scrubbing
+		_, _, u.scrubbing = slider.Dragged()
+		if known && !u.scrubbing && (was || changed) {
+			a.scrub = u.scrub
+			a.seek(time.Duration(u.scrub * float64(time.Second)))
+		}
 		ui.Row(c.Key("float-times")).FillWidth().Justify(ui.SpaceBetween).Children(func() {
 			end := "--:--"
-			if a.total > 0 {
+			if known {
 				end = clock(a.total)
 			}
-			for _, s := range []string{clock(pos), end} {
+			for _, s := range []string{clock(time.Duration(*pos * float64(time.Second))), end} {
 				ui.Text(c, s).FontSize(10 * k).TextColor(white.Alpha(0.6)).FontFeatures("tnum").SingleLine()
 			}
 		})
@@ -873,6 +1057,7 @@ type floatBody struct {
 	maxLines int
 	align    ui.Align
 	next     bool
+	voice    bool // the words may follow the singer's voice
 }
 
 func (a *app) floatingLyricsBody(c *ui.Context, sc m3.Scheme, o floatBody) {
@@ -922,21 +1107,34 @@ func (a *app) floatingLyricsBody(c *ui.Context, sc m3.Scheme, o floatBody) {
 		progress := lineProgress(line, end, at)
 		animation := a.settings.FloatingLyricsAnimation
 		ui.Column(c.Key(l.videoID)).FillWidth().AlignItems(o.align).Gap(6 * o.scale).Children(func() {
-			switch animation {
-			case "cascade", "wave":
-				words := func() ui.Element {
-					return floatingWords(c, line, now, at, look, font, size, o, animation == "wave")
+			box := ui.Column(c.Key("float-current")).FillWidth().AlignItems(o.align)
+			box.Children(func() {
+				voice, voiced := a.floatingVoice(o)
+				switch {
+				case voiced:
+					words := func() {
+						floatingVoiceWords(c, line, now, at, look, font, size, o, voice, animation)
+					}
+					if animation == "cascade" || animation == "wave" {
+						words() // its words come in one by one
+						return
+					}
+					ui.Column(c.Key(floatLineKey{line: now})).FillWidth().AlignItems(o.align).Transition(floatingTransition(animation)).Children(words)
+				case animation == "cascade" || animation == "wave":
+					words := func() ui.Element {
+						return floatingWords(c, line, now, at, look, font, size, o, animation == "wave")
+					}
+					if o.maxLines == 1 {
+						floatingTicker(c, progress, words)
+					} else {
+						words()
+					}
+				default:
+					ui.Column(c.Key(floatLineKey{line: now})).FillWidth().AlignItems(o.align).Transition(floatingTransition(animation)).Children(func() {
+						floatingLine(c, line, now, at, look, font, size, o, progress)
+					})
 				}
-				if o.maxLines == 1 {
-					floatingTicker(c, progress, words)
-				} else {
-					words()
-				}
-			default:
-				ui.Column(c.Key(floatLineKey{line: now})).FillWidth().AlignItems(o.align).Transition(floatingTransition(animation)).Children(func() {
-					floatingLine(c, line, now, at, look, font, size, o, progress)
-				})
-			}
+			})
 			if !o.next || a.settings.FloatingLyricsHideNext {
 				return
 			}
@@ -959,6 +1157,77 @@ func (a *app) floatingLyricsBody(c *ui.Context, sc m3.Scheme, o floatBody) {
 			look.shadow.apply(t, 0.7)
 		})
 	}
+}
+
+// floatingVoice is how loudly the singer sings now, for the words to follow
+// in the Lyrics type, 0 while nothing plays; voiced is false where the
+// words do not follow the voice.
+func (a *app) floatingVoice(o floatBody) (level float32, voiced bool) {
+	if !o.voice || a.settings.FloatingLyricsVoiceOff {
+		return 0, false
+	}
+	if _, remote := a.activeLANPeer(); remote {
+		return 0, false // the voice is on the device being controlled
+	}
+	if a.player != nil && a.player.Playing() {
+		level, _ = a.player.Voice()
+	}
+	return level, true
+}
+
+// floatingVoiceWords draws the line being sung word by word: the word
+// being sung swells and lifts with the singer's voice, and settles back
+// once sung. A line without timed words swells whole, a little.
+func floatingVoiceWords(c *ui.Context, line lyrics.Line, index int, at time.Duration, look floatLook, font floatFont, size float32, o floatBody, voice float32, animation string) {
+	active := activeWordGroup(line, at)
+	perWord := animation == "cascade" || animation == "wave"
+	follow := ui.Animation{Spring: ui.SpringOptions{Duration: 140 * time.Millisecond}}
+	row := ui.Row(c.Key("float-voice")).FillWidth().Wrap().Justify(o.align).AlignItems(ui.End).Gap(size * 0.24)
+	if len(line.Words) == 0 {
+		swell := row.AnimateTo("voice", voice, follow)
+		row.TransformOrigin(pick[float32](o.align == ui.Center, 0.5, 0), 1).Scale(1+0.06*swell, 1+0.06*swell)
+	}
+	row.Children(func() {
+		for i, word := range floatWordGroups(look.spans(line, index, at)) {
+			t := ui.RichText(c.Key(floatWordKey{index, i}), word...)
+			look.style(t, font, size, 1)
+			t.LineHeight(1.2).Shrink(0).TransformOrigin(0.5, 1)
+			if perWord {
+				t.Transition(floatWordTransition(i, animation == "wave"))
+			}
+			swell := t.AnimateTo("voice", pick(i == active, voice, 0), follow)
+			t.Scale(1+0.22*swell, 1+0.22*swell).Translate(0, -0.18*size*swell)
+		}
+	})
+}
+
+// activeWordGroup is which of the words floatWordGroups makes of the line
+// holds the word being sung, or -1.
+func activeWordGroup(line lyrics.Line, at time.Duration) int {
+	sung := lyrics.IndexWordAt(line.Words, at)
+	if sung < 0 {
+		return -1
+	}
+	group, inGroup := 0, 0
+	for i, w := range line.Words {
+		if strings.HasPrefix(w.Text, " ") && inGroup > 0 {
+			group, inGroup = group+1, 0
+		}
+		if strings.Trim(w.Text, " ") == "" {
+			if i == sung {
+				return -1
+			}
+		} else {
+			if i == sung {
+				return group
+			}
+			inGroup++
+		}
+		if strings.HasSuffix(w.Text, " ") && inGroup > 0 {
+			group, inGroup = group+1, 0
+		}
+	}
+	return -1
 }
 
 // floatingLine draws the line being sung as one text, word by word when
@@ -1096,14 +1365,53 @@ func (a *app) floatingLyricsCard(c *ui.Context) {
 		s := &a.settings
 		a.floatDropdown(c, "Type", "Just the lyrics, or with them a music card, a pill or a turning record.", "float-type", floatLayouts, &s.FloatingLyricsLayout, a.floatingLyricsResized)
 		a.floatDropdown(c, "Style", "How the words look.", "float-style", floatStyles, &s.FloatingLyricsStyle, a.floatingLyricsChanged)
-		a.floatDropdown(c, "Font", "A font your computer lacks falls back to a similar one.", "float-font", floatFonts, &s.FloatingLyricsFont, a.floatingLyricsChanged)
+		a.floatDropdown(c, "Font", "A font your computer lacks falls back to the app font.", "float-font", floatFonts, &s.FloatingLyricsFont, a.floatingLyricsChanged)
 		a.floatDropdown(c, "Animation", "How each new line comes in. Cascade and Wave bring the words in one by one.", "float-animation", floatAnimations, &s.FloatingLyricsAnimation, a.floatingLyricsChanged)
-		a.floatDropdown(c, "Text size", "The window grows with it.", "float-size", floatSizes, &s.FloatingLyricsSize, a.floatingLyricsResized)
+		if s.FloatingLyricsLayout == "" {
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+				settingLabel(c, "Words follow the voice", "The word being sung swells and lifts as the singer sings it, bigger as they sing louder.").Grow(1)
+				on := !s.FloatingLyricsVoiceOff
+				if m3.Switch(c, &on, "Follow the singer's voice").Changed() {
+					s.FloatingLyricsVoiceOff = !on
+					a.floatingLyricsChanged()
+				}
+			})
+		}
+		a.floatDropdown(c, "Text size", "The window grows with it.", "float-size", floatSizes, &s.FloatingLyricsSize, a.floatingLyricsRescaled)
 		width := pick(s.FloatingLyricsWide, "wide", "")
 		a.floatDropdown(c, "Width", "Narrow wraps each line onto two or three lines. Wide keeps it on one.", "float-width", floatWidths, &width, func() {
 			s.FloatingLyricsWide = width == "wide"
-			a.floatingLyricsResized()
+			a.floatingLyricsRescaled()
 		})
+		if s.FloatingLyricsLayout == "card" {
+			a.floatDropdown(c, "Card look", "What is behind the card: the album's colours, its art, or a plain glass or dark card.", "float-card-look", floatCardLooks, &s.FloatingLyricsCardLook, a.floatingLyricsChanged)
+		}
+		if s.FloatingLyricsLayout == "card" || s.FloatingLyricsLayout == "pill" {
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+				settingLabel(c, "Moving colours", "The album's colours drift slowly across the card while music plays.").Grow(1)
+				on := !s.FloatingLyricsStill
+				if m3.Switch(c, &on, "Move the colours").Changed() {
+					s.FloatingLyricsStill = !on
+					a.floatingLyricsChanged()
+				}
+			})
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+				settingLabel(c, "Hover effect", "The card lifts and leans toward the pointer, and a light follows it.").Grow(1)
+				on := !s.FloatingLyricsNoHover
+				if m3.Switch(c, &on, "Light up under the pointer").Changed() {
+					s.FloatingLyricsNoHover = !on
+					a.floatingLyricsChanged()
+				}
+			})
+		}
+		if s.FloatingLyricsLayout == "card" && s.FloatingLyricsCardWidth > 0 {
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+				settingLabel(c, "Card size", "You resized the card by its corner.").Grow(1)
+				if m3.Button(c, m3.ButtonSpec{Label: "Reset size", Kind: m3.Tonal, Size: m3.Small40, Key: "float-card-reset"}).Clicked() {
+					a.floatingLyricsRescaled()
+				}
+			})
+		}
 		if s.FloatingLyricsLayout != "pill" {
 			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 				settingLabel(c, "Show next line", "Preview the line that comes next, smaller, under the current one.").Grow(1)
@@ -1190,6 +1498,14 @@ func (a *app) floatingLyricsResized() {
 	s := &a.settings
 	a.fitFloatingLyrics(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
 	a.floatingLyricsChanged()
+}
+
+// floatingLyricsRescaled sizes the window for a new text size or width,
+// which the card follows too, forgetting the size it was dragged to.
+func (a *app) floatingLyricsRescaled() {
+	s := &a.settings
+	s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight = 0, 0
+	a.floatingLyricsResized()
 }
 
 func lineAt(lines []lyrics.Line, i int) (lyrics.Line, bool) {
