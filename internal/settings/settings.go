@@ -106,6 +106,9 @@ type Settings struct {
 	// FloatingLyricsCardLook is the floating music card's background: ""
 	// for the album's colors, "artwork", "vivid", "glass" or "dark".
 	FloatingLyricsCardLook string `json:"floatingLyricsCardLook,omitempty"`
+	// FloatingLyricsSeeThrough is how see-through the floating card's and
+	// pill's background is, in percent: 0 for solid.
+	FloatingLyricsSeeThrough int `json:"floatingLyricsSeeThrough,omitempty"`
 }
 
 type TrayMark string

@@ -538,3 +538,99 @@ func TestEveryCardLookFitsAndSeeks(t *testing.T) {
 		t.Fatalf("clicking three quarters along the bar went to %.1fs of %v", a.floatUI.scrub, a.total)
 	}
 }
+
+// In every card look the title shows over the background: its white
+// letters are there to see, not under the album art.
+func TestTheCardsWordsShowOverItsBackground(t *testing.T) {
+	a := floatingTestApp(t)
+	s := &a.settings
+	s.FloatingLyricsLayout = "card"
+	for _, look := range floatCardLooks {
+		s.FloatingLyricsCardLook = look.value
+		tt := ui.NewTester(a.floatingLyricsView, 360, 270)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		title, ok := tt.Find(a.current.Title)
+		if !ok {
+			t.Fatalf("%s: no title", look.label)
+		}
+		img, brightest := tt.Image(), 0
+		scale := float32(img.Bounds().Dx()) / 360
+		for y := int(title.Y * scale); y < int((title.Y+title.H)*scale); y++ {
+			for x := int(title.X * scale); x < int((title.X+title.W)*scale); x++ {
+				p := img.RGBAAt(x, y)
+				brightest = max(brightest, int(min(p.R, p.G, p.B)))
+			}
+		}
+		if brightest < 220 {
+			t.Fatalf("%s: the title is hidden: its brightest pixel is %d", look.label, brightest)
+		}
+	}
+}
+
+// The more see-through the card, the less of its background shows, in
+// every look, while its title stays bright; the album cover look shows no
+// second, small cover.
+func TestTheCardCanBeSeenThrough(t *testing.T) {
+	a := floatingTestApp(t)
+	s := &a.settings
+	s.FloatingLyricsLayout = "card"
+	opacity := func(look string, seeThrough int) float64 {
+		s.FloatingLyricsCardLook, s.FloatingLyricsSeeThrough = look, seeThrough
+		tt := ui.NewTester(a.floatingLyricsView, 360, 270)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText(a.current.Title) {
+			t.Fatalf("%s at %d%%: the title is gone", look, seeThrough)
+		}
+		img, sum := tt.Image(), 0
+		for i := 3; i < len(img.Pix); i += 4 {
+			sum += int(img.Pix[i])
+		}
+		return float64(sum) / float64(len(img.Pix)/4)
+	}
+	for _, look := range floatCardLooks {
+		solid, clear := opacity(look.value, 0), opacity(look.value, floatMaxSeeThrough)
+		if clear >= solid {
+			t.Errorf("%s: as see-through as it goes, the card covers %.0f, solid %.0f", look.label, clear, solid)
+		}
+	}
+	s.FloatingLyricsSeeThrough = 500
+	if solid := a.floatingSolid(); solid < 0.09 {
+		t.Fatalf("a transparency past the limit leaves %.2f of the card", solid)
+	}
+	s.FloatingLyricsCardLook = "artwork"
+	tt := ui.NewTester(a.floatingLyricsView, 360, 270)
+	tt.Advance(300 * time.Millisecond)
+	if _, ok := tt.Find("Open Echo Music"); ok {
+		t.Fatal("the album cover card still shows the small cover")
+	}
+}
+
+// Double-clicking a pin button opens Settings at the floating lyrics, and
+// leaves them on or off as they were.
+func TestDoubleClickingThePinOpensItsSettings(t *testing.T) {
+	a := floatingTestApp(t)
+	a.settings.FloatingLyrics = false
+	tt := ui.NewTester(func(c *ui.Context) { a.floatingLyricsButton(c, "pin") }, 200, 100)
+	tt.Frame()
+	pin, ok := tt.Find("Pin lyrics on screen")
+	if !ok {
+		t.Fatal("no pin button")
+	}
+	x, y := pin.X+pin.W/2, pin.Y+pin.H/2
+	for range 2 {
+		tt.Press(x, y)
+		tt.Release(x, y)
+	}
+	tt.Frame()
+	if a.settings.FloatingLyrics {
+		t.Fatal("a double click left the floating lyrics on")
+	}
+	if path := a.router.Path(); path != "/settings" {
+		t.Fatalf("the double click went to %q, not Settings", path)
+	}
+	if category := settingsCategories[a.settingsTab]; category.title != "Appearance" {
+		t.Fatalf("Settings opened at %q", category.title)
+	}
+}

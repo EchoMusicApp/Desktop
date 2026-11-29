@@ -211,7 +211,7 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		s.FloatingLyricsFont != previous.FloatingLyricsFont || s.FloatingLyricsWide != previous.FloatingLyricsWide ||
 		s.FloatingLyricsLayout != previous.FloatingLyricsLayout || s.FloatingLyricsStill != previous.FloatingLyricsStill ||
 		s.FloatingLyricsNoHover != previous.FloatingLyricsNoHover || s.FloatingLyricsVoiceOff != previous.FloatingLyricsVoiceOff ||
-		s.FloatingLyricsCardLook != previous.FloatingLyricsCardLook ||
+		s.FloatingLyricsCardLook != previous.FloatingLyricsCardLook || s.FloatingLyricsSeeThrough != previous.FloatingLyricsSeeThrough ||
 		s.DiscordPresence != previous.DiscordPresence ||
 		s.Volume != previous.Volume || s.NormalizeLoudness != previous.NormalizeLoudness ||
 		s.LogVolume != previous.LogVolume {

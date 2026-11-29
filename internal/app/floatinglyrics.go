@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 	"strings"
@@ -30,6 +31,7 @@ const (
 	floatControlsHeight  = 40
 	floatCardRadius      = 22
 	floatCardRoom        = 12 // around the card, to lift and tilt into
+	floatMaxSeeThrough   = 90 // percent: the card's edge and words still show where it is
 )
 
 // floatShadow darkens the edges of the words so they stay readable over
@@ -57,7 +59,7 @@ var (
 		{"hand", "Handwritten"}, {"script", "Script"}, {"comic", "Comic"},
 	}
 	floatCardLooks = []floatOption{
-		{"", "Album colours"}, {"artwork", "Album art"}, {"vivid", "Vivid"}, {"glass", "Glass"}, {"dark", "Dark"},
+		{"", "Album colours"}, {"artwork", "Album cover"}, {"vivid", "Vivid"}, {"glass", "Glass"}, {"dark", "Dark"},
 	}
 	floatSizes  = []floatOption{{"small", "Small"}, {"", "Medium"}, {"large", "Large"}, {"huge", "Huge"}}
 	floatWidths = []floatOption{{"", "Narrow"}, {"wide", "Wide"}}
@@ -79,6 +81,9 @@ type floatingUI struct {
 	// while it is dragged.
 	scrub     float64
 	scrubbing bool
+	// seeing is set while the transparency slider is dragged, which saves
+	// the setting once it lets go.
+	seeing bool
 	// resizing is set while the card's grip is dragged, the card's size
 	// following it.
 	resizing     bool
@@ -317,10 +322,46 @@ func (a *app) floatingLyricsButton(c *ui.Context, key string) {
 	if on {
 		label = "Unpin lyrics from screen"
 	}
-	if m3.IconButton(c, m3.IconButtonSpec{
+	pin := m3.IconButton(c, m3.IconButtonSpec{
 		Icon: m3.IconPushPin, Label: label, Key: key, Toggle: true, Selected: on,
-	}).Clicked() {
+	}).Tooltip("Double-click for floating lyrics settings")
+	if pin.Clicked() {
 		a.setFloatingLyrics(!on)
+	}
+	if pin.DoubleClicked() {
+		// Its two clicks turned the lyrics on and off again: as they were.
+		a.openFloatingLyricsSettings()
+	}
+}
+
+// appearanceTab is the Settings tab that holds the floating lyrics' card.
+// It is found once settingsCategories is made: the categories draw the
+// card, whose pin button opens this tab.
+var appearanceTab = -1
+
+func init() {
+	for i, category := range settingsCategories {
+		if category.title == "Appearance" {
+			appearanceTab = i
+		}
+	}
+}
+
+// openFloatingLyricsSettings shows Settings at the floating lyrics' card,
+// the last of Appearance.
+func (a *app) openFloatingLyricsSettings() {
+	if i := appearanceTab; i >= 0 {
+		a.settingsTab = i
+		a.settingsScrolls[i].ScrollTo(0, math.MaxFloat32, ui.Animation{Duration: 400 * time.Millisecond, Ease: ui.EaseInOut})
+	}
+	a.navigate(routeSettings)
+}
+
+// floatingOpensApp brings Echo Music back when handle, which moves the
+// floating window, is double-clicked.
+func (a *app) floatingOpensApp(handle ui.Element) {
+	if handle.WindowDoubleClicked() && a.desktop != nil {
+		a.desktop.bringToFront()
 	}
 }
 
@@ -366,6 +407,7 @@ func (a *app) floatingLyricsOnly(c *ui.Context, sc m3.Scheme) ui.Element {
 	ui.Column(c.Key("float-lyrics")).Fill().Padding(10, 18).Justify(ui.Center).DragWindow().Label("Floating lyrics").Children(func() {
 		plain := a.floatingShowsPlainLyrics()
 		group = ui.Column(c.Key("float-group")).FillWidth().MinHeight(0).Shrink(1).Gap(12).DragWindow()
+		a.floatingOpensApp(group)
 		if plain {
 			group.Grow(1)
 		}
@@ -397,8 +439,9 @@ func (a *app) floatingCard(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 	room.Children(func() {
 		card = ui.Column(c.Key("float-card")).Fill().Padding(14*k, 16*k).Gap(10 * k).Radius(floatCardRadius).Clip().
 			DragWindow().Label("Floating music card")
+		a.floatingOpensApp(card)
 		spot := a.floatingHover(c, card)
-		floatingSurface(card, sc, floatCardRadius, a.settings.FloatingLyricsCardLook, !a.settings.FloatingLyricsStill, a.effectivePlaying(), spot)
+		floatingSurface(card, sc, floatCardRadius, a.settings.FloatingLyricsCardLook, a.floatingSolid(), !a.settings.FloatingLyricsStill, a.effectivePlaying(), spot)
 		// Under the pointer the whole card lifts and leans toward it, over a
 		// shadow; not while its corner is dragged, which a tilt would throw.
 		if lift := spot.strength; lift > 0.01 && !a.floatUI.resizing {
@@ -420,12 +463,14 @@ func (a *app) floatingCardBody(c *ui.Context, sc m3.Scheme, k float32, card, roo
 		}
 		ui.Row(c.Key("card-head")).FillWidth().Shrink(0).Gap(12 * k).AlignItems(ui.Center).Children(func() {
 			art := 52 * k
-			a.floatingArt(c, &a.floatUI.cover, art, 12*k)
+			if a.settings.FloatingLyricsCardLook != "artwork" { // the cover is the card already
+				a.floatingArt(c, &a.floatUI.cover, art, 12*k)
+			}
 			title, artist := a.floatingTitle()
 			ui.Column(c.Key("card-title")).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, title).FontSize(15 * k).FontWeight(700).TextColor(white).SingleLine()
+				ui.Text(c, title).FontSize(15*k).FontWeight(700).TextColor(white).TextShadow(0, 1, 4, floatShadow).SingleLine()
 				if artist != "" {
-					ui.Text(c, artist).FontSize(12.5 * k).TextColor(white.Alpha(0.7)).SingleLine()
+					ui.Text(c, artist).FontSize(12.5*k).TextColor(white.Alpha(0.8)).TextShadow(0, 1, 4, floatShadow).SingleLine()
 				}
 			})
 			a.floatingCorner(c, sc, hovered)
@@ -443,8 +488,9 @@ func (a *app) floatingCardBody(c *ui.Context, sc m3.Scheme, k float32, card, roo
 func (a *app) floatingPill(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 	pill := ui.Row(c.Key("float-pill")).Fill().Padding(6*k, 12*k, 6*k, 6*k).Gap(10 * k).AlignItems(ui.Center).
 		Radius(m3.Full).Clip().DragWindow().Label("Floating lyrics pill")
+	a.floatingOpensApp(pill)
 	spot := a.floatingHover(c, pill)
-	floatingSurface(pill, sc, m3.Full, "", !a.settings.FloatingLyricsStill, a.effectivePlaying(), spot)
+	floatingSurface(pill, sc, m3.Full, "", a.floatingSolid(), !a.settings.FloatingLyricsStill, a.effectivePlaying(), spot)
 	hovered := pill.Hovered()
 	pill.Children(func() {
 		art := 46 * k
@@ -463,6 +509,7 @@ func (a *app) floatingVinyl(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 	white := sc.OnSurface
 	row := ui.Row(c.Key("float-vinyl")).Fill().Padding(10*k, 16*k).Gap(16 * k).AlignItems(ui.Center).
 		DragWindow().Label("Floating lyrics record")
+	a.floatingOpensApp(row)
 	hovered := row.Hovered()
 	fade := floatingFade(row, hovered)
 	row.Children(func() {
@@ -521,11 +568,15 @@ func (a *app) albumColour() (ui.Color, bool) {
 // album's as the song changes. Moving, two glows of the album's colors
 // drift slowly around it while the song plays. Under the pointer, a
 // light follows it and the edge glows (spot).
-func floatingSurface(e ui.Element, sc m3.Scheme, radius float32, look string, moving, playing bool, spot floatSpot) {
+//
+// solid is how much of the background shows, from 1 for all of it down to
+// nearly none, for a card that is see-through; the words, controls and
+// edge stay as they are.
+func floatingSurface(e ui.Element, sc m3.Scheme, radius float32, look string, solid float32, moving, playing bool, spot floatSpot) {
 	glide := ui.Animation{Duration: 700 * time.Millisecond, Ease: ui.EaseInOut, Oklab: true}
 	tint := e.AnimateColor("tint", sc.PrimaryContainer, glide)
-	glow := e.AnimateColor("glow", sc.Primary.Alpha(0.4), glide)
-	glow2 := e.AnimateColor("glow2", sc.Tertiary.Alpha(0.3), glide)
+	glow := e.AnimateColor("glow", sc.Primary, glide).Alpha(0.4 * solid)
+	glow2 := e.AnimateColor("glow2", sc.Tertiary, glide).Alpha(0.3 * solid)
 	edge := e.AnimateColor("edge", sc.Primary, glide).Alpha(0.22 + 0.5*spot.strength)
 	light := e.AnimateColor("light", sc.Primary, glide)
 	white, dark := ui.RGB(255, 255, 255), ui.RGB(10, 10, 14)
@@ -536,14 +587,14 @@ func floatingSurface(e ui.Element, sc m3.Scheme, radius float32, look string, mo
 		glows = false
 	case "vivid":
 		deep := e.AnimateColor("deep", sc.TertiaryContainer, glide)
-		e.Gradient(tint.Alpha(0.95), deep.Alpha(0.95), 135).Border(1, edge)
+		e.Gradient(tint.Alpha(0.95*solid), deep.Alpha(0.95*solid), 135).Border(1, edge)
 	case "glass":
-		e.Gradient(white.Alpha(0.18), white.Alpha(0.05), 160).Border(1, white.Alpha(0.28+0.3*spot.strength))
+		e.Gradient(white.Alpha(0.18*solid), white.Alpha(0.05*solid), 160).Border(1, white.Alpha(0.28+0.3*spot.strength))
 	case "dark":
-		e.Background(dark.Alpha(0.94)).Border(1, white.Alpha(0.08+0.3*spot.strength))
+		e.Background(dark.Alpha(0.94*solid)).Border(1, white.Alpha(0.08+0.3*spot.strength))
 		glows = false
 	default:
-		e.Gradient(tint.Alpha(0.8), dark.Alpha(0.74), 135).Border(1, edge)
+		e.Gradient(tint.Alpha(0.8*solid), dark.Alpha(0.74*solid), 135).Border(1, edge)
 	}
 	e.Draw(func(p *ui.Painter, r ui.Rect) {
 		fill := func(center ui.Point, size float32, color ui.Color) {
@@ -578,20 +629,34 @@ func floatingSurface(e ui.Element, sc m3.Scheme, radius float32, look string, mo
 	})
 }
 
-// floatingBackdrop fills the card with the album art, blurred and
-// darkened under what the card shows.
+// floatingBackdrop fills the card with the album art, sharp, cropped to the
+// card's shape, and darkened toward the bottom just enough for the lyrics
+// to read over a bright cover. It is under what the card shows by its
+// z-index, as an element placed absolutely paints over those that are not.
 func (a *app) floatingBackdrop(c *ui.Context, card ui.Element) {
 	b := card.LayoutBounds()
 	if b.W <= 0 || b.H <= 0 {
 		return
 	}
-	side := max(b.W, b.H) * 1.2 // past the edges, which the blur would fade
+	solid := a.floatingSolid()
+	// The brighter the cover, the more it is darkened under the white words.
+	bright := float32(0.5)
+	if colour, ok := a.albumColour(); ok {
+		bright = (0.2126*float32(colour.R) + 0.7152*float32(colour.G) + 0.0722*float32(colour.B)) / 255
+	}
+	side := max(b.W, b.H) // the square cover, covering the card
 	ui.Box(c.Key("card-backdrop")).Absolute().Left((b.W-side)/2).Top((b.H-side)/2).Size(side, side).
-		PassThrough().Blur(22).Children(func() {
-		a.playerArtwork(&a.floatUI.backdrop, c, a.current.Thumbnail, 256, side, 0)
+		ZIndex(-1).PassThrough().Opacity(solid).Children(func() {
+		a.playerArtwork(&a.floatUI.backdrop, c, a.current.Thumbnail, 1200, side, 0)
 	})
-	ui.Box(c.Key("card-shade")).Absolute().Left(0).Top(0).Size(b.W, b.H).PassThrough().
-		Gradient(ui.RGB(0, 0, 0).Alpha(0.3), ui.RGB(0, 0, 0).Alpha(0.68), 180)
+	ui.Box(c.Key("card-shade")).Absolute().Left(0).Top(0).Size(b.W, b.H).ZIndex(-1).PassThrough().
+		Gradient(ui.RGB(0, 0, 0).Alpha((0.12+0.45*bright)*solid), ui.RGB(0, 0, 0).Alpha((0.5+0.3*bright)*solid), 180)
+}
+
+// floatingSolid is how much of a card's or pill's background shows, by the
+// transparency the user chose: 1 for all of it, 0.1 at the most see-through.
+func (a *app) floatingSolid() float32 {
+	return 1 - float32(min(max(a.settings.FloatingLyricsSeeThrough, 0), floatMaxSeeThrough))/100
 }
 
 // floatingCardGrip is the handle in the card's corner that resizes it, and
@@ -678,7 +743,7 @@ func (a *app) floatingProgress(c *ui.Context, sc m3.Scheme, k float32) {
 				end = clock(a.total)
 			}
 			for _, s := range []string{clock(time.Duration(*pos * float64(time.Second))), end} {
-				ui.Text(c, s).FontSize(10 * k).TextColor(white.Alpha(0.6)).FontFeatures("tnum").SingleLine()
+				ui.Text(c, s).FontSize(10*k).TextColor(white.Alpha(0.75)).TextShadow(0, 1, 3, floatShadow).FontFeatures("tnum").SingleLine()
 			}
 		})
 	})
@@ -1387,6 +1452,9 @@ func (a *app) floatingLyricsCard(c *ui.Context) {
 			a.floatDropdown(c, "Card look", "What is behind the card: the album's colours, its art, or a plain glass or dark card.", "float-card-look", floatCardLooks, &s.FloatingLyricsCardLook, a.floatingLyricsChanged)
 		}
 		if s.FloatingLyricsLayout == "card" || s.FloatingLyricsLayout == "pill" {
+			a.floatingSeeThroughSetting(c)
+		}
+		if s.FloatingLyricsLayout == "card" || s.FloatingLyricsLayout == "pill" {
 			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 				settingLabel(c, "Moving colours", "The album's colours drift slowly across the card while music plays.").Grow(1)
 				on := !s.FloatingLyricsStill
@@ -1421,6 +1489,34 @@ func (a *app) floatingLyricsCard(c *ui.Context) {
 					a.floatingLyricsChanged()
 				}
 			})
+		}
+	})
+}
+
+// floatingSeeThroughSetting is the slider for how see-through the card's or
+// pill's background is. The window follows it as it moves, and the setting
+// is saved as it lets go.
+func (a *app) floatingSeeThroughSetting(c *ui.Context) {
+	u, s := &a.floatUI, &a.settings
+	ui.Column(c.Key("float-see-through")).Gap(6).Children(func() {
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Transparency", "How much you see through the card. The words and controls stay clear.").Grow(1)
+			m3.EmphasizedText(c, m3.TitleMedium, fmt.Sprintf("%d%%", s.FloatingLyricsSeeThrough)).
+				Width(56).TextAlign(ui.End).TextColor(m3.Of(c).Scheme.OnSurface)
+		})
+		value := float64(s.FloatingLyricsSeeThrough)
+		slider := m3.Slider(c, &value, 0, floatMaxSeeThrough, m3.SliderSpec{Label: "Card transparency", Key: "float-see-through-slider"})
+		changed := slider.Changed()
+		was := u.seeing
+		_, _, u.seeing = slider.Dragged()
+		if changed {
+			s.FloatingLyricsSeeThrough = int(math.Round(value))
+			if a.desktop != nil {
+				a.desktop.invalidateFloatingLyrics()
+			}
+		}
+		if !u.seeing && (was || changed) {
+			a.saveSettings()
 		}
 	})
 }
