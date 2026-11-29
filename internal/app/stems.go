@@ -101,6 +101,7 @@ func (a *app) startStemMixer(item youtube.MusicItem, at time.Duration, playing b
 	}
 	a.stemMainVolume = master
 	a.player.SetVolume(0)
+	a.clearCanvas()
 	return nil
 }
 
@@ -133,6 +134,9 @@ func (a *app) setStems(on bool) {
 	a.saveSettings()
 	if !on {
 		a.stopStemMixer(true)
+		if a.settings.VideoCanvas && a.current.VideoID != "" {
+			a.run(func() { a.loadCanvas(a.current) })
+		}
 		return
 	}
 	if a.stems == nil {

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
@@ -27,10 +28,25 @@ const (
 	clipSeconds = 5
 	clipFPS     = 10
 	clipWidth   = 480
-	staleAge    = 12 * time.Hour
+	// Completed clips stay valid for a week; interrupted extracts are removed
+	// much sooner so a failed download does not occupy the cache indefinitely.
+	cacheAge = 7 * 24 * time.Hour
+	staleAge = 12 * time.Hour
 )
 
-var safePattern = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+var (
+	safePattern  = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+	titlePattern = regexp.MustCompile(`[\(\[].*?[\)\]]`)
+)
+
+// nonVideoWords mirrors the mobile app's filter: album tracks whose title
+// contains one of these have a still cover as their "video", so looping it
+// would only show a frozen image behind the player.
+var nonVideoWords = []string{
+	"audio only", "official audio", "lyrics", "lyric video", "topic",
+	"visualizer", "full audio", "karaoke", "slowed", "sped up", "nightcore",
+	"reverb", "lofi", "lo-fi", "8d audio", "cover", "reaction",
+}
 
 // Service caches extracted clips on disk.
 type Service struct {
@@ -61,7 +77,7 @@ func (s *Service) Path(videoID string) string {
 func (s *Service) CachedPath(videoID string) string {
 	path := s.Path(videoID)
 	info, err := os.Stat(path)
-	if err == nil && !info.IsDir() && info.Size() > 1024 && time.Since(info.ModTime()) < 7*24*time.Hour {
+	if err == nil && !info.IsDir() && info.Size() > 1024 && time.Since(info.ModTime()) < cacheAge {
 		return path
 	}
 	return ""
@@ -82,13 +98,98 @@ func (s *Service) CleanupStale() {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || time.Since(info.ModTime()) < staleAge {
+		if err != nil {
+			continue
+		}
+		age := cacheAge
+		if strings.HasSuffix(name, ".part") {
+			age = staleAge
+		}
+		if time.Since(info.ModTime()) < age {
 			continue
 		}
 		if err := os.Remove(filepath.Join(s.root, name)); err != nil {
 			log.Printf("canvas: remove stale %s: %v", name, err)
 		}
 	}
+}
+
+// OfficialVideoID finds the real music video for a track. A track's own
+// videoId is often an auto-generated "Topic" upload with a still cover, which
+// would show a frozen canvas. The search mirrors the mobile app: the title is
+// stripped of parenthesised details, audio-only uploads are rejected, and
+// every significant word of the title must appear in a candidate's title.
+// An empty result means the track has no usable video and the artwork stays.
+func (s *Service) OfficialVideoID(ctx context.Context, item youtube.MusicItem) string {
+	// Check the raw title first: cleaning strips parenthesised details such
+	// as "(Official Audio)", which are exactly the uploads we must skip.
+	if looksLikeNonVideo(strings.ToLower(item.Title)) {
+		return ""
+	}
+	title := cleanTitle(item.Title)
+	if title == "" {
+		return item.VideoID
+	}
+	if s.client == nil {
+		return item.VideoID
+	}
+	artist := strings.TrimSpace(item.Artist)
+	if artist == "" {
+		artist = strings.TrimSpace(item.Artists)
+	}
+	query := strings.TrimSpace(`"` + title + `" ` + artist + ` official music video`)
+	results, err := s.client.Search(ctx, query, youtube.SearchOptions{Params: youtube.SearchVideosParams})
+	if err != nil {
+		log.Printf("canvas: official video search for %s: %v", item.VideoID, err)
+		return ""
+	}
+	keywords := titleKeywords(title)
+	for _, candidate := range results.Items {
+		if candidate.VideoID == "" || strings.TrimSpace(candidate.Title) == "" {
+			continue
+		}
+		name := strings.ToLower(candidate.Title)
+		if looksLikeNonVideo(name) || !matchesTitle(name, keywords) {
+			continue
+		}
+		return candidate.VideoID
+	}
+	return ""
+}
+
+func cleanTitle(title string) string {
+	return strings.TrimSpace(titlePattern.ReplaceAllString(title, " "))
+}
+
+func looksLikeNonVideo(lowerTitle string) bool {
+	for _, word := range nonVideoWords {
+		if strings.Contains(lowerTitle, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func titleKeywords(title string) []string {
+	fields := strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	words := make([]string, 0, len(fields))
+	for _, word := range fields {
+		if len([]rune(word)) > 2 {
+			words = append(words, word)
+		}
+	}
+	return words
+}
+
+func matchesTitle(lowerCandidate string, keywords []string) bool {
+	for _, word := range keywords {
+		if !strings.Contains(lowerCandidate, word) {
+			return false
+		}
+	}
+	return true
 }
 
 // Ensure extracts a looping GIF clip when none is cached. durationSec is the
