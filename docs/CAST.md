@@ -14,7 +14,9 @@ then open **Settings → Google Cast → Open** to scan and connect.
   port 8443.
 - A local HTTP relay exposes the already-resolved audio URL to the receiver
   with Range passthrough. YouTube identity stays on the desktop; the receiver
-  only receives a plain LAN URL.
+  only receives a plain LAN URL. The relay is created only when a receiver is
+  connected and is closed on disconnect, on shutdown or when the setting is
+  turned off — no LAN listener runs while Cast is idle.
 - Connecting pauses local playback so there is no double audio. The receiver
   gets the track title, artist, artwork URL and duration.
 
@@ -24,7 +26,8 @@ then open **Settings → Google Cast → Open** to scan and connect.
   Flutter implementation. This is required by some receivers but weakens
   verification on the local network.
 - The LAN relay has no authentication: any host that can reach the port can
-  request the current audio URL. It binds only while the Cast setting is on.
+  request the current audio URL. There is no automatic always-on relay; its
+  lifetime is limited to the active Cast session.
 
 ## Limits
 

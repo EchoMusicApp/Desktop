@@ -125,10 +125,11 @@ func (a *app) stopCastRelay() {
 	a.castRelay = nil
 }
 
+// syncCast only tears Cast down. The LAN audio relay is never started
+// automatically: it is created when a receiver is connected and closed as
+// soon as the session ends, so no LAN listener runs while Cast is unused.
 func (a *app) syncCast() {
-	if a.settings.Cast {
-		a.startCastRelay()
-	} else {
+	if !a.settings.Cast {
 		if a.castClient != nil {
 			a.castClient.Close()
 			a.castClient = nil
@@ -220,6 +221,7 @@ func (a *app) castPage(c *ui.Context) {
 						if m3.Button(c, m3.ButtonSpec{Label: "Disconnect", Kind: m3.Outlined, Size: m3.Small40, Key: "cast-disconnect"}).Clicked() {
 							a.castClient.Close()
 							a.castClient = nil
+							a.stopCastRelay()
 							a.castStatus = "Disconnected"
 						}
 					}

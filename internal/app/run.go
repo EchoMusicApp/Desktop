@@ -266,7 +266,6 @@ func (a *app) openAudioCache() {
 	a.initRecognition(root)
 	a.initAutoEQ(root)
 	a.initMonochrome()
-	a.syncCast()
 	a.replaceAudioCache(cache)
 }
 
@@ -275,6 +274,11 @@ func (a *app) shutdown() {
 		a.stopTicking()
 		a.closeMCP()
 		a.closeLANSync()
+		if a.castClient != nil {
+			a.castClient.Close()
+			a.castClient = nil
+		}
+		a.stopCastRelay()
 		a.aiCheck.stop()
 		a.notificationArtwork.stop()
 		a.finishEpisodeProgress(true)
