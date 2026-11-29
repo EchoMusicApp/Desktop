@@ -16,6 +16,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/autoeq"
 	"github.com/EchoMusicApp/Echo-Music/internal/automix"
 	"github.com/EchoMusicApp/Echo-Music/internal/canvas"
+	"github.com/EchoMusicApp/Echo-Music/internal/cast"
 	"github.com/EchoMusicApp/Echo-Music/internal/cookies"
 	"github.com/EchoMusicApp/Echo-Music/internal/discordrpc"
 	"github.com/EchoMusicApp/Echo-Music/internal/ga4"
@@ -25,6 +26,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 	"github.com/EchoMusicApp/Echo-Music/internal/mcpcontrol"
+	"github.com/EchoMusicApp/Echo-Music/internal/monochrome"
 	"github.com/EchoMusicApp/Echo-Music/internal/player"
 	"github.com/EchoMusicApp/Echo-Music/internal/posthog"
 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
@@ -219,6 +221,17 @@ type app struct {
 	autoEQTask    task
 	autoEQStatus  string
 
+	// Google Cast handoff and LAN audio relay.
+	castClient  *cast.Client
+	castDevices []cast.Device
+	castTask    task
+	castStatus  string
+	castRelay   *castRelay
+
+	// Effective audio source (Monochrome FLAC or YouTube) and codec label.
+	audioSource audioSourceState
+	monochrome  *monochrome.Service
+
 	// Wrapped stories built from local listening history.
 	wrappedSlide     int
 	wrappedPaused    bool
@@ -269,7 +282,7 @@ func newApp() *app {
 	}
 	a.notifications = mygo.NotificationsSupported
 	a.scrobble = newScrobbler()
-	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), &a.audioAuth, &a.traces)), a.settings.Volume)
+	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), &a.audioAuth, &a.traces, &a.audioSource, a.monochrome)), a.settings.Volume)
 	a.aiFilter = newAIFilter()
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)
 	a.run = func(work func()) {

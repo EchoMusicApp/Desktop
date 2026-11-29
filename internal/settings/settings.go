@@ -68,6 +68,9 @@ type Settings struct {
 	StemsProvider      string            `json:"stemsProvider,omitempty"`
 	StemsDirectory     string            `json:"stemsDirectory,omitempty"`
 	VideoCanvas        bool              `json:"videoCanvas,omitempty"`
+	AudioQuality       string            `json:"audioQuality,omitempty"`
+	ShowCodec          bool              `json:"showCodec,omitempty"`
+	Cast               bool              `json:"cast,omitempty"`
 	AutomixBeatAlign   bool              `json:"automixBeatAlign,omitempty"`
 	AutomixHarmonic    bool              `json:"automixHarmonic,omitempty"`
 	AutomixGapless     bool              `json:"automixGapless,omitempty"`
@@ -97,7 +100,7 @@ func Defaults() Settings {
 	return Settings{
 		Seed: "#6750a4", Mode: "system", Dynamic: true, Style: int(m3.Gradient), Volume: 70, AutoPlay: true, CacheSongs: audio.DefaultLimit, NotifyTrack: runtime.GOOS != "darwin", ShowTray: runtime.GOOS != "darwin", TrayMark: TrayMarkWordmark,
 		Zoom: DefaultZoom, ShowNotch: true, CrossfadeSeconds: DefaultCrossfade, WavyProgress: true,
-		StemsFast: true, StemsProvider: "auto",
+		StemsFast: true, StemsProvider: "auto", AudioQuality: "high", ShowCodec: true,
 	}
 }
 
@@ -239,6 +242,9 @@ func Parse(data []byte) (Settings, error) {
 		read.NotifyTrack, read.ShowTray = false, false
 	}
 	read.CrossfadeSeconds = ClampCrossfade(read.CrossfadeSeconds)
+	if read.AudioQuality != "high" && read.AudioQuality != "low" && read.AudioQuality != "flac" {
+		read.AudioQuality = defaults.AudioQuality
+	}
 	return read, nil
 }
 

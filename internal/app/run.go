@@ -265,6 +265,8 @@ func (a *app) openAudioCache() {
 	a.initAutomix(root)
 	a.initRecognition(root)
 	a.initAutoEQ(root)
+	a.initMonochrome()
+	a.syncCast()
 	a.replaceAudioCache(cache)
 }
 

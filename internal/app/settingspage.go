@@ -56,7 +56,7 @@ var settingsRows = []settingsRow{
 	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume autoeq measured headphone correction", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
-	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
+	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated flac monochrome google cast chromecast", card: (*app).playbackCard},
 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
 
@@ -651,6 +651,22 @@ func (a *app) playbackCard(c *ui.Context) {
 			if m3.Switch(c, &on, "Skip disliked songs").Changed() {
 				a.settings.AutoSkipDisliked = on
 				a.saveSettings()
+			}
+		})
+		a.audioQualityRow(c)
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Google Cast", "Hand the current song to a Chromecast or Cast TV on your network.").Grow(1)
+			on := a.settings.Cast
+			if m3.Switch(c, &on, "Google Cast").Changed() {
+				a.settings.Cast = on
+				a.syncCast()
+				a.saveSettings()
+			}
+		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Cast devices", "Scan and connect to nearby receivers.").Grow(1)
+			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-cast"}).Clicked() {
+				a.navigate(routeCast)
 			}
 		})
 	})

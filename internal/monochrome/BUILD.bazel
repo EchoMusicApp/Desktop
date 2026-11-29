@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "monochrome",
+    srcs = ["monochrome.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/monochrome",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "monochrome_test",
+    srcs = ["monochrome_test.go"],
+    embed = [":monochrome"],
+)

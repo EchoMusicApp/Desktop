@@ -8,15 +8,35 @@ import (
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+	"github.com/EchoMusicApp/Echo-Music/internal/monochrome"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
 	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 )
 
-func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces) audio.Resolver {
+func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces, source *audioSourceState, mono *monochrome.Service) audio.Resolver {
 	return func(ctx context.Context, videoID string) (string, time.Duration, error) {
 		trace := resolveTrace{VideoID: videoID, Signed: false}
 		started := time.Now()
 		defer func() { trace.Elapsed = time.Since(started); traces.put(trace) }()
+		if source != nil {
+			source.setLabel("")
+		}
+		if source != nil && mono != nil && source.flacEnabled() {
+			if item, ok := source.lookup(videoID); ok {
+				track, err := mono.FindSong(ctx, item.Title, shownArtist(item), "")
+				if err == nil && track != nil {
+					info, err := mono.Probe(ctx, *track)
+					if err == nil {
+						source.setLabel(info.Label())
+						trace.Source, trace.URL = "Monochrome FLAC", track.StreamURL(mono.Base())
+						return trace.URL, track.Duration, nil
+					}
+					log.Printf("playback: Monochrome probe failed video_id=%s: %v", videoID, err)
+				} else if err != nil {
+					log.Printf("playback: Monochrome search failed video_id=%s: %v", videoID, err)
+				}
+			}
+		}
 		if cookie := auth.get(); cookie != "" {
 			trace.Source, trace.Signed = "yt-dlp", true
 			url, total, run, err := ytdlp.Resolve(ctx, videoID, cookie)
@@ -151,6 +171,7 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 }
 
 func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position time.Duration, changed bool, cache *audio.Cache) {
+	a.rememberAudioItem(item)
 	a.skipped = 0
 	a.aiRefills = 0
 	if changed {

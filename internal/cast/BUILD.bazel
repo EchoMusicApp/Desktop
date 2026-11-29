@@ -1,0 +1,18 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cast",
+    srcs = [
+        "client.go",
+        "discovery.go",
+        "protocol.go",
+    ],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/cast",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "cast_test",
+    srcs = ["cast_test.go"],
+    embed = [":cast"],
+)
