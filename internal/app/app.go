@@ -13,6 +13,7 @@ import (
 
 	"github.com/EchoMusicApp/Echo-Music/internal/artwork"
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+	"github.com/EchoMusicApp/Echo-Music/internal/autoeq"
 	"github.com/EchoMusicApp/Echo-Music/internal/automix"
 	"github.com/EchoMusicApp/Echo-Music/internal/canvas"
 	"github.com/EchoMusicApp/Echo-Music/internal/cookies"
@@ -210,6 +211,13 @@ type app struct {
 
 	eqApplied  [player.EQBandCount]float64
 	eqDebounce task
+
+	// AutoEq profile search and application.
+	autoEQ        *autoeq.Service
+	autoEQQuery   string
+	autoEQResults []autoeq.Profile
+	autoEQTask    task
+	autoEQStatus  string
 
 	// YouTube comments for the current song.
 	commentsOpen  bool

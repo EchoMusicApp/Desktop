@@ -8,6 +8,7 @@ go_library(
         "accountwrites.go",
         "ai_filter.go",
         "app.go",
+        "autoeq.go",
         "browse.go",
         "collections.go",
         "comments.go",
@@ -72,6 +73,7 @@ go_library(
         "//internal/applog",
         "//internal/artwork",
         "//internal/audio",
+        "//internal/autoeq",
         "//internal/cookies",
         "//internal/credits",
         "//internal/danklyrics",
@@ -122,6 +124,7 @@ go_test(
     srcs = [
         "accountview_test.go",
         "ai_filter_test.go",
+        "autoeq_test.go",
         "crash_test.go",
         "comments_test.go",
         "downloads_test.go",
@@ -154,6 +157,7 @@ go_test(
     deps = [
         "//internal/artwork",
         "//internal/audio",
+        "//internal/autoeq",
         "//internal/cookies",
         "//internal/credits",
         "//internal/fonts",

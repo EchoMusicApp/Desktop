@@ -264,6 +264,7 @@ func (a *app) openAudioCache() {
 	a.initCanvas(root)
 	a.initAutomix(root)
 	a.initRecognition(root)
+	a.initAutoEQ(root)
 	a.replaceAudioCache(cache)
 }
 

@@ -53,7 +53,7 @@ var settingsRows = []settingsRow{
 
 	{key: "h-look", heading: "Appearance and sound"},
 	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar", card: (*app).appearanceCard},
-	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume", card: (*app).soundCard},
+	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume autoeq measured headphone correction", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
 	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
@@ -593,6 +593,12 @@ func (a *app) soundCard(c *ui.Context) {
 			if m3.Switch(c, &on, "Equaliser on").Changed() {
 				a.settings.EQOn = on
 				a.applyEQ()
+			}
+		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "AutoEq", "Apply a measured headphone correction profile.").Grow(1)
+			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-autoeq"}).Clicked() {
+				a.navigate(routeAutoEQ)
 			}
 		})
 		a.normalizeEQBands()

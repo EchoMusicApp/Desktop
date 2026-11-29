@@ -60,6 +60,7 @@ type Settings struct {
 	Shortcuts          map[string]string `json:"shortcuts,omitempty"`
 	EQOn               bool              `json:"eqOn"`
 	EQBands            []float64         `json:"eqBands,omitempty"`
+	AutoEQProfile      string            `json:"autoEqProfile,omitempty"`
 	Crossfade          bool              `json:"crossfade,omitempty"`
 	CrossfadeSeconds   int               `json:"crossfadeSeconds,omitempty"`
 	Stems              bool              `json:"stems,omitempty"`

@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "autoeq",
+    srcs = ["autoeq.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/autoeq",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "autoeq_test",
+    srcs = ["autoeq_test.go"],
+    embed = [":autoeq"],
+)
