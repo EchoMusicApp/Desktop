@@ -10,11 +10,14 @@ This fork keeps its features as a patch series on top of
 4. Applies the existing `dux-go` Windows patch through
    `scripts/dux-go-modfile.sh`, then runs `go build ./...` and the feature
    package tests.
-5. Pushes the branch and opens a pull request targeting `port-stems-canvas`.
+5. Pushes the branch and opens a pull request targeting `port-stems-canvas`
+   using the `SYNC_PAT` secret.
 
 Nothing is merged automatically. If a patch conflicts or a test fails, the
-workflow opens an issue with the failing run instead of force-updating the
-feature branch.
+workflow fails the run with an annotation pointing at the log instead of
+force-updating the feature branch. Because the repository does not allow
+`GITHUB_TOKEN` to open pull requests, PR creation uses a PAT with `workflow`
+scope stored as the `SYNC_PAT` repository secret.
 
 ## Branch layout
 

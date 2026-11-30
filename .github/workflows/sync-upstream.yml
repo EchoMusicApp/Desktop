@@ -4,7 +4,7 @@ name: Sync upstream
 # Every custom commit is stored as a patch in patches/custom/. When upstream
 # moves, the workflow creates a fresh branch from upstream/main, replays the
 # patch series, verifies the build and opens a pull request. It never merges
-# automatically: conflicts and failures are reported as issues.
+# automatically: conflicts and failures are reported in the run annotations.
 
 on:
   schedule:
@@ -85,19 +85,15 @@ jobs:
 
       - name: Report a conflict or failed verification
         if: failure() && steps.pr.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          body=$(printf 'Upstream `%s` could not be synced automatically.\n\nCheck the [workflow run](%s/%s/actions/runs/%s) for the failing patch or test. Resolve it by updating the files in `patches/custom/` on `main`.\n' \
-            "$UPSTREAM_SHA" "https://github.com" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
-          gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "Upstream sync failed for $UPSTREAM_SHA" \
-            --body "$body" || true
+          echo "::error::Upstream $UPSTREAM_SHA could not be synced. See https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Fix patches/custom/ on main."
 
       - name: Push and open the pull request
         if: steps.pr.outputs.exists == 'false' && steps.build.outputs.applied == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          # The repository does not allow GITHUB_TOKEN to create pull
+          # requests, so a PAT with workflow scope is stored as a secret.
+          GH_TOKEN: ${{ secrets.SYNC_PAT }}
           BASE: port-stems-canvas
         run: |
           branch="${{ steps.pr.outputs.branch }}"
