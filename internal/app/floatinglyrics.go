@@ -70,6 +70,8 @@ var (
 type floatingLyricsWindow struct {
 	win    atomic.Pointer[mygo.Window]
 	region mygo.Rectangle
+	// stopOnTop stops keeping the window over full-screen apps.
+	stopOnTop func()
 }
 
 // floatingUI is what the app keeps for the floating lyrics: the artwork it
@@ -230,6 +232,7 @@ func (a *app) syncFloatingLyrics() {
 	})
 	w.OnClosed(func() { d.floating.win.CompareAndSwap(w, nil) })
 	w.ShowInactive()
+	d.floating.stopOnTop = keepFloatingOnTop(w)
 }
 
 // fitFloatingLyrics sizes the window, where it is, for a type, text size
@@ -279,6 +282,10 @@ func floatingFit(layout, size string, wide bool) string {
 func (d *desktop) closeFloatingLyrics() {
 	if d == nil {
 		return
+	}
+	if stop := d.floating.stopOnTop; stop != nil {
+		d.floating.stopOnTop = nil
+		stop()
 	}
 	if w := d.floating.win.Swap(nil); w != nil {
 		w.Destroy()
