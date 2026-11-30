@@ -33,9 +33,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "EchoMusicDesktop.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 ; mygo keeps the app icon and tray icons next to the executable.
-Source: "icon.png"; DestDir: "{app}"; Flags: ignoreversion
-Source: "tray-o-mark.png"; DestDir: "{app}"; Flags: ignoreversion
-Source: "tray-wordmark.png"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\resources\icon.png"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\resources\tray-o-mark.png"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\resources\tray-wordmark.png"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
