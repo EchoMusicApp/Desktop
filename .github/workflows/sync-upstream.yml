@@ -36,9 +36,16 @@ jobs:
 
       - name: Fetch upstream
         run: |
-          git remote add upstream https://github.com/EchoMusicApp/Desktop.git || true
-          git fetch --no-tags upstream main
-          echo "UPSTREAM_SHA=$(git rev-parse upstream/main)" >> "$GITHUB_ENV"
+          # Use an explicit ref: the fork's own main and upstream main can
+          # point at different commits, and "upstream/main" is easy to confuse.
+          git fetch --no-tags https://github.com/EchoMusicApp/Desktop.git \
+            +refs/heads/main:refs/remotes/upstream-head/main
+          echo "UPSTREAM_SHA=$(git rev-parse refs/remotes/upstream-head/main)" >> "$GITHUB_ENV"
+
+      - name: Save the custom patch series
+        run: |
+          mkdir -p "$RUNNER_TEMP/custom-patches"
+          cp patches/custom/*.patch "$RUNNER_TEMP/custom-patches/"
 
       - name: Check for an existing sync pull request
         id: pr
@@ -62,8 +69,8 @@ jobs:
         id: build
         run: |
           branch="${{ steps.pr.outputs.branch }}"
-          git checkout -B "$branch" upstream/main
-          if git am --3way patches/custom/*.patch; then
+          git checkout -B "$branch" refs/remotes/upstream-head/main
+          if git am --3way "$RUNNER_TEMP/custom-patches"/*.patch; then
             echo "applied=true" >> "$GITHUB_OUTPUT"
           else
             git am --abort || true
@@ -96,7 +103,7 @@ jobs:
           branch="${{ steps.pr.outputs.branch }}"
           git push --force origin "$branch"
 
-          count=$(ls patches/custom/*.patch | wc -l)
+          count=$(ls "$RUNNER_TEMP/custom-patches"/*.patch | wc -l)
           body=$(printf 'Automatic sync of upstream `%s`.\n\nReplayed %d custom patches and verified `go build ./...` plus the feature package tests.\n\nNo automatic merge: review the diff before merging. If a patch conflicts, the workflow opens an issue with the failing run.\n' \
             "$UPSTREAM_SHA" "$count")
           gh pr create --repo "$GITHUB_REPOSITORY" \
