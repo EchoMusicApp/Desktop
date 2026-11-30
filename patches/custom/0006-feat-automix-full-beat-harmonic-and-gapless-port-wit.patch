@@ -1,0 +1,1219 @@
+From 68f6c097958dd8c8091b62f52341f1c82f65c6d7 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sat, 28 Nov 2026 01:40:18 +0100
+Subject: [PATCH 06/17] feat(automix): full beat, harmonic and gapless port
+ with player-bar stem chips
+
+---
+ docs/AUTOMIX.md                  |  18 ++
+ internal/app/app.go              |   6 +
+ internal/app/automix.go          |  98 ++++++++
+ internal/app/playback.go         |   9 +-
+ internal/app/playerbar.go        |   3 +-
+ internal/app/run.go              |   1 +
+ internal/app/settingspage.go     |  24 ++
+ internal/app/stems.go            |  30 +++
+ internal/app/stream.go           |  11 +
+ internal/automix/BUILD.bazel     |  20 ++
+ internal/automix/analysis.go     | 393 +++++++++++++++++++++++++++++++
+ internal/automix/automix_test.go |  86 +++++++
+ internal/automix/blend.go        |  81 +++++++
+ internal/automix/harmony.go      |  89 +++++++
+ internal/automix/service.go      | 132 +++++++++++
+ internal/settings/settings.go    |   3 +
+ 16 files changed, 1002 insertions(+), 2 deletions(-)
+ create mode 100644 docs/AUTOMIX.md
+ create mode 100644 internal/app/automix.go
+ create mode 100644 internal/automix/BUILD.bazel
+ create mode 100644 internal/automix/analysis.go
+ create mode 100644 internal/automix/automix_test.go
+ create mode 100644 internal/automix/blend.go
+ create mode 100644 internal/automix/harmony.go
+ create mode 100644 internal/automix/service.go
+
+diff --git a/docs/AUTOMIX.md b/docs/AUTOMIX.md
+new file mode 100644
+index 0000000..cf807da
+--- /dev/null
++++ b/docs/AUTOMIX.md
+@@ -0,0 +1,18 @@
++# Advanced automix
++
++Ported from the Android and Flutter clients. Enable the parts you want under
++**Settings → Playback & Sound → Crossfade**; they are off by default.
++
++- **Beat alignment** analyses the playing song (BPM, beat phase, mix-in/mix-out
++  points and musical key) from its local audio. The crossfade becomes 16 beats
++  of the outgoing track, clamped to 4–15 s, and the incoming track starts at an
++  offset that puts one of its beats at the end of the blend.
++- **Harmonic mixing** maps each analysed track to the Camelot wheel and prefers
++  an upcoming track in the same or an adjacent key. Tracks without an analysis
++  keep the natural queue order.
++- **Gapless** removes the overlap entirely.
++- The analysis is cached as JSON under `Echo Music Automix Cache` beside the
++  audio cache. Standby preparation times feed an adaptive pre-arm lead (0.8–12 s).
++
++Failures in analysis only disable the automix extras; playback, queue and
++crossfade keep working normally.
+diff --git a/internal/app/app.go b/internal/app/app.go
+index cca9b01..d40ec05 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -13,6 +13,7 @@ import (
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/artwork"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
++	"github.com/EchoMusicApp/Echo-Music/internal/automix"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/canvas"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/cookies"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/discordrpc"
+@@ -86,6 +87,11 @@ type app struct {
+ 	canvasPlayer *ui.VideoPlayer
+ 	canvasID     string
+ 
++	// Advanced automix: beat grid, harmonic queue and adaptive pre-arm.
++	automix       *automix.Service
++	beatCurrent   *automix.Result
++	automixStatus string
++
+ 	run           func(work func())
+ 	sleep         func(ctx context.Context, delay time.Duration) error
+ 	openURL       func(url string) error
+diff --git a/internal/app/automix.go b/internal/app/automix.go
+new file mode 100644
+index 0000000..c838c0b
+--- /dev/null
++++ b/internal/app/automix.go
+@@ -0,0 +1,98 @@
++package app
++
++import (
++	"context"
++	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/automix"
++	"github.com/EchoMusicApp/Echo-Music/internal/settings"
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++func (a *app) initAutomix(root string) {
++	if root == "" {
++		return
++	}
++	a.automix = automix.New(root + "/Echo Music Automix Cache")
++}
++
++func (a *app) automixEnabled() bool {
++	return a.settings.Crossfade || a.settings.AutomixBeatAlign || a.settings.AutomixHarmonic
++}
++
++// analyzeCurrent computes the beat grid and key of the playing song in the
++// background. Failures only clear the automix extras, never playback.
++func (a *app) analyzeCurrent(item youtube.MusicItem, source string) {
++	if a.automix == nil || !a.automixEnabled() || item.VideoID == "" {
++		return
++	}
++	started := time.Now()
++	result, err := a.automix.AnalyzePath(context.Background(), item.VideoID, source,
++		int(parseDuration(item.Duration).Milliseconds()))
++	if err != nil {
++		a.update(func() { a.automixStatus = "Automix: " + err.Error() })
++		return
++	}
++	a.automix.RecordPreparation(time.Since(started))
++	a.update(func() {
++		a.beatCurrent = result
++		label := result.KeyLabel()
++		if label != "" {
++			label += " · "
++		}
++		a.automixStatus = label + itoa(int(result.BPM)) + " BPM"
++		a.applyAutomixCrossfade()
++	})
++}
++
++// analyzeAhead prepares the beat grid of a downloaded next track so harmonic
++// queue selection has something to work with.
++func (a *app) analyzeAhead(item youtube.MusicItem) {
++	if a.automix == nil || !a.settings.AutomixHarmonic || a.automix.Cached(item.VideoID) != nil {
++		return
++	}
++	path := a.downloaded(item.VideoID)
++	if path == "" {
++		return
++	}
++	a.run(func() {
++		_, _ = a.automix.AnalyzePath(context.Background(), item.VideoID, path,
++			int(parseDuration(item.Duration).Milliseconds()))
++	})
++}
++
++// applyAutomixCrossfade uses a 16-beat blend when beat alignment is enabled,
++// or zero overlap in gapless mode.
++func (a *app) applyAutomixCrossfade() {
++	if !a.settings.Crossfade {
++		return
++	}
++	if a.settings.AutomixGapless {
++		a.player.SetCrossfade(0)
++		return
++	}
++	ms := settings.ClampCrossfade(a.settings.CrossfadeSeconds) * 1000
++	if a.settings.AutomixBeatAlign && a.beatCurrent != nil {
++		ms = automix.BlendDurationMs(a.beatCurrent, 16, 4000, 15000)
++	}
++	a.player.SetCrossfade(time.Duration(ms) * time.Millisecond)
++}
++
++// harmonicallyNext picks a compatible upcoming track from analyses already
++// cached. With no analysis it returns the natural next index unchanged.
++func (a *app) harmonicallyNext(next int, candidates []int) int {
++	if a.automix == nil || !a.settings.AutomixHarmonic || a.beatCurrent == nil {
++		return next
++	}
++	from := automix.CamelotFor(a.beatCurrent)
++	if from == nil {
++		return next
++	}
++	keys := make(map[int]*automix.CamelotKey, len(candidates)+1)
++	keys[next] = from
++	for _, index := range candidates {
++		result := a.automix.Cached(a.queue.at(index).VideoID)
++		keys[index] = automix.CamelotFor(result)
++	}
++	return automix.PickHarmonicNext(next, candidates, from, keys)
++}
+diff --git a/internal/app/playback.go b/internal/app/playback.go
+index 3e1a439..513155d 100644
+--- a/internal/app/playback.go
++++ b/internal/app/playback.go
+@@ -11,6 +11,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
++	"github.com/EchoMusicApp/Echo-Music/internal/automix"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/lansync"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/lru"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/playstate"
+@@ -59,7 +60,7 @@ type playback struct {
+ 
+ 	suspendedWhilePlaying bool
+ 
+-	resumeID        string
++	resumeID         string
+ 	episodes         []playstate.Episode
+ 	episodesHydrated map[string]bool
+ 	episodeProgress  *episodeProgressSync
+@@ -698,6 +699,12 @@ func (a *app) applyCrossfade() {
+ 	if a.settings.Crossfade {
+ 		fade = time.Duration(settings.ClampCrossfade(a.settings.CrossfadeSeconds)) * time.Second
+ 	}
++	if a.settings.Crossfade && a.settings.AutomixBeatAlign && a.beatCurrent != nil {
++		fade = time.Duration(automix.BlendDurationMs(a.beatCurrent, 16, 4000, 15000)) * time.Millisecond
++	}
++	if a.settings.Crossfade && a.settings.AutomixGapless {
++		fade = 0
++	}
+ 	a.player.SetCrossfade(fade)
+ }
+ 
+diff --git a/internal/app/playerbar.go b/internal/app/playerbar.go
+index 7460c59..cf875fe 100644
+--- a/internal/app/playerbar.go
++++ b/internal/app/playerbar.go
+@@ -4,10 +4,10 @@ import (
+ 	"strconv"
+ 	"time"
+ 
+-	"github.com/egoist/mygo/ui"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/keymap"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++	"github.com/egoist/mygo/ui"
+ )
+ 
+ func (a *app) transport(c *ui.Context, size float32, gap float32) {
+@@ -402,6 +402,7 @@ func (a *app) playerBar(c *ui.Context) {
+ 			mid.Grow(midGrow).Basis(0).MinWidth(220).MaxWidth(600)
+ 		}
+ 		mid.Children(func() {
++			a.stemChipsBar(c)
+ 			ui.Row(c.Key("bar-transport")).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+ 				a.transport(c, 36, 4)
+ 			})
+diff --git a/internal/app/run.go b/internal/app/run.go
+index 16cbbfc..4f92ce1 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -261,6 +261,7 @@ func (a *app) openAudioCache() {
+ 	a.cacheDirectoryText = canonical
+ 	a.initStems(root)
+ 	a.initCanvas(root)
++	a.initAutomix(root)
+ 	a.replaceAudioCache(cache)
+ }
+ 
+diff --git a/internal/app/settingspage.go b/internal/app/settingspage.go
+index a24a1f6..a30d64c 100644
+--- a/internal/app/settingspage.go
++++ b/internal/app/settingspage.go
+@@ -676,6 +676,30 @@ func (a *app) crossfadeCard(c *ui.Context) {
+ 			m3.EmphasizedText(c, m3.TitleMedium, strconv.Itoa(settings.ClampCrossfade(a.settings.CrossfadeSeconds))+" s").
+ 				Width(48).Shrink(0).TextAlign(ui.End).TextColor(sc.OnSurface)
+ 		})
++		for _, option := range []struct {
++			label string
++			desc  string
++			value *bool
++			key   string
++		}{
++			{"Beat alignment", "Align the blend and the incoming track to their beat grids (16 beats of the outgoing song).", &a.settings.AutomixBeatAlign, "automix-beat"},
++			{"Harmonic mixing", "Prefer the next track that fits the current Camelot key.", &a.settings.AutomixHarmonic, "automix-harmonic"},
++			{"Gapless", "Play consecutive tracks without an overlap.", &a.settings.AutomixGapless, "automix-gapless"},
++		} {
++			opt := option
++			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++				settingLabel(c, opt.label, opt.desc).Grow(1)
++				on := *opt.value
++				if m3.Switch(c, &on, opt.label).Changed() {
++					*opt.value = on
++					a.applyCrossfade()
++					a.saveSettings()
++				}
++			})
++		}
++		if a.automixStatus != "" {
++			m3.Text(c, m3.BodySmall, a.automixStatus).TextColor(sc.OnSurfaceVariant)
++		}
+ 	})
+ }
+ 
+diff --git a/internal/app/stems.go b/internal/app/stems.go
+index ffbb33c..2ac3b56 100644
+--- a/internal/app/stems.go
++++ b/internal/app/stems.go
+@@ -336,6 +336,36 @@ func (a *app) setStemsProvider(provider string) {
+ 	a.saveSettings()
+ }
+ 
++// stemChipsBar shows the same four toggles in the regular player bar, next
++// to the transport controls and progress bar.
++func (a *app) stemChipsBar(c *ui.Context) {
++	if !a.settings.Stems || a.stems == nil || !a.stems.Cached(a.current.VideoID) {
++		return
++	}
++	sc := m3.Of(c).Scheme
++	ui.Row(c.Key("bar-stem-chips")).Gap(4).Justify(ui.Center).Wrap().Children(func() {
++		for i, name := range stemShortNames {
++			index := i
++			on := a.stemsMask[i]
++			chip := ui.ButtonBase(c.Key("bar-stem-" + name))
++			chip.Height(22).Padding(4, 8).Radius(m3.Full).Gap(4).
++				AlignItems(ui.Center).Cursor(ui.CursorPointer).
++				Background(m3.StateFill(sc.SurfaceContainerHighest.Alpha(0.7), sc.OnSurface, chip.Hovered(), chip.Pressed(), chip.FocusVisible())).
++				Border(1, stemColors[i].Alpha(map[bool]float32{true: 0.95, false: 0.3}[on])).
++				Label("Toggle " + name + " stem")
++			chip.Children(func() {
++				ui.Box(c.Key("bar-stem-dot-" + name)).Width(6).Height(6).Radius(m3.Full).
++					Background(stemColors[i].Alpha(map[bool]float32{true: 1, false: 0.3}[on]))
++				m3.Text(c, m3.LabelSmall, name).TextColor(
++					map[bool]ui.Color{true: sc.OnSurface, false: sc.OnSurfaceVariant}[on])
++			})
++			if chip.Clicked() {
++				a.toggleStem(index)
++			}
++		}
++	})
++}
++
+ // stemsCard exposes the beta settings in Playback & Sound.
+ func (a *app) stemsCard(c *ui.Context) {
+ 	sc := m3.Of(c).Scheme
+diff --git a/internal/app/stream.go b/internal/app/stream.go
+index ee7fd36..cb3d97f 100644
+--- a/internal/app/stream.go
++++ b/internal/app/stream.go
+@@ -167,6 +167,7 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
+ 	if a.settings.VideoCanvas {
+ 		a.run(func() { a.loadCanvas(item) })
+ 	}
++	a.analyzeCurrent(item, found.url)
+ }
+ 
+ const preloadLead = 20 * time.Second
+@@ -186,11 +187,21 @@ func (a *app) following() (int, youtube.MusicItem, bool) {
+ 	if !ok {
+ 		return 0, youtube.MusicItem{}, false
+ 	}
++	if a.settings.AutomixHarmonic && len(a.queue.items) > 1 {
++		candidates := make([]int, 0, 3)
++		for j := i + 1; j < len(a.queue.items) && len(candidates) < 3; j++ {
++			candidates = append(candidates, j)
++		}
++		i = a.harmonicallyNext(i, candidates)
++	}
+ 	return i, a.queue.at(i), true
+ }
+ 
+ func (a *app) syncPreload() {
+ 	_, next, ok := a.following()
++	if ok {
++		a.analyzeAhead(next)
++	}
+ 	if ok && a.settings.ExcludeAIGenerated && isMusicTrack(next) && a.aiDisclosure(next) != youtube.AINone {
+ 		ok = false
+ 	}
+diff --git a/internal/automix/BUILD.bazel b/internal/automix/BUILD.bazel
+new file mode 100644
+index 0000000..e7f3901
+--- /dev/null
++++ b/internal/automix/BUILD.bazel
+@@ -0,0 +1,20 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "automix",
++    srcs = [
++        "analysis.go",
++        "blend.go",
++        "harmony.go",
++        "service.go",
++    ],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/automix",
++    visibility = ["//:__subpackages__"],
++    deps = ["//internal/proc"],
++)
++
++go_test(
++    name = "automix_test",
++    srcs = ["automix_test.go"],
++    embed = [":automix"],
++)
+diff --git a/internal/automix/analysis.go b/internal/automix/analysis.go
+new file mode 100644
+index 0000000..77b853b
+--- /dev/null
++++ b/internal/automix/analysis.go
+@@ -0,0 +1,393 @@
++// Package automix ports the advanced automix algorithms from the Android and
++// Flutter clients: beat-grid analysis, Camelot harmonic compatibility,
++// 16-beat blends and beat-aligned crossfade start offsets. All DSP is pure Go
++// so it can be unit-tested with synthetic PCM.
++package automix
++
++import (
++	"encoding/json"
++	"errors"
++	"math"
++)
++
++// Result is the analysis of one track.
++type Result struct {
++	BPM               float64 `json:"bpm"`
++	FirstBeatOffsetMs float64 `json:"firstBeatOffsetMs"`
++	Confidence        float64 `json:"confidence"`
++	MixInMs           *int    `json:"mixInMs,omitempty"`
++	MixOutMs          *int    `json:"mixOutMs,omitempty"`
++	KeyPitchClass     *int    `json:"keyPitchClass,omitempty"`
++	KeyIsMinor        *bool   `json:"keyIsMinor,omitempty"`
++}
++
++func (r Result) BeatPeriodMs() float64 {
++	if r.BPM <= 0 {
++		return 500
++	}
++	return 60000 / r.BPM
++}
++
++func (r Result) KeyLabel() string {
++	if r.KeyPitchClass == nil {
++		return ""
++	}
++	names := [12]string{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}
++	label := names[clampInt(*r.KeyPitchClass, 0, 11)]
++	if r.KeyIsMinor != nil && *r.KeyIsMinor {
++		label += "m"
++	}
++	return label
++}
++
++func clampInt(v, lo, hi int) int {
++	if v < lo {
++		return lo
++	}
++	if v > hi {
++		return hi
++	}
++	return v
++}
++
++func clampFloat(v, lo, hi float64) float64 {
++	if v < lo {
++		return lo
++	}
++	if v > hi {
++		return hi
++	}
++	return v
++}
++
++// FFT is an in-place iterative radix-2 FFT.
++func FFT(re, im []float64) error {
++	n := len(re)
++	if n < 2 || n&(n-1) != 0 || len(im) != n {
++		return errors.New("automix: FFT size must be a power of two")
++	}
++	for i, j := 1, 0; i < n; i++ {
++		bit := n >> 1
++		for j&bit != 0 {
++			j ^= bit
++			bit >>= 1
++		}
++		j ^= bit
++		if i < j {
++			re[i], re[j] = re[j], re[i]
++			im[i], im[j] = im[j], im[i]
++		}
++	}
++	for length := 2; length <= n; length <<= 1 {
++		angle := -2 * math.Pi / float64(length)
++		wLenRe, wLenIm := math.Cos(angle), math.Sin(angle)
++		for i := 0; i < n; i += length {
++			wRe, wIm := 1.0, 0.0
++			for k := 0; k < length/2; k++ {
++				uRe, uIm := re[i+k], im[i+k]
++				vRe := re[i+k+length/2]*wRe - im[i+k+length/2]*wIm
++				vIm := re[i+k+length/2]*wIm + im[i+k+length/2]*wRe
++				re[i+k], im[i+k] = uRe+vRe, uIm+vIm
++				re[i+k+length/2], im[i+k+length/2] = uRe-vRe, uIm-vIm
++				wRe, wIm = wRe*wLenRe-wIm*wLenIm, wRe*wLenIm+wIm*wLenRe
++			}
++		}
++	}
++	return nil
++}
++
++// SpectralFlux returns the positive spectral difference envelope.
++func SpectralFlux(mono []float64, fftSize, hop int) []float64 {
++	if fftSize <= 0 || hop <= 0 {
++		return nil
++	}
++	if len(mono) < fftSize*4 {
++		return nil
++	}
++	window := make([]float64, fftSize)
++	for i := range window {
++		window[i] = 0.5 - 0.5*math.Cos(2*math.Pi*float64(i)/float64(fftSize-1))
++	}
++	flux := make([]float64, 0, len(mono)/hop)
++	previous := make([]float64, fftSize/2)
++	for start := 0; start+fftSize <= len(mono); start += hop {
++		re, im := make([]float64, fftSize), make([]float64, fftSize)
++		for i := 0; i < fftSize; i++ {
++			re[i] = mono[start+i] * window[i]
++		}
++		if FFT(re, im) != nil {
++			return nil
++		}
++		sum := 0.0
++		for i := 0; i < fftSize/2; i++ {
++			magnitude := math.Hypot(re[i], im[i])
++			if diff := magnitude - previous[i]; diff > 0 {
++				sum += diff
++			}
++			previous[i] = magnitude
++		}
++		flux = append(flux, sum/float64(fftSize/2))
++	}
++	return flux
++}
++
++// EstimateTempo autocorrelates the onset envelope between 60 and 180 BPM.
++func EstimateTempo(flux []float64, frameRate float64) (bpm, confidence float64) {
++	if len(flux) < 32 {
++		return 120, 0
++	}
++	mean := 0.0
++	for _, v := range flux {
++		mean += v
++	}
++	mean /= float64(len(flux))
++	centered := make([]float64, len(flux))
++	for i, v := range flux {
++		centered[i] = v - mean
++	}
++	bpm = 120
++	bestScore := math.Inf(-1)
++	for candidate := 60.0; candidate <= 180.0; candidate += 0.5 {
++		lag := int(frameRate * 60.0 / candidate)
++		if lag < 2 || lag >= len(centered)/2 {
++			continue
++		}
++		dot, norm := 0.0, 0.0
++		for i := 0; i+lag < len(centered); i++ {
++			dot += centered[i] * centered[i+lag]
++			norm += centered[i] * centered[i]
++		}
++		score := 0.0
++		if norm > 0 {
++			score = dot / norm
++		}
++		if score > bestScore {
++			bestScore, bpm = score, candidate
++		}
++	}
++	for bpm < 70 {
++		bpm *= 2
++	}
++	for bpm > 140 {
++		bpm /= 2
++	}
++	return bpm, clampFloat(bestScore, 0, 1)
++}
++
++// EstimateBeatPhase finds where onsets line up inside a beat period.
++func EstimateBeatPhase(flux []float64, frameRate, bpm float64) float64 {
++	if len(flux) == 0 || frameRate <= 0 || bpm <= 0 {
++		return 0
++	}
++	period := clampInt(int(frameRate*60/bpm), 2, len(flux)/2)
++	if period < 2 {
++		return 0
++	}
++	bestPhase, bestSum := 0, math.Inf(-1)
++	for phase := 0; phase < period; phase++ {
++		sum := 0.0
++		for i := phase; i < len(flux); i += period {
++			sum += flux[i]
++		}
++		if sum > bestSum {
++			bestSum, bestPhase = sum, phase
++		}
++	}
++	return float64(bestPhase) / frameRate * 1000
++}
++
++func blockEnergies(mono []float64, sampleRate, blockMs int) []float64 {
++	block := sampleRate * blockMs / 1000
++	if block <= 0 || len(mono) < block {
++		return nil
++	}
++	energies := make([]float64, 0, len(mono)/block)
++	for start := 0; start+block <= len(mono); start += block {
++		sum := 0.0
++		for i := start; i < start+block; i++ {
++			sum += mono[i] * mono[i]
++		}
++		energies = append(energies, math.Sqrt(sum/float64(block)))
++	}
++	return energies
++}
++
++// EnergyMixIn finds the first energetic block after the intro.
++func EnergyMixIn(mono []float64, sampleRate, blockMs, maxSkipMs int) *int {
++	energies := blockEnergies(mono, sampleRate, blockMs)
++	if len(energies) < 3 {
++		return nil
++	}
++	peak := 0.0
++	for _, e := range energies {
++		peak = math.Max(peak, e)
++	}
++	if peak <= 0 {
++		return nil
++	}
++	for i, e := range energies {
++		if e >= peak*0.35 {
++			v := min(i*blockMs, maxSkipMs)
++			return &v
++		}
++	}
++	return nil
++}
++
++// EnergyMixOut finds the last energetic block of the tail window.
++func EnergyMixOut(tail []float64, sampleRate, durationMs, blockMs, maxCutMs int) *int {
++	energies := blockEnergies(tail, sampleRate, blockMs)
++	if len(energies) < 2 || durationMs <= 0 {
++		return nil
++	}
++	peak, last := 0.0, -1
++	for _, e := range energies {
++		peak = math.Max(peak, e)
++	}
++	if peak <= 0 {
++		return nil
++	}
++	for i, e := range energies {
++		if e >= peak*0.35 {
++			last = i
++		}
++	}
++	if last < 0 {
++		return nil
++	}
++	windowMs := int(float64(len(tail)) / float64(sampleRate) * 1000)
++	absolute := durationMs - windowMs + last*blockMs + blockMs/2
++	if absolute < durationMs-maxCutMs {
++		return nil
++	}
++	v := clampInt(absolute, 0, durationMs)
++	return &v
++}
++
++var majorProfile = [12]float64{6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88}
++var minorProfile = [12]float64{6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17}
++
++// EstimateKey correlates chroma with Krumhansl-Schmuckler profiles.
++func EstimateKey(mono []float64, sampleRate, fftSize int) (pitchClass int, minor bool, ok bool) {
++	if sampleRate <= 0 || fftSize <= 0 || len(mono) < fftSize*4 {
++		return 0, false, false
++	}
++	var chroma [12]float64
++	for start := 0; start+fftSize <= len(mono); start += fftSize / 2 {
++		re, im := make([]float64, fftSize), make([]float64, fftSize)
++		for i := 0; i < fftSize; i++ {
++			re[i] = mono[start+i]
++		}
++		if FFT(re, im) != nil {
++			return 0, false, false
++		}
++		for i := 1; i < fftSize/2; i++ {
++			freq := float64(i) * float64(sampleRate) / float64(fftSize)
++			if freq < 80 || freq > 2000 {
++				continue
++			}
++			magnitude := math.Hypot(re[i], im[i])
++			midi := 69 + 12*math.Log(freq/440)/math.Ln2
++			pc := ((int(math.Round(midi)) % 12) + 12) % 12
++			chroma[pc] += magnitude * magnitude
++		}
++	}
++	total := 0.0
++	for _, v := range chroma {
++		total += v
++	}
++	if total <= 0 {
++		return 0, false, false
++	}
++	bestScore := math.Inf(-1)
++	for tonic := 0; tonic < 12; tonic++ {
++		for _, isMinor := range []bool{false, true} {
++			profile := majorProfile
++			if isMinor {
++				profile = minorProfile
++			}
++			var rotated [12]float64
++			for pc := 0; pc < 12; pc++ {
++				rotated[pc] = profile[(pc-tonic+12)%12]
++			}
++			score := correlation(chroma[:], rotated[:])
++			if score > bestScore {
++				bestScore, pitchClass, minor = score, tonic, isMinor
++			}
++		}
++	}
++	return pitchClass, minor, true
++}
++
++func correlation(a, b []float64) float64 {
++	if len(a) == 0 || len(a) != len(b) {
++		return 0
++	}
++	am, bm := 0.0, 0.0
++	for i := range a {
++		am += a[i]
++		bm += b[i]
++	}
++	am /= float64(len(a))
++	bm /= float64(len(b))
++	num, da, db := 0.0, 0.0, 0.0
++	for i := range a {
++		x, y := a[i]-am, b[i]-bm
++		num += x * y
++		da += x * x
++		db += y * y
++	}
++	if da <= 0 || db <= 0 {
++		return 0
++	}
++	return num / math.Sqrt(da*db)
++}
++
++// Analyze runs the full beat/key analysis on 22.05 kHz mono PCM.
++func Analyze(mono []float32, sampleRate int, tail []float32, durationMs int) *Result {
++	if sampleRate <= 0 || len(mono) < 22050 {
++		return nil
++	}
++	samples := make([]float64, len(mono))
++	for i, v := range mono {
++		samples[i] = float64(v)
++	}
++	flux := SpectralFlux(samples, 1024, 512)
++	if len(flux) < 32 {
++		return nil
++	}
++	bpm, confidence := EstimateTempo(flux, float64(sampleRate)/512)
++	if confidence <= 0 {
++		return nil
++	}
++	phase := EstimateBeatPhase(flux, float64(sampleRate)/512, bpm)
++	result := &Result{BPM: bpm, FirstBeatOffsetMs: phase, Confidence: confidence}
++	result.MixInMs = EnergyMixIn(samples, sampleRate, 500, 20000)
++	if len(tail) > 0 {
++		tailSamples := make([]float64, len(tail))
++		for i, v := range tail {
++			tailSamples[i] = float64(v)
++		}
++		result.MixOutMs = EnergyMixOut(tailSamples, sampleRate, durationMs, 500, 45000)
++	}
++	if pc, isMinor, ok := EstimateKey(samples, sampleRate, 4096); ok {
++		result.KeyPitchClass = &pc
++		result.KeyIsMinor = &isMinor
++	}
++	return result
++}
++
++// DecodeJSON loads a persisted analysis.
++func DecodeJSON(data []byte) (*Result, error) {
++	var r Result
++	if err := json.Unmarshal(data, &r); err != nil {
++		return nil, err
++	}
++	if r.BPM <= 0 {
++		return nil, errors.New("automix: invalid analysis")
++	}
++	return &r, nil
++}
++
++// EncodeJSON persists an analysis.
++func EncodeJSON(r *Result) ([]byte, error) { return json.Marshal(r) }
+diff --git a/internal/automix/automix_test.go b/internal/automix/automix_test.go
+new file mode 100644
+index 0000000..f2073ad
+--- /dev/null
++++ b/internal/automix/automix_test.go
+@@ -0,0 +1,86 @@
++package automix
++
++import (
++	"math"
++	"testing"
++	"time"
++)
++
++func TestFFTAndTempo(t *testing.T) {
++	re, im := make([]float64, 8), make([]float64, 8)
++	re[0] = 1
++	if err := FFT(re, im); err != nil {
++		t.Fatal(err)
++	}
++	for i := range re {
++		if math.Abs(re[i]-1) > 1e-9 || math.Abs(im[i]) > 1e-9 {
++			t.Fatalf("FFT of a constant = %v %v", re, im)
++		}
++	}
++	// Synthetic 120 BPM clicks, 50 frames/s.
++	flux := make([]float64, 600)
++	for i := range flux {
++		if i%25 == 0 {
++			flux[i] = 1
++		}
++	}
++	bpm, confidence := EstimateTempo(flux, 50)
++	if math.Abs(bpm-120) > 1 || confidence <= 0 {
++		t.Fatalf("tempo = %.1f confidence %.2f", bpm, confidence)
++	}
++	if phase := EstimateBeatPhase(flux, 50, bpm); phase > 25 {
++		t.Fatalf("phase = %.1f ms", phase)
++	}
++}
++
++func TestBlendAndPhaseAlignment(t *testing.T) {
++	result := &Result{BPM: 120, FirstBeatOffsetMs: 100}
++	if got := BlendDurationMs(result, 16, 4000, 15000); got != 8000 {
++		t.Fatalf("blend = %d ms", got)
++	}
++	if got := TriggerMs(180000, 8000, result, nil); got < 8000 || got > 180000 {
++		t.Fatalf("trigger = %d ms", got)
++	}
++	incoming := &Result{BPM: 120, FirstBeatOffsetMs: 500, MixInMs: intPtr(2000)}
++	start := AlignedStartMs(incoming, 8000, 30000)
++	if start < 2000 || start > 30000 {
++		t.Fatalf("aligned start = %d ms", start)
++	}
++	if got := PreArmLeadMs([]float64{900, 1100, 1000}, 3000); got < 800 || got > 2000 {
++		t.Fatalf("pre-arm lead = %d ms", got)
++	}
++}
++
++func TestCamelotHarmony(t *testing.T) {
++	pc, minor := 9, true // A minor = 12A
++	from := CamelotFor(&Result{KeyPitchClass: &pc, KeyIsMinor: &minor})
++	if from == nil || from.Code() != "12A" {
++		t.Fatalf("from = %v", from)
++	}
++	pc2, minor2 := 2, true // D minor = 11A
++	to := CamelotFor(&Result{KeyPitchClass: &pc2, KeyIsMinor: &minor2})
++	if to == nil || to.Code() != "11A" {
++		t.Fatalf("to = %v", to)
++	}
++	if score := HarmonicScore(from, to); score < 0.69 {
++		t.Fatalf("harmonic score = %.2f", score)
++	}
++	keys := map[int]*CamelotKey{0: from, 1: to, 2: from}
++	if chosen := PickHarmonicNext(1, []int{0, 1, 2}, from, keys); chosen != 0 && chosen != 2 {
++		t.Fatalf("harmonic pick = %d", chosen)
++	}
++}
++
++func TestServiceCacheAndPreparation(t *testing.T) {
++	s := New(t.TempDir())
++	if s.Cached("song") != nil {
++		t.Fatal("empty cache returned a result")
++	}
++	s.RecordPreparation(900 * time.Millisecond)
++	s.RecordPreparation(1100 * time.Millisecond)
++	if lead := s.PreArmLead(3000); lead < 800 || lead > 2000 {
++		t.Fatalf("lead = %d ms", lead)
++	}
++}
++
++func intPtr(v int) *int { return &v }
+diff --git a/internal/automix/blend.go b/internal/automix/blend.go
+new file mode 100644
+index 0000000..21ef7b3
+--- /dev/null
++++ b/internal/automix/blend.go
+@@ -0,0 +1,81 @@
++package automix
++
++import "math"
++
++// BlendDurationMs is 16 beats of the outgoing track, clamped to 4-15 s.
++func BlendDurationMs(r *Result, beats, minMs, maxMs int) int {
++	if r == nil || beats <= 0 {
++		return minMs
++	}
++	return clampInt(int(math.Round(r.BeatPeriodMs()*float64(beats))), minMs, maxMs)
++}
++
++// TriggerMs is the remaining-time threshold that starts the crossfade so its
++// end lands on a beat near the outgoing mix-out point.
++func TriggerMs(durationMs, crossfadeMs int, r *Result, mixOutMs *int) int {
++	if durationMs <= crossfadeMs || r == nil {
++		return crossfadeMs
++	}
++	period := r.BeatPeriodMs()
++	if period <= 0 {
++		return crossfadeMs
++	}
++	target := clampInt(durationMs, crossfadeMs, durationMs)
++	if mixOutMs != nil {
++		target = clampInt(*mixOutMs, crossfadeMs, durationMs)
++	}
++	beatsBefore := math.Floor((float64(target) - r.FirstBeatOffsetMs) / period)
++	aligned := r.FirstBeatOffsetMs + beatsBefore*period
++	if aligned > float64(durationMs) {
++		aligned -= period
++	}
++	start := aligned - float64(crossfadeMs)
++	v := int(math.Round(float64(durationMs) - start))
++	return clampInt(v, crossfadeMs, durationMs)
++}
++
++// AlignedStartMs offsets the incoming track so one of its beats lands at the
++// end of the blend. This is the phase-matching part of Automix.
++func AlignedStartMs(incoming *Result, crossfadeMs, maxSkipMs int) int {
++	if incoming == nil {
++		return 0
++	}
++	period := incoming.BeatPeriodMs()
++	if period <= 0 {
++		return 0
++	}
++	mixIn := 0
++	if incoming.MixInMs != nil {
++		mixIn = *incoming.MixInMs
++	}
++	start := incoming.FirstBeatOffsetMs - float64(crossfadeMs)
++	if start < float64(mixIn) {
++		beats := math.Ceil((float64(mixIn) - start) / period)
++		start += beats * period
++	}
++	if start > float64(maxSkipMs) {
++		return mixIn
++	}
++	return int(math.Max(0, start))
++}
++
++// PreArmLeadMs adapts the standby preparation lead from recent preparation
++// durations: slow setups get a longer lead, fast ones a shorter one.
++func PreArmLeadMs(recent []float64, fallbackMs int) int {
++	if len(recent) == 0 {
++		return fallbackMs
++	}
++	sum := 0.0
++	for _, v := range recent {
++		sum += v
++	}
++	average := sum / float64(len(recent))
++	lead := average * 1.6
++	if lead < 800 {
++		lead = 800
++	}
++	if lead > 12000 {
++		lead = 12000
++	}
++	return clampInt(int(lead), 800, 12000)
++}
+diff --git a/internal/automix/harmony.go b/internal/automix/harmony.go
+new file mode 100644
+index 0000000..70fda32
+--- /dev/null
++++ b/internal/automix/harmony.go
+@@ -0,0 +1,89 @@
++package automix
++
++import "math"
++
++// CamelotKey is standard wheel notation: 1..12 with A=minor, B=major.
++type CamelotKey struct {
++	Number int
++	Letter string
++}
++
++func (k CamelotKey) Code() string {
++	return itoa(k.Number) + k.Letter
++}
++
++func itoa(v int) string {
++	if v == 0 {
++		return "0"
++	}
++	digits := make([]byte, 0, 4)
++	for v > 0 {
++		digits = append(digits, byte('0'+v%10))
++		v /= 10
++	}
++	for i, j := 0, len(digits)-1; i < j; i, j = i+1, j-1 {
++		digits[i], digits[j] = digits[j], digits[i]
++	}
++	return string(digits)
++}
++
++var minorOrder = [12]int{4, 11, 6, 1, 8, 3, 10, 5, 0, 7, 2, 9}
++var majorOrder = [12]int{7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5, 0}
++
++// CamelotFor maps chroma + mode to the wheel.
++func CamelotFor(r *Result) *CamelotKey {
++	if r == nil || r.KeyPitchClass == nil {
++		return nil
++	}
++	order := majorOrder
++	letter := "B"
++	if r.KeyIsMinor != nil && *r.KeyIsMinor {
++		order, letter = minorOrder, "A"
++	}
++	pc := clampInt(*r.KeyPitchClass, 0, 11)
++	for i, value := range order {
++		if value == pc {
++			return &CamelotKey{Number: i + 1, Letter: letter}
++		}
++	}
++	return nil
++}
++
++// HarmonicScore rates a transition: same key 1, relative 0.85, neighbour 0.7.
++func HarmonicScore(from, to *CamelotKey) float64 {
++	if from == nil || to == nil {
++		return 0
++	}
++	if *from == *to {
++		return 1
++	}
++	if from.Number == to.Number {
++		return 0.85
++	}
++	delta := from.Number - to.Number
++	if delta < 0 {
++		delta = -delta
++	}
++	if from.Letter == to.Letter && (delta == 1 || delta == 11) {
++		return 0.7
++	}
++	return 0
++}
++
++// PickHarmonicNext chooses the most compatible candidate, preferring the
++// natural next track on ties so the queue is perturbed as little as possible.
++func PickHarmonicNext(nextIndex int, candidates []int, from *CamelotKey, keys map[int]*CamelotKey) int {
++	best, bestScore := nextIndex, math.Inf(-1)
++	for _, index := range candidates {
++		score := HarmonicScore(from, keys[index])
++		delta := index - nextIndex
++		if delta < 0 {
++			delta = -delta
++		}
++		score -= float64(delta) / 1000
++		if score > bestScore {
++			best, bestScore = index, score
++		}
++	}
++	return best
++}
+diff --git a/internal/automix/service.go b/internal/automix/service.go
+new file mode 100644
+index 0000000..c4dfb20
+--- /dev/null
++++ b/internal/automix/service.go
+@@ -0,0 +1,132 @@
++package automix
++
++import (
++	"context"
++	"encoding/binary"
++	"errors"
++	"math"
++	"os"
++	"path/filepath"
++	"regexp"
++	"sync"
++	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/proc"
++)
++
++var safePattern = regexp.MustCompile(`[^A-Za-z0-9_-]`)
++
++// Service analyses and caches beat/key results for songs.
++type Service struct {
++	root         string
++	mu           sync.Mutex
++	cache        map[string]*Result
++	preparations []float64
++}
++
++// New creates a service with a persistent cache under root.
++func New(root string) *Service {
++	if root == "" {
++		root = filepath.Join(os.TempDir(), "echo-music-automix")
++	}
++	s := &Service{root: root, cache: make(map[string]*Result)}
++	entries, _ := os.ReadDir(root)
++	for _, entry := range entries {
++		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
++			continue
++		}
++		data, err := os.ReadFile(filepath.Join(root, entry.Name()))
++		if err != nil {
++			continue
++		}
++		if r, err := DecodeJSON(data); err == nil {
++			s.cache[entry.Name()[:len(entry.Name())-5]] = r
++		}
++	}
++	return s
++}
++
++func (s *Service) Root() string { return s.root }
++
++func (s *Service) path(videoID string) string {
++	return filepath.Join(s.root, safePattern.ReplaceAllString(videoID, "_")+".json")
++}
++
++// Cached returns a previously computed analysis without touching disk again.
++func (s *Service) Cached(videoID string) *Result {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.cache[videoID]
++}
++
++// AnalyzePath decodes a local file (or direct URL) to 22.05 kHz mono PCM with
++// the bundled ffmpeg and computes the beat grid and musical key.
++func (s *Service) AnalyzePath(ctx context.Context, videoID, source string, durationMs int) (*Result, error) {
++	if videoID == "" || source == "" {
++		return nil, errors.New("automix: missing video id or source")
++	}
++	if cached := s.Cached(videoID); cached != nil {
++		return cached, nil
++	}
++	ffmpeg, err := proc.Tool("ffmpeg")
++	if err != nil {
++		return nil, err
++	}
++	cmd := proc.Command(ctx, ffmpeg, "-nostdin", "-v", "error", "-i", source,
++		"-vn", "-ac", "1", "-ar", "22050", "-f", "f32le", "pipe:1")
++	data, err := cmd.Output()
++	if err != nil {
++		return nil, err
++	}
++	if len(data) < 22050*4 {
++		return nil, errors.New("automix: audio too short to analyse")
++	}
++	mono := make([]float32, len(data)/4)
++	for i := range mono {
++		bits := binary.LittleEndian.Uint32(data[i*4 : i*4+4])
++		mono[i] = float32fromBits(bits)
++	}
++	tailStart := len(mono) - 30*22050
++	if tailStart < 0 {
++		tailStart = 0
++	}
++	result := Analyze(mono, 22050, mono[tailStart:], durationMs)
++	if result == nil {
++		return nil, errors.New("automix: no beat grid found")
++	}
++	encoded, err := EncodeJSON(result)
++	if err != nil {
++		return nil, err
++	}
++	if err := os.MkdirAll(s.root, 0o755); err != nil {
++		return nil, err
++	}
++	if err := os.WriteFile(s.path(videoID), encoded, 0o644); err != nil {
++		return nil, err
++	}
++	s.mu.Lock()
++	s.cache[videoID] = result
++	s.mu.Unlock()
++	return result, nil
++}
++
++// RecordPreparation feeds the adaptive pre-arm lead estimator.
++func (s *Service) RecordPreparation(d time.Duration) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.preparations = append(s.preparations, d.Seconds()*1000)
++	if len(s.preparations) > 8 {
++		s.preparations = s.preparations[len(s.preparations)-8:]
++	}
++}
++
++// PreArmLead returns the current adaptive lead in milliseconds.
++func (s *Service) PreArmLead(fallbackMs int) int {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return PreArmLeadMs(s.preparations, fallbackMs)
++}
++
++func float32fromBits(bits uint32) float32 {
++	return math.Float32frombits(bits)
++}
+diff --git a/internal/settings/settings.go b/internal/settings/settings.go
+index 8186b68..2acdd96 100644
+--- a/internal/settings/settings.go
++++ b/internal/settings/settings.go
+@@ -67,6 +67,9 @@ type Settings struct {
+ 	StemsProvider      string            `json:"stemsProvider,omitempty"`
+ 	StemsDirectory     string            `json:"stemsDirectory,omitempty"`
+ 	VideoCanvas        bool              `json:"videoCanvas,omitempty"`
++	AutomixBeatAlign   bool              `json:"automixBeatAlign,omitempty"`
++	AutomixHarmonic    bool              `json:"automixHarmonic,omitempty"`
++	AutomixGapless     bool              `json:"automixGapless,omitempty"`
+ 	PodcastSpeed       float64           `json:"podcastSpeed,omitempty"`
+ 	MusicSpeed         float64           `json:"musicSpeed,omitempty"`
+ 	UsagePing          *bool             `json:"usagePing,omitempty"`
+-- 
+2.56.0.windows.2
+

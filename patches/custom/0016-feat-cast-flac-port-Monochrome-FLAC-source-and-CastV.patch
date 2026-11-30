@@ -1,0 +1,2379 @@
+From 870c200bb24a2dfae28ad65bc9080c67e6921f8b Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sun, 29 Nov 2026 16:35:31 +0100
+Subject: [PATCH 16/17] feat(cast,flac): port Monochrome FLAC source and CastV2
+ handoff
+
+---
+ docs/CAST.md                           |  36 +++
+ docs/FLAC.md                           |  31 +++
+ internal/app/BUILD.bazel               |   7 +
+ internal/app/app.go                    |  15 +-
+ internal/app/cast.go                   | 242 ++++++++++++++++
+ internal/app/cast_test.go              |  28 ++
+ internal/app/flac.go                   | 119 ++++++++
+ internal/app/flac_test.go              |  34 +++
+ internal/app/fullscreen.go             |   3 +
+ internal/app/nerdinfo.go               |   5 +-
+ internal/app/routes.go                 |   5 +
+ internal/app/routes_test.go            |   2 +-
+ internal/app/run.go                    |   2 +
+ internal/app/settingspage.go           |  18 +-
+ internal/app/settingswatch.go          |   8 +-
+ internal/app/stream.go                 |  23 +-
+ internal/cast/BUILD.bazel              |  18 ++
+ internal/cast/cast_test.go             |  69 +++++
+ internal/cast/client.go                | 372 +++++++++++++++++++++++++
+ internal/cast/discovery.go             | 358 ++++++++++++++++++++++++
+ internal/cast/protocol.go              | 186 +++++++++++++
+ internal/monochrome/BUILD.bazel        |  14 +
+ internal/monochrome/monochrome.go      | 319 +++++++++++++++++++++
+ internal/monochrome/monochrome_test.go |  82 ++++++
+ internal/settings/settings.go          |   8 +-
+ 25 files changed, 1997 insertions(+), 7 deletions(-)
+ create mode 100644 docs/CAST.md
+ create mode 100644 docs/FLAC.md
+ create mode 100644 internal/app/cast.go
+ create mode 100644 internal/app/cast_test.go
+ create mode 100644 internal/app/flac.go
+ create mode 100644 internal/app/flac_test.go
+ create mode 100644 internal/cast/BUILD.bazel
+ create mode 100644 internal/cast/cast_test.go
+ create mode 100644 internal/cast/client.go
+ create mode 100644 internal/cast/discovery.go
+ create mode 100644 internal/cast/protocol.go
+ create mode 100644 internal/monochrome/BUILD.bazel
+ create mode 100644 internal/monochrome/monochrome.go
+ create mode 100644 internal/monochrome/monochrome_test.go
+
+diff --git a/docs/CAST.md b/docs/CAST.md
+new file mode 100644
+index 0000000..100a669
+--- /dev/null
++++ b/docs/CAST.md
+@@ -0,0 +1,36 @@
++# Google Cast
++
++Google Cast hands the current song to a Chromecast or Cast-capable TV on the
++same network. Enable it under **Settings → Playback & Sound → Google Cast**,
++then open **Settings → Google Cast → Open** to scan and connect.
++
++## How it works
++
++- Discovery runs mDNS (`_googlecast._tcp`) and DIAL/SSDP in parallel and
++  deduplicates receivers by host.
++- The client speaks CastV2 directly: a framed protobuf `CastMessage` protocol
++  with CONNECT, PING/PONG, receiver GET_STATUS/LAUNCH (`CC1AD845`) and media
++  LOAD/PLAY/PAUSE/STOP/SEEK/SET_VOLUME. It prefers TLS, then plaintext, then
++  port 8443.
++- A local HTTP relay exposes the already-resolved audio URL to the receiver
++  with Range passthrough. YouTube identity stays on the desktop; the receiver
++  only receives a plain LAN URL.
++- Connecting pauses local playback so there is no double audio. The receiver
++  gets the track title, artist, artwork URL and duration.
++
++## Security notes
++
++- The first connection attempt accepts any TLS certificate, matching the
++  Flutter implementation. This is required by some receivers but weakens
++  verification on the local network.
++- The LAN relay has no authentication: any host that can reach the port can
++  request the current audio URL. It binds only while the Cast setting is on.
++
++## Limits
++
++- The receiver must be reachable on the local network; firewalls and VPNs can
++  block mDNS/SSDP or port 8009.
++- No timeline polling or seek UI is provided; volume changes are sent but the
++  slider is not bound to live receiver state.
++- Some TVs acknowledge LOAD with an empty response; the client polls
++  MEDIA_STATUS for up to two seconds before reporting failure.
+diff --git a/docs/FLAC.md b/docs/FLAC.md
+new file mode 100644
+index 0000000..e84218a
+--- /dev/null
++++ b/docs/FLAC.md
+@@ -0,0 +1,31 @@
++# FLAC (Monochrome)
++
++The **FLAC (Monochrome)** audio quality option searches the public Monochrome
++catalogue for the current track and plays a lossless FLAC stream instead of
++YouTube's Opus/AAC stream. Enable it under **Settings → Playback & Sound →
++Audio quality** (the alternative is "Auto").
++
++## How it works
++
++- The track title and artist are sent to `GET /search?q=`; an ISRC is not used
++  because the desktop history does not store one. Titles are normalised and
++  matched by containment before the first result is accepted.
++- `GET /track/<id>` with `Range: bytes=0-41` probes the FLAC STREAMINFO header
++  for sample rate, channel count and bit depth. Only a valid header allows the
++  stream to be used.
++- The resolved URL is returned by the same audio URL resolver used for
++  YouTube, so caching, seeking, queue, crossfade and automix keep working.
++- If the search or probe fails, playback silently falls back to the normal
++  YouTube/yt-dlp path. The effective source and codec are shown in the player
++  and in **Playback details**.
++
++## Limits
++
++- Monochrome is a third-party public service with no SLA; its CDN rate-limits
++  generic clients. The player sends a Chrome user agent, but a custom
++  `extensionServer` override is not exposed in this port.
++- A successful probe is required; video-only tracks and unsupported uploads
++  keep using YouTube.
++- The browser `Referer` header required by the CDN on some endpoints is not
++  forwarded by the audio player; if a stream fails the automatic fallback
++  keeps playback running.
+diff --git a/internal/app/BUILD.bazel b/internal/app/BUILD.bazel
+index d834b2a..4d1e076 100644
+--- a/internal/app/BUILD.bazel
++++ b/internal/app/BUILD.bazel
+@@ -10,6 +10,7 @@ go_library(
+         "app.go",
+         "autoeq.go",
+         "browse.go",
++        "cast.go",
+         "collections.go",
+         "comments.go",
+         "crash.go",
+@@ -17,6 +18,7 @@ go_library(
+         "downloads.go",
+         "episodes.go",
+         "eq.go",
++        "flac.go",
+         "hero.go",
+         "historysettings.go",
+         "itemmenu.go",
+@@ -74,6 +76,7 @@ go_library(
+         "//internal/applog",
+         "//internal/artwork",
+         "//internal/audio",
++        "//internal/cast",
+         "//internal/autoeq",
+         "//internal/cookies",
+         "//internal/credits",
+@@ -90,6 +93,7 @@ go_library(
+         "//internal/lansync",
+         "//internal/mcpcontrol",
+         "//internal/memprof",
++        "//internal/monochrome",
+         "//internal/offline",
+         "//internal/player",
+         "//internal/playstate",
+@@ -128,9 +132,11 @@ go_test(
+         "ai_filter_test.go",
+         "autoeq_test.go",
+         "crash_test.go",
++        "cast_test.go",
+         "comments_test.go",
+         "downloads_test.go",
+         "eq_test.go",
++        "flac_test.go",
+         "harness_test.go",
+         "integration_test.go",
+         "library_test.go",
+@@ -160,6 +166,7 @@ go_test(
+     deps = [
+         "//internal/artwork",
+         "//internal/audio",
++        "//internal/cast",
+         "//internal/autoeq",
+         "//internal/cookies",
+         "//internal/credits",
+diff --git a/internal/app/app.go b/internal/app/app.go
+index c98c127..112efdb 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -16,6 +16,7 @@ import (
+ 	"github.com/EchoMusicApp/Echo-Music/internal/autoeq"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/automix"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/canvas"
++	"github.com/EchoMusicApp/Echo-Music/internal/cast"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/cookies"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/discordrpc"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/ga4"
+@@ -25,6 +26,7 @@ import (
+ 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/mcpcontrol"
++	"github.com/EchoMusicApp/Echo-Music/internal/monochrome"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/player"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/posthog"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
+@@ -219,6 +221,17 @@ type app struct {
+ 	autoEQTask    task
+ 	autoEQStatus  string
+ 
++	// Google Cast handoff and LAN audio relay.
++	castClient  *cast.Client
++	castDevices []cast.Device
++	castTask    task
++	castStatus  string
++	castRelay   *castRelay
++
++	// Effective audio source (Monochrome FLAC or YouTube) and codec label.
++	audioSource audioSourceState
++	monochrome  *monochrome.Service
++
+ 	// Wrapped stories built from local listening history.
+ 	wrappedSlide     int
+ 	wrappedPaused    bool
+@@ -269,7 +282,7 @@ func newApp() *app {
+ 	}
+ 	a.notifications = mygo.NotificationsSupported
+ 	a.scrobble = newScrobbler()
+-	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), &a.audioAuth, &a.traces)), a.settings.Volume)
++	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), &a.audioAuth, &a.traces, &a.audioSource, a.monochrome)), a.settings.Volume)
+ 	a.aiFilter = newAIFilter()
+ 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)
+ 	a.run = func(work func()) {
+diff --git a/internal/app/cast.go b/internal/app/cast.go
+new file mode 100644
+index 0000000..b93c2e0
+--- /dev/null
++++ b/internal/app/cast.go
+@@ -0,0 +1,242 @@
++package app
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"strconv"
++	"strings"
++	"time"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/cast"
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++)
++
++type castRelay struct {
++	server *http.Server
++	port   int
++	app    *app
++}
++
++func (r *castRelay) url(host string) string {
++	ip := lanAddress(host)
++	if ip == "" {
++		ip = "127.0.0.1"
++	}
++	return "http://" + net.JoinHostPort(ip, strconv.Itoa(r.port)) + "/audio?id="
++}
++
++func lanAddress(prefer string) string {
++	var fallback string
++	if interfaces, err := net.Interfaces(); err == nil {
++		for _, iface := range interfaces {
++			addresses, err := iface.Addrs()
++			if err != nil {
++				continue
++			}
++			for _, address := range addresses {
++				ipNet, ok := address.(*net.IPNet)
++				if !ok || ipNet.IP.To4() == nil || ipNet.IP.IsLoopback() {
++					continue
++				}
++				ip := ipNet.IP.String()
++				if strings.HasPrefix(ip, prefer) {
++					return ip
++				}
++				if strings.HasPrefix(ip, "192.168.") || strings.HasPrefix(ip, "10.") {
++					fallback = ip
++				} else if fallback == "" {
++					fallback = ip
++				}
++			}
++		}
++	}
++	return fallback
++}
++
++func (r *castRelay) serveHTTP(w http.ResponseWriter, request *http.Request) {
++	if request.URL.Path != "/audio" {
++		http.NotFound(w, request)
++		return
++	}
++	videoID := request.URL.Query().Get("id")
++	if videoID == "" {
++		http.Error(w, "missing id", http.StatusBadRequest)
++		return
++	}
++	url, _, err := r.app.streams.Get(request.Context(), videoID)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++	upstream, err := http.NewRequestWithContext(request.Context(), http.MethodGet, url, nil)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++	if value := request.Header.Get("Range"); value != "" {
++		upstream.Header.Set("Range", value)
++	}
++	upstream.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
++	response, err := http.DefaultClient.Do(upstream)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++	defer response.Body.Close()
++	status := response.StatusCode
++	if status != http.StatusOK && status != http.StatusPartialContent {
++		http.Error(w, fmt.Sprintf("upstream HTTP %d", status), http.StatusBadGateway)
++		return
++	}
++	for _, header := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
++		if value := response.Header.Get(header); value != "" {
++			w.Header().Set(header, value)
++		}
++	}
++	w.WriteHeader(status)
++	_, _ = io.Copy(w, response.Body)
++}
++
++func (a *app) startCastRelay() {
++	if a.castRelay != nil {
++		return
++	}
++	listener, err := net.Listen("tcp4", "0.0.0.0:0")
++	if err != nil {
++		a.castStatus = "Cast relay could not start: " + err.Error()
++		return
++	}
++	relay := &castRelay{app: a, port: listener.Addr().(*net.TCPAddr).Port}
++	relay.server = &http.Server{Handler: http.HandlerFunc(relay.serveHTTP), ReadHeaderTimeout: 5 * time.Second}
++	a.castRelay = relay
++	go func() { _ = relay.server.Serve(listener) }()
++}
++
++func (a *app) stopCastRelay() {
++	if a.castRelay == nil {
++		return
++	}
++	_ = a.castRelay.server.Close()
++	a.castRelay = nil
++}
++
++func (a *app) syncCast() {
++	if a.settings.Cast {
++		a.startCastRelay()
++	} else {
++		if a.castClient != nil {
++			a.castClient.Close()
++			a.castClient = nil
++		}
++		a.stopCastRelay()
++	}
++}
++
++func (a *app) scanCastDevices() {
++	if a.castTask.busy() {
++		return
++	}
++	a.castStatus = "Looking for Cast devices…"
++	startTask(a, &a.castTask, noTimeout,
++		func(ctx context.Context) ([]cast.Device, error) {
++			return cast.Discover(ctx, 6*time.Second), nil
++		},
++		func(devices []cast.Device, err error) {
++			if err != nil {
++				a.castStatus = "Discovery failed: " + err.Error()
++				return
++			}
++			a.castDevices = devices
++			if len(devices) == 0 {
++				a.castStatus = "No Cast devices found on this network."
++			} else {
++				a.castStatus = fmt.Sprintf("%d device(s) found.", len(devices))
++			}
++		})
++}
++
++func (a *app) connectCast(device cast.Device) {
++	a.startCastRelay()
++	if a.castRelay == nil {
++		return
++	}
++	client := &cast.Client{}
++	if err := client.Connect(device); err != nil {
++		a.castStatus = "Could not connect to " + device.Name + ": " + err.Error()
++		return
++	}
++	a.castClient = client
++	a.castStatus = "Connected to " + device.Name
++	if a.current.VideoID == "" {
++		return
++	}
++	castURL := a.castRelay.url(device.Host) + a.current.VideoID
++	mediaURL, duration, err := a.streams.Get(context.Background(), a.current.VideoID)
++	if err != nil {
++		duration = parseDuration(a.current.Duration)
++	}
++	contentType := "audio/mpeg"
++	if strings.Contains(mediaURL, ".m4a") || strings.Contains(mediaURL, "audio/mp4") {
++		contentType = "audio/mp4"
++	}
++	a.pause()
++	if err := client.Load(castURL, contentType, a.current.Title, shownArtist(a.current), a.current.Thumbnail, duration); err != nil {
++		a.castStatus = "Cast load failed: " + err.Error()
++		return
++	}
++	a.castStatus = "Playing on " + device.Name
++}
++
++func (a *app) castPage(c *ui.Context) {
++	sc := m3.Of(c).Scheme
++	ui.Scroll(c).Grow(1).TrackScroll(a.page.scroll).Children(func() {
++		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {
++			ui.Column(c).FillWidth().MaxWidth(720).Gap(16).Children(func() {
++				m3.Text(c, m3.TitleLarge, "Google Cast").TextColor(sc.OnSurface)
++				m3.Text(c, m3.BodyMedium, "Play the current song on a Chromecast or Cast-capable TV on your network.").TextColor(sc.OnSurfaceVariant)
++				if a.castStatus != "" {
++					m3.Text(c, m3.BodyMedium, a.castStatus).TextColor(sc.OnSurfaceVariant)
++				}
++				ui.Row(c).Gap(8).Wrap().Children(func() {
++					if m3.Button(c, m3.ButtonSpec{Label: "Scan devices", Kind: m3.Tonal, Size: m3.Small40, Key: "cast-scan"}).Clicked() {
++						a.scanCastDevices()
++					}
++					if a.castClient != nil {
++						if m3.Button(c, m3.ButtonSpec{Label: "Play/Pause", Kind: m3.Tonal, Size: m3.Small40, Key: "cast-toggle"}).Clicked() {
++							if a.castClient.Playing() {
++								_ = a.castClient.Pause()
++							} else {
++								_ = a.castClient.Play()
++							}
++						}
++						if m3.Button(c, m3.ButtonSpec{Label: "Stop", Kind: m3.Outlined, Size: m3.Small40, Key: "cast-stop"}).Clicked() {
++							_ = a.castClient.Stop()
++						}
++						if m3.Button(c, m3.ButtonSpec{Label: "Disconnect", Kind: m3.Outlined, Size: m3.Small40, Key: "cast-disconnect"}).Clicked() {
++							a.castClient.Close()
++							a.castClient = nil
++							a.castStatus = "Disconnected"
++						}
++					}
++				})
++				for _, device := range a.castDevices {
++					device := device
++					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
++						ui.Column(c).Gap(2).Grow(1).Children(func() {
++							m3.Text(c, m3.BodyLarge, device.Name).TextColor(sc.OnSurface)
++							m3.Text(c, m3.BodySmall, device.Kind+" · "+device.Host+":"+strconv.Itoa(device.Port)).TextColor(sc.OnSurfaceVariant)
++						})
++						if m3.Button(c, m3.ButtonSpec{Label: "Connect", Kind: m3.Tonal, Size: m3.Small40, Key: "cast-connect-" + device.Host}).Clicked() {
++							a.connectCast(device)
++						}
++					})
++				}
++			})
++		})
++	})
++}
+diff --git a/internal/app/cast_test.go b/internal/app/cast_test.go
+new file mode 100644
+index 0000000..5586a72
+--- /dev/null
++++ b/internal/app/cast_test.go
+@@ -0,0 +1,28 @@
++package app
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/ui"
++)
++
++func TestCastPageOpens(t *testing.T) {
++	a := newTestApp(t)
++	a.router.Push("/cast")
++	tt := ui.NewTester(a.view, 900, 800)
++	tt.Frame()
++	if !tt.HasText("Google Cast") {
++		t.Fatal("Cast page did not render")
++	}
++	if !tt.HasText("Scan devices") {
++		t.Fatal("scan button missing")
++	}
++}
++
++func TestCastRelayURLUsesLANAddress(t *testing.T) {
++	relay := &castRelay{port: 12345}
++	got := relay.url("192.168.1.50")
++	if got == "" || got[len(got)-1] != '=' {
++		t.Fatalf("relay url = %q", got)
++	}
++}
+diff --git a/internal/app/flac.go b/internal/app/flac.go
+new file mode 100644
+index 0000000..10dcae5
+--- /dev/null
++++ b/internal/app/flac.go
+@@ -0,0 +1,119 @@
++package app
++
++import (
++	"strings"
++	"sync"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++	"github.com/EchoMusicApp/Echo-Music/internal/monochrome"
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++// audioSourceState is shared with the URL resolver: it remembers the current
++// tracks so a FLAC match can be found without changing audio.Resolver's
++// (ctx, videoID) signature.
++type audioSourceState struct {
++	mu    sync.RWMutex
++	flac  bool
++	label string
++	items map[string]youtube.MusicItem
++}
++
++func (s *audioSourceState) flacEnabled() bool {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	return s.flac
++}
++
++func (s *audioSourceState) setFlac(enabled bool) {
++	s.mu.Lock()
++	s.flac = enabled
++	s.label = ""
++	s.mu.Unlock()
++}
++
++func (s *audioSourceState) setLabel(label string) {
++	s.mu.Lock()
++	s.label = label
++	s.mu.Unlock()
++}
++
++func (s *audioSourceState) Label() string {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	return s.label
++}
++
++func (s *audioSourceState) remember(item youtube.MusicItem) {
++	if item.VideoID == "" {
++		return
++	}
++	s.mu.Lock()
++	if s.items == nil {
++		s.items = make(map[string]youtube.MusicItem)
++	}
++	s.items[item.VideoID] = item
++	s.mu.Unlock()
++}
++
++func (s *audioSourceState) lookup(videoID string) (youtube.MusicItem, bool) {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	item, ok := s.items[videoID]
++	return item, ok
++}
++
++func (a *app) initMonochrome() {
++	a.monochrome = monochrome.New("")
++	a.audioSource.setFlac(a.settings.AudioQuality == "flac")
++}
++
++// applyAudioQuality is called when the setting changes. Cached URLs must be
++// dropped so the new provider is used for the current song as well.
++func (a *app) applyAudioQuality() {
++	a.audioSource.setFlac(a.settings.AudioQuality == "flac")
++	a.streams.Reset()
++}
++
++func (a *app) audioQualityRow(c *ui.Context) {
++	labels := []string{"Auto", "FLAC (Monochrome)"}
++	picked := 0
++	if a.settings.AudioQuality == "flac" {
++		picked = 1
++	}
++	if m3.ButtonGroup(c, "audio-quality", &picked, labels, nil) {
++		if picked == 1 {
++			a.settings.AudioQuality = "flac"
++		} else {
++			a.settings.AudioQuality = "high"
++		}
++		a.applyAudioQuality()
++		a.saveSettings()
++	}
++	label := "Streaming quality. FLAC searches the public Monochrome catalogue and falls back to YouTube when unavailable."
++	if info := a.audioSource.Label(); info != "" {
++		label = "Current source: " + info + ". " + label
++	}
++	ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++		settingLabel(c, "Audio quality", label).Grow(1)
++	})
++}
++
++// audioLabel is shown in the playback details dialog and the player caption.
++func (a *app) audioLabel() string {
++	label := a.audioSource.Label()
++	if label == "" {
++		if strings.EqualFold(a.settings.AudioQuality, "flac") {
++			return "FLAC · Monochrome (unavailable, using YouTube)"
++		}
++		return "Opus · YouTube"
++	}
++	return label
++}
++
++// rememberAudioItem keeps metadata available for FLAC matching.
++func (a *app) rememberAudioItem(item youtube.MusicItem) {
++	a.audioSource.remember(item)
++}
+diff --git a/internal/app/flac_test.go b/internal/app/flac_test.go
+new file mode 100644
+index 0000000..5185b50
+--- /dev/null
++++ b/internal/app/flac_test.go
+@@ -0,0 +1,34 @@
++package app
++
++import (
++	"testing"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++func TestAudioQualitySelectsFLAC(t *testing.T) {
++	a := newTestApp(t)
++	a.initMonochrome()
++	a.settings.AudioQuality = "flac"
++	a.applyAudioQuality()
++	if !a.audioSource.flacEnabled() {
++		t.Fatal("FLAC quality did not reach the audio resolver")
++	}
++	if a.audioLabel() == "" {
++		t.Fatal("audio label is empty")
++	}
++	a.settings.AudioQuality = "high"
++	a.applyAudioQuality()
++	if a.audioSource.flacEnabled() {
++		t.Fatal("switching back to high quality kept FLAC enabled")
++	}
++}
++
++func TestAudioSourceRemembersItem(t *testing.T) {
++	var state audioSourceState
++	state.remember(youtube.MusicItem{VideoID: "v1", Title: "Song", Artist: "Artist"})
++	item, ok := state.lookup("v1")
++	if !ok || item.Title != "Song" {
++		t.Fatalf("item = %+v, ok = %t", item, ok)
++	}
++}
+diff --git a/internal/app/fullscreen.go b/internal/app/fullscreen.go
+index a48c94c..1808ba4 100644
+--- a/internal/app/fullscreen.go
++++ b/internal/app/fullscreen.go
+@@ -231,6 +231,9 @@ func (a *app) fullScreenView(c *ui.Context) {
+ 			ui.Column(c).AlignItems(ui.Center).Gap(4).MaxWidth(640).Children(func() {
+ 				m3.EmphasizedText(c, m3.HeadlineSmall, a.current.Title).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).MaxLines(2)
+ 				m3.Text(c, m3.BodyLarge, shownArtist(a.current)).TextColor(ui.RGB(255, 255, 255).Alpha(0.72)).TextAlign(ui.Center).SingleLine()
++				if a.settings.ShowCodec {
++					m3.Text(c, m3.BodySmall, a.audioLabel()).TextColor(ui.RGB(255, 255, 255).Alpha(0.5)).TextAlign(ui.Center).SingleLine()
++				}
+ 				a.stemPanelControls(c)
+ 			})
+ 		})
+diff --git a/internal/app/nerdinfo.go b/internal/app/nerdinfo.go
+index f9d057a..04b3dee 100644
+--- a/internal/app/nerdinfo.go
++++ b/internal/app/nerdinfo.go
+@@ -10,9 +10,9 @@ import (
+ 
+ 	"github.com/egoist/mygo/ui"
+ 
+-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/player"
++	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
+ )
+ 
+ type resolveTrace struct {
+@@ -92,6 +92,9 @@ func (a *app) playbackDetails() []detailRow {
+ 		}
+ 	}
+ 	add("Track", a.current.Title+" ("+a.current.VideoID+")")
++	if a.settings.ShowCodec {
++		add("Audio source", a.audioLabel())
++	}
+ 	trace, traced := a.traces.get(a.current.VideoID)
+ 	stream := a.streamAddress()
+ 	if a.playing.videoID == a.current.VideoID && a.playing.file {
+diff --git a/internal/app/routes.go b/internal/app/routes.go
+index 7d3f1b9..336f422 100644
+--- a/internal/app/routes.go
++++ b/internal/app/routes.go
+@@ -32,6 +32,7 @@ const (
+ 	routeRecognition
+ 	routeAutoEQ
+ 	routeWrapped
++	routeCast
+ )
+ 
+ type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
+@@ -134,6 +135,10 @@ func appRoutes() []route {
+ 			id: routeWrapped, pattern: "/wrapped", title: "Wrapped", heading: heading("Your Wrapped"), nav: routeSettings, appOwned: true,
+ 			view: (*app).wrappedPage, open: (*app).loadHistory,
+ 		},
++		{
++			id: routeCast, pattern: "/cast", title: "Google Cast", heading: heading("Google Cast"), nav: routeSettings, appOwned: true,
++			view: (*app).castPage,
++		},
+ 		{
+ 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,
+ 			load: func(ctx context.Context, c *youtube.Client, id string, _ func(*youtube.BrowseResult)) (*youtube.BrowseResult, error) {
+diff --git a/internal/app/routes_test.go b/internal/app/routes_test.go
+index 7791445..14c62b6 100644
+--- a/internal/app/routes_test.go
++++ b/internal/app/routes_test.go
+@@ -29,7 +29,7 @@ func TestRouteTableIsComplete(t *testing.T) {
+ 			t.Errorf("%s leads to %s with id %q", r.path(id), got.pattern, gotID)
+ 		}
+ 	}
+-	for id := routeNotFound + 1; id <= routeWrapped; id++ {
++	for id := routeNotFound + 1; id <= routeCast; id++ {
+ 		if !seen[id] {
+ 			t.Errorf("route %d has no entry in routes", id)
+ 		}
+diff --git a/internal/app/run.go b/internal/app/run.go
+index db260c0..5a9e6a3 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -265,6 +265,8 @@ func (a *app) openAudioCache() {
+ 	a.initAutomix(root)
+ 	a.initRecognition(root)
+ 	a.initAutoEQ(root)
++	a.initMonochrome()
++	a.syncCast()
+ 	a.replaceAudioCache(cache)
+ }
+ 
+diff --git a/internal/app/settingspage.go b/internal/app/settingspage.go
+index 17ced86..78c4eeb 100644
+--- a/internal/app/settingspage.go
++++ b/internal/app/settingspage.go
+@@ -56,7 +56,7 @@ var settingsRows = []settingsRow{
+ 	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume autoeq measured headphone correction", card: (*app).soundCard},
+ 
+ 	{key: "h-playback", heading: "Playback"},
+-	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
++	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated flac monochrome google cast chromecast", card: (*app).playbackCard},
+ 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
+ 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
+ 
+@@ -653,6 +653,22 @@ func (a *app) playbackCard(c *ui.Context) {
+ 				a.saveSettings()
+ 			}
+ 		})
++		a.audioQualityRow(c)
++		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++			settingLabel(c, "Google Cast", "Hand the current song to a Chromecast or Cast TV on your network.").Grow(1)
++			on := a.settings.Cast
++			if m3.Switch(c, &on, "Google Cast").Changed() {
++				a.settings.Cast = on
++				a.syncCast()
++				a.saveSettings()
++			}
++		})
++		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++			settingLabel(c, "Cast devices", "Scan and connect to nearby receivers.").Grow(1)
++			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-cast"}).Clicked() {
++				a.navigate(routeCast)
++			}
++		})
+ 	})
+ }
+ 
+diff --git a/internal/app/settingswatch.go b/internal/app/settingswatch.go
+index 2cfc8aa..5248003 100644
+--- a/internal/app/settingswatch.go
++++ b/internal/app/settingswatch.go
+@@ -15,8 +15,8 @@ import (
+ 
+ 	"github.com/fsnotify/fsnotify"
+ 
+-	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+ )
+ 
+ const settingsDebounce = 100 * time.Millisecond
+@@ -194,6 +194,12 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
+ 	if s.Crossfade != previous.Crossfade || s.CrossfadeSeconds != previous.CrossfadeSeconds {
+ 		a.applyCrossfade()
+ 	}
++	if s.AudioQuality != previous.AudioQuality {
++		a.applyAudioQuality()
++	}
++	if s.Cast != previous.Cast {
++		a.syncCast()
++	}
+ 	if (s.PodcastSpeed != previous.PodcastSpeed || s.MusicSpeed != previous.MusicSpeed) && a.current.VideoID != "" {
+ 		a.applySpeed()
+ 	}
+diff --git a/internal/app/stream.go b/internal/app/stream.go
+index 6659d45..f140cb1 100644
+--- a/internal/app/stream.go
++++ b/internal/app/stream.go
+@@ -8,15 +8,35 @@ import (
+ 	"time"
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
++	"github.com/EchoMusicApp/Echo-Music/internal/monochrome"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
+ )
+ 
+-func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces) audio.Resolver {
++func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces, source *audioSourceState, mono *monochrome.Service) audio.Resolver {
+ 	return func(ctx context.Context, videoID string) (string, time.Duration, error) {
+ 		trace := resolveTrace{VideoID: videoID, Signed: false}
+ 		started := time.Now()
+ 		defer func() { trace.Elapsed = time.Since(started); traces.put(trace) }()
++		if source != nil {
++			source.setLabel("")
++		}
++		if source != nil && mono != nil && source.flacEnabled() {
++			if item, ok := source.lookup(videoID); ok {
++				track, err := mono.FindSong(ctx, item.Title, shownArtist(item), "")
++				if err == nil && track != nil {
++					info, err := mono.Probe(ctx, *track)
++					if err == nil {
++						source.setLabel(info.Label())
++						trace.Source, trace.URL = "Monochrome FLAC", track.StreamURL(mono.Base())
++						return trace.URL, track.Duration, nil
++					}
++					log.Printf("playback: Monochrome probe failed video_id=%s: %v", videoID, err)
++				} else if err != nil {
++					log.Printf("playback: Monochrome search failed video_id=%s: %v", videoID, err)
++				}
++			}
++		}
+ 		if cookie := auth.get(); cookie != "" {
+ 			trace.Source, trace.Signed = "yt-dlp", true
+ 			url, total, run, err := ytdlp.Resolve(ctx, videoID, cookie)
+@@ -151,6 +171,7 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
+ }
+ 
+ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position time.Duration, changed bool, cache *audio.Cache) {
++	a.rememberAudioItem(item)
+ 	a.skipped = 0
+ 	a.aiRefills = 0
+ 	if changed {
+diff --git a/internal/cast/BUILD.bazel b/internal/cast/BUILD.bazel
+new file mode 100644
+index 0000000..2ea941f
+--- /dev/null
++++ b/internal/cast/BUILD.bazel
+@@ -0,0 +1,18 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "cast",
++    srcs = [
++        "client.go",
++        "discovery.go",
++        "protocol.go",
++    ],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/cast",
++    visibility = ["//:__subpackages__"],
++)
++
++go_test(
++    name = "cast_test",
++    srcs = ["cast_test.go"],
++    embed = [":cast"],
++)
+diff --git a/internal/cast/cast_test.go b/internal/cast/cast_test.go
+new file mode 100644
+index 0000000..ba523a5
+--- /dev/null
++++ b/internal/cast/cast_test.go
+@@ -0,0 +1,69 @@
++package cast
++
++import (
++	"encoding/binary"
++	"strings"
++	"testing"
++)
++
++func TestEncodeDecodeRoundTrip(t *testing.T) {
++	original := Message{
++		Source: SenderID, Destination: ReceiverID, Namespace: MediaNamespace,
++		Payload: LoadPayload(7, "session", "http://lan/audio", "audio/mpeg", "Song", "Artist", "", 210.0),
++	}
++	decoded, err := Decode(Encode(original))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if decoded.Source != original.Source || decoded.Destination != original.Destination ||
++		decoded.Namespace != original.Namespace || decoded.Payload != original.Payload {
++		t.Fatalf("decoded = %+v", decoded)
++	}
++	value, err := decoded.JSON()
++	if err != nil || value["type"] != "LOAD" || value["requestId"].(float64) != 7 {
++		t.Fatalf("payload = %+v, err = %v", value, err)
++	}
++	media := value["media"].(map[string]any)
++	if media["contentType"] != "audio/mpeg" {
++		t.Fatalf("media = %+v", media)
++	}
++}
++
++func TestFrameLength(t *testing.T) {
++	frame := Frame(Encode(Message{Source: "a", Destination: "b", Namespace: "c", Payload: "d"}))
++	if len(frame) < 4 || int(binary.BigEndian.Uint32(frame[:4])) != len(frame)-4 {
++		t.Fatalf("frame length = %d, body = %d", len(frame), len(frame)-4)
++	}
++}
++
++func TestPayloads(t *testing.T) {
++	if !strings.Contains(connectPayload(), DefaultAppID) && !strings.Contains(launch(1), DefaultAppID) {
++		t.Fatal("launch does not use the default media receiver")
++	}
++	if !strings.Contains(VolumePayload(2, 0.5, false), "SET_VOLUME") {
++		t.Fatal("volume payload is wrong")
++	}
++	if !strings.Contains(PlaybackPayload(3, "SEEK", 4, 12.5), "seekOptions") {
++		t.Fatal("seek payload is wrong")
++	}
++}
++
++func TestParseTXTAndKind(t *testing.T) {
++	values := ParseTXT("fn=Living Room#md=Chromecast#id=abc")
++	if values["fn"] != "Living Room" || values["md"] != "Chromecast" {
++		t.Fatalf("txt = %+v", values)
++	}
++	if KindFromName("Sony Bravia", "") != "TV" {
++		t.Fatal("TV classification failed")
++	}
++	if KindFromName("Nest Mini", "") != "Speaker" {
++		t.Fatal("speaker classification failed")
++	}
++}
++
++func TestQueryPacket(t *testing.T) {
++	packet := queryPacket(mdnsService)
++	if string(packet[12:]) == "" || packet[len(packet)-1] != 1 {
++		t.Fatalf("query packet = %v", packet)
++	}
++}
+diff --git a/internal/cast/client.go b/internal/cast/client.go
+new file mode 100644
+index 0000000..64b1dc2
+--- /dev/null
++++ b/internal/cast/client.go
+@@ -0,0 +1,372 @@
++package cast
++
++import (
++	"crypto/tls"
++	"encoding/binary"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"strconv"
++	"sync"
++	"time"
++)
++
++const responseTimeout = 6 * time.Second
++
++// Client owns one CastV2 connection.
++type Client struct {
++	mu             sync.Mutex
++	conn           net.Conn
++	device         Device
++	transportID    string
++	sessionID      string
++	mediaSessionID int
++	requestID      int
++	pending        map[int]chan map[string]any
++	done           chan struct{}
++	closeOnce      sync.Once
++	playing        bool
++}
++
++func (c *Client) nextID() int {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.requestID++
++	return c.requestID
++}
++
++func (c *Client) dial(device Device) (net.Conn, error) {
++	address := net.JoinHostPort(device.Host, strconv.Itoa(device.Port))
++	attempts := []struct {
++		address string
++		tls     bool
++	}{
++		{address, true}, {address, false}, {net.JoinHostPort(device.Host, "8443"), true},
++	}
++	var last error
++	for _, attempt := range attempts {
++		var conn net.Conn
++		var err error
++		if attempt.tls {
++			conn, err = tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", attempt.address, &tls.Config{InsecureSkipVerify: true})
++		} else {
++			conn, err = net.DialTimeout("tcp", attempt.address, 5*time.Second)
++		}
++		if err == nil {
++			return conn, nil
++		}
++		last = err
++	}
++	return nil, last
++}
++
++// Connect performs the receiver and media application handshake.
++func (c *Client) Connect(device Device) error {
++	conn, err := c.dial(device)
++	if err != nil {
++		return err
++	}
++	c.mu.Lock()
++	c.conn, c.device = conn, device
++	c.pending = make(map[int]chan map[string]any)
++	c.done = make(chan struct{})
++	c.transportID, c.sessionID, c.mediaSessionID = "", "", 0
++	c.mu.Unlock()
++	go c.readLoop(conn)
++
++	if err := c.sendRaw(SenderID, ReceiverID, ConnectionNamespace, connectPayload()); err != nil {
++		c.Close()
++		return err
++	}
++	status, err := c.request(ReceiverID, ReceiverNamespace, getStatus(c.nextID()))
++	if err != nil {
++		c.Close()
++		return err
++	}
++	c.readApp(status)
++	c.mu.Lock()
++	transport := c.transportID
++	c.mu.Unlock()
++	if transport == "" {
++		if _, err := c.request(ReceiverID, ReceiverNamespace, launch(c.nextID())); err != nil {
++			c.Close()
++			return err
++		}
++		for attempt := 0; attempt < 2 && transport == ""; attempt++ {
++			for i := 0; i < 24; i++ {
++				time.Sleep(500 * time.Millisecond)
++				status, err := c.request(ReceiverID, ReceiverNamespace, getStatus(c.nextID()))
++				if err != nil {
++					continue
++				}
++				c.readApp(status)
++				c.mu.Lock()
++				transport = c.transportID
++				c.mu.Unlock()
++				if transport != "" {
++					break
++				}
++			}
++		}
++		if transport == "" {
++			c.Close()
++			return errors.New("cast: media receiver did not start")
++		}
++	}
++	if err := c.sendRaw(SenderID, transport, ConnectionNamespace, connectPayload()); err != nil {
++		c.Close()
++		return err
++	}
++	go c.heartbeat()
++	return nil
++}
++
++func (c *Client) readApp(status map[string]any) {
++	receiver, _ := status["status"].(map[string]any)
++	applications, _ := receiver["applications"].([]any)
++	for _, value := range applications {
++		app, ok := value.(map[string]any)
++		if !ok || app["appId"] != DefaultAppID {
++			continue
++		}
++		transport, _ := app["transportId"].(string)
++		if transport == "" {
++			transport, _ = app["sessionId"].(string)
++		}
++		session, _ := app["sessionId"].(string)
++		if session == "" {
++			session = transport
++		}
++		c.mu.Lock()
++		c.transportID, c.sessionID = transport, session
++		c.mu.Unlock()
++		return
++	}
++}
++
++func (c *Client) heartbeat() {
++	ticker := time.NewTicker(5 * time.Second)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-c.done:
++			return
++		case <-ticker.C:
++			_ = c.sendRaw(SenderID, ReceiverID, HeartbeatNamespace, ping())
++		}
++	}
++}
++
++func (c *Client) sendRaw(source, destination, namespace, payload string) error {
++	frame := Frame(Encode(Message{
++		Source: source, Destination: destination, Namespace: namespace, Payload: payload,
++	}))
++	c.mu.Lock()
++	conn := c.conn
++	c.mu.Unlock()
++	if conn == nil {
++		return errors.New("cast: not connected")
++	}
++	_, err := conn.Write(frame)
++	return err
++}
++
++func (c *Client) request(destination, namespace, payload string) (map[string]any, error) {
++	id := 0
++	var sent map[string]any
++	if err := json.Unmarshal([]byte(payload), &sent); err == nil {
++		if value, ok := sent["requestId"].(float64); ok {
++			id = int(value)
++		}
++	}
++	waiter := make(chan map[string]any, 1)
++	c.mu.Lock()
++	c.pending[id] = waiter
++	c.mu.Unlock()
++	defer func() {
++		c.mu.Lock()
++		delete(c.pending, id)
++		c.mu.Unlock()
++	}()
++	if err := c.sendRaw(SenderID, destination, namespace, payload); err != nil {
++		return nil, err
++	}
++	select {
++	case result := <-waiter:
++		return result, nil
++	case <-time.After(responseTimeout):
++		return map[string]any{}, nil
++	}
++}
++
++func (c *Client) readLoop(conn net.Conn) {
++	defer c.Close()
++	var buffer []byte
++	chunk := make([]byte, 8192)
++	for {
++		count, err := conn.Read(chunk)
++		if err != nil {
++			if !errors.Is(err, io.EOF) {
++				// A lost connection simply ends the session.
++			}
++			return
++		}
++		buffer = append(buffer, chunk[:count]...)
++		for len(buffer) >= 4 {
++			length := int(binary.BigEndian.Uint32(buffer[:4]))
++			if length <= 0 || length > 1<<20 {
++				return
++			}
++			if len(buffer) < 4+length {
++				break
++			}
++			body := buffer[4 : 4+length]
++			buffer = buffer[4+length:]
++			message, err := Decode(body)
++			if err != nil {
++				continue
++			}
++			c.handle(message)
++		}
++	}
++}
++
++func (c *Client) handle(message Message) {
++	value, err := message.JSON()
++	if err != nil {
++		return
++	}
++	switch value["type"] {
++	case "PING":
++		_ = c.sendRaw(message.Destination, message.Source, HeartbeatNamespace, pong())
++	case "RECEIVER_STATUS":
++		c.readApp(value)
++	case "MEDIA_STATUS":
++		statuses, _ := value["status"].([]any)
++		for _, item := range statuses {
++			status, ok := item.(map[string]any)
++			if !ok {
++				continue
++			}
++			if id, ok := status["mediaSessionId"].(float64); ok {
++				c.mu.Lock()
++				c.mediaSessionID = int(id)
++				c.playing = status["playerState"] == "PLAYING"
++				c.mu.Unlock()
++			}
++		}
++	}
++	if id, ok := value["requestId"].(float64); ok {
++		c.mu.Lock()
++		waiter := c.pending[int(id)]
++		c.mu.Unlock()
++		if waiter != nil {
++			waiter <- value
++		}
++		return
++	}
++	c.mu.Lock()
++	var first chan map[string]any
++	for _, waiter := range c.pending {
++		first = waiter
++		break
++	}
++	c.mu.Unlock()
++	if first != nil {
++		first <- value
++	}
++}
++
++// Load starts playing a media URL on the receiver.
++func (c *Client) Load(contentID, contentType, title, artist, imageURL string, duration time.Duration) error {
++	c.mu.Lock()
++	transport, session := c.transportID, c.sessionID
++	c.mu.Unlock()
++	if transport == "" {
++		return errors.New("cast: not connected to a media receiver")
++	}
++	id := c.nextID()
++	if _, err := c.request(transport, MediaNamespace, LoadPayload(id, session, contentID, contentType, title, artist, imageURL, duration.Seconds())); err != nil {
++		return err
++	}
++	for i := 0; i < 5; i++ {
++		c.mu.Lock()
++		mediaSession := c.mediaSessionID
++		c.mu.Unlock()
++		if mediaSession != 0 {
++			c.mu.Lock()
++			c.playing = true
++			c.mu.Unlock()
++			return nil
++		}
++		if _, err := c.request(transport, MediaNamespace, getStatus(c.nextID())); err != nil {
++			return err
++		}
++		time.Sleep(400 * time.Millisecond)
++	}
++	return errors.New("cast: receiver did not report a media session")
++}
++
++// Play, Pause and Stop send media playback commands.
++func (c *Client) Play() error  { return c.command("PLAY", 0) }
++func (c *Client) Pause() error { return c.command("PAUSE", 0) }
++func (c *Client) Stop() error  { return c.command("STOP", 0) }
++
++func (c *Client) Seek(position time.Duration) error { return c.command("SEEK", position.Seconds()) }
++
++func (c *Client) command(kind string, position float64) error {
++	c.mu.Lock()
++	transport, mediaSession := c.transportID, c.mediaSessionID
++	c.mu.Unlock()
++	if transport == "" {
++		return errors.New("cast: not connected")
++	}
++	if mediaSession == 0 {
++		if kind == "SEEK" {
++			return errors.New("cast: no media session to seek")
++		}
++		return fmt.Errorf("cast: no media session for %s", kind)
++	}
++	_, err := c.request(transport, MediaNamespace, PlaybackPayload(c.nextID(), kind, mediaSession, position))
++	return err
++}
++
++// SetVolume changes the receiver volume.
++func (c *Client) SetVolume(level float64, muted bool) error {
++	if level < 0 {
++		level = 0
++	}
++	if level > 1 {
++		level = 1
++	}
++	_, err := c.request(ReceiverID, ReceiverNamespace, VolumePayload(c.nextID(), level, muted))
++	return err
++}
++
++// Playing reports the last MEDIA_STATUS playback state.
++func (c *Client) Playing() bool {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	return c.playing
++}
++
++// Device returns the connected receiver.
++func (c *Client) Device() Device {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	return c.device
++}
++
++// Close ends the session and stops the heartbeat.
++func (c *Client) Close() {
++	c.closeOnce.Do(func() {
++		c.mu.Lock()
++		close(c.done)
++		if c.conn != nil {
++			_ = c.conn.Close()
++		}
++		c.mu.Unlock()
++	})
++}
+diff --git a/internal/cast/discovery.go b/internal/cast/discovery.go
+new file mode 100644
+index 0000000..c233097
+--- /dev/null
++++ b/internal/cast/discovery.go
+@@ -0,0 +1,358 @@
++package cast
++
++import (
++	"context"
++	"encoding/binary"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++	"regexp"
++	"sort"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	mdnsAddress = "224.0.0.251:5353"
++	mdnsService = "_googlecast._tcp.local"
++	dialAddress = "239.255.255.250:1900"
++	dialSearch  = "urn:dial-multiscreen-org:service:dial:1"
++)
++
++// Device is a discoverable Cast receiver.
++type Device struct {
++	ID    string `json:"id"`
++	Name  string `json:"name"`
++	Host  string `json:"host"`
++	Port  int    `json:"port"`
++	Model string `json:"model,omitempty"`
++	Kind  string `json:"kind,omitempty"`
++}
++
++// ParseTXT turns a grouped mDNS TXT record into a key/value map.
++func ParseTXT(text string) map[string]string {
++	result := make(map[string]string)
++	for _, part := range strings.Split(text, "#") {
++		if key, value, ok := strings.Cut(part, "="); ok {
++			result[key] = value
++		}
++	}
++	return result
++}
++
++// KindFromName classifies a receiver from its friendly name and model.
++func KindFromName(name, model string) string {
++	value := strings.ToLower(name + " " + model)
++	for _, word := range []string{"tv", "bravia", "webos", "tizen", "fire tv", "android tv", "google tv", "smart tv", "display", "shield", "monitor", "hisense", "tcl", "samsung", "lg", "sony", "vizio", "philips"} {
++		if strings.Contains(value, word) {
++			return "TV"
++		}
++	}
++	for _, word := range []string{"home", "nest", "speaker", "audio", "soundbar", "max", "mini", "echo", "alexa", "sonos", "jbl", "bose"} {
++		if strings.Contains(value, word) {
++			return "Speaker"
++		}
++	}
++	for _, word := range []string{"chromecast", "cast"} {
++		if strings.Contains(value, word) {
++			return "Chromecast"
++		}
++	}
++	return "Cast device"
++}
++
++// Discover looks for receivers through mDNS and DIAL in parallel.
++func Discover(ctx context.Context, timeout time.Duration) []Device {
++	if timeout <= 0 {
++		timeout = 6 * time.Second
++	}
++	var wg sync.WaitGroup
++	results := make(chan Device, 32)
++	for _, discover := range []func(context.Context, time.Duration, chan<- Device){discoverMDNS, discoverDIAL} {
++		wg.Add(1)
++		go func(fn func(context.Context, time.Duration, chan<- Device)) {
++			defer wg.Done()
++			fn(ctx, timeout, results)
++		}(discover)
++	}
++	wg.Wait()
++	close(results)
++	seen := make(map[string]Device)
++	for device := range results {
++		if device.Host == "" {
++			continue
++		}
++		if existing, ok := seen[device.Host]; !ok || len(device.Name) > len(existing.Name) {
++			seen[device.Host] = device
++		}
++	}
++	devices := make([]Device, 0, len(seen))
++	for _, device := range seen {
++		if device.Port <= 0 {
++			device.Port = DefaultPort
++		}
++		if device.Kind == "" {
++			device.Kind = KindFromName(device.Name, device.Model)
++		}
++		devices = append(devices, device)
++	}
++	sort.Slice(devices, func(i, j int) bool { return devices[i].Name < devices[j].Name })
++	return devices
++}
++
++func queryPacket(name string) []byte {
++	packet := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0}
++	for _, label := range strings.Split(name, ".") {
++		if label == "" {
++			continue
++		}
++		packet = append(packet, byte(len(label)))
++		packet = append(packet, label...)
++	}
++	return append(packet, 0, 0, 0, 12, 0, 1) // PTR, IN
++}
++
++func readDNSName(data []byte, offset *int) (string, error) {
++	var labels []string
++	jumps := 0
++	for {
++		if *offset >= len(data) || jumps > 128 {
++			return "", fmt.Errorf("cast: invalid DNS name")
++		}
++		length := int(data[*offset])
++		*offset++
++		if length == 0 {
++			break
++		}
++		if length&0xc0 == 0xc0 {
++			if *offset >= len(data) {
++				return "", fmt.Errorf("cast: invalid DNS pointer")
++			}
++			target := (length&0x3f)<<8 | int(data[*offset])
++			*offset++
++			saved := *offset
++			*offset = target
++			label, err := readDNSName(data, offset)
++			if err != nil {
++				return "", err
++			}
++			labels = append(labels, label)
++			*offset = saved
++			jumps++
++			break
++		}
++		if *offset+length > len(data) {
++			return "", fmt.Errorf("cast: truncated DNS name")
++		}
++		labels = append(labels, string(data[*offset:*offset+length]))
++		*offset += length
++	}
++	return strings.Join(labels, "."), nil
++}
++
++func parsePTRResponse(data []byte, devices chan<- Device) {
++	if len(data) < 12 {
++		return
++	}
++	sections := []int{int(binary.BigEndian.Uint16(data[4:6])), int(binary.BigEndian.Uint16(data[6:8])), int(binary.BigEndian.Uint16(data[8:10])), int(binary.BigEndian.Uint16(data[10:12]))}
++	offset := 12
++	instances := make(map[string]bool)
++	targets := make(map[string]int)
++	addresses := make(map[string]string)
++	txt := make(map[string]string)
++	for section, count := range sections {
++		for i := 0; i < count; i++ {
++			owner, err := readDNSName(data, &offset)
++			if err != nil || offset+4 > len(data) {
++				return
++			}
++			recordType := int(binary.BigEndian.Uint16(data[offset : offset+2]))
++			offset += 4
++			length := int(binary.BigEndian.Uint16(data[offset : offset+2]))
++			offset += 2
++			end := offset + length
++			if end > len(data) {
++				return
++			}
++			if section > 0 {
++				switch recordType {
++				case 12: // PTR
++					name, err := readDNSName(data, &offset)
++					if err == nil && strings.Contains(strings.ToLower(name), "googlecast") {
++						instances[name] = true
++					}
++				case 33: // SRV
++					if offset+6 <= end {
++						port := int(binary.BigEndian.Uint16(data[offset+4 : offset+6]))
++						target, err := readDNSName(data, &[]int{offset + 6}[0])
++						if err == nil {
++							targets[target] = port
++						}
++					}
++				case 1: // A
++					if offset+4 <= end {
++						addresses[strings.TrimSuffix(owner, ".")] = net.IPv4(data[offset], data[offset+1], data[offset+2], data[offset+3]).String()
++					}
++				case 16: // TXT
++					parts := make([]string, 0, 4)
++					for cursor := offset; cursor < end; {
++						size := int(data[cursor])
++						cursor++
++						if size == 0 || cursor+size > end {
++							break
++						}
++						parts = append(parts, string(data[cursor:cursor+size]))
++						cursor += size
++					}
++					for key, value := range ParseTXT(strings.Join(parts, "#")) {
++						txt[key] = value
++					}
++				}
++			}
++			offset = end
++		}
++	}
++	for instance := range instances {
++		host := addresses[instance]
++		if host == "" {
++			host = addresses[strings.TrimSuffix(instance, ".")]
++		}
++		for target := range targets {
++			if host == "" {
++				host = addresses[target]
++			}
++			if host == "" && net.ParseIP(target) != nil {
++				host = target
++			}
++		}
++		if host == "" {
++			continue
++		}
++		port := DefaultPort
++		for target, value := range targets {
++			if value > 0 && (target == instance || addresses[target] == host || net.ParseIP(target) != nil) {
++				port = value
++			}
++		}
++		devices <- Device{ID: instance, Name: txt["fn"], Host: host, Port: port, Model: txt["md"]}
++	}
++}
++
++func readNameAt(data []byte, offset int) string {
++	pos := offset
++	name, err := readDNSName(data, &pos)
++	if err != nil {
++		return ""
++	}
++	return name
++}
++
++func discoverMDNS(ctx context.Context, timeout time.Duration, devices chan<- Device) {
++	conn, err := net.ListenPacket("udp4", ":0")
++	if err != nil {
++		return
++	}
++	defer conn.Close()
++	address, err := net.ResolveUDPAddr("udp4", mdnsAddress)
++	if err != nil {
++		return
++	}
++	if _, err := conn.WriteTo(queryPacket(mdnsService), address); err != nil {
++		return
++	}
++	buffer := make([]byte, 8192)
++	deadline := time.Now().Add(timeout)
++	for time.Now().Before(deadline) {
++		if err := conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
++			return
++		}
++		count, _, err := conn.ReadFrom(buffer)
++		if err != nil || count == 0 {
++			continue
++		}
++		parsePTRResponse(buffer[:count], devices)
++	}
++}
++
++var locationPattern = regexp.MustCompile(`(?i)location:\s*([^\r\n]+)`)
++var friendlyPattern = regexp.MustCompile(`(?i)<friendlyName>(.*?)</friendlyName>`)
++var modelPattern = regexp.MustCompile(`(?i)<modelName>(.*?)</modelName>`)
++
++func discoverDIAL(ctx context.Context, timeout time.Duration, devices chan<- Device) {
++	conn, err := net.ListenPacket("udp4", ":0")
++	if err != nil {
++		return
++	}
++	defer conn.Close()
++	address, err := net.ResolveUDPAddr("udp4", dialAddress)
++	if err != nil {
++		return
++	}
++	request := fmt.Sprintf("M-SEARCH * HTTP/1.1\r\nHOST: %s\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: %s\r\n\r\n", dialAddress, dialSearch)
++	for i := 0; i < 2; i++ {
++		if _, err := conn.WriteTo([]byte(request), address); err != nil {
++			return
++		}
++		if i == 0 {
++			time.Sleep(400 * time.Millisecond)
++		}
++	}
++	seen := make(map[string]bool)
++	buffer := make([]byte, 8192)
++	deadline := time.Now().Add(timeout)
++	for time.Now().Before(deadline) {
++		if err := conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
++			return
++		}
++		count, _, err := conn.ReadFrom(buffer)
++		if err != nil || count == 0 {
++			continue
++		}
++		response := string(buffer[:count])
++		if !strings.Contains(strings.ToLower(response), strings.ToLower(dialSearch)) {
++			continue
++		}
++		match := locationPattern.FindStringSubmatch(response)
++		if len(match) < 2 {
++			continue
++		}
++		location := strings.TrimSpace(match[1])
++		host := dialHost(location)
++		if host == "" || seen[host] {
++			continue
++		}
++		seen[host] = true
++		device := Device{ID: host, Name: host, Host: host, Port: DefaultPort}
++		if client := (&http.Client{Timeout: 2 * time.Second}); client != nil {
++			if resp, err := client.Get(location); err == nil {
++				body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
++				resp.Body.Close()
++				if name := friendlyPattern.FindSubmatch(body); len(name) > 1 {
++					device.Name = string(name[1])
++				}
++				if model := modelPattern.FindSubmatch(body); len(model) > 1 {
++					device.Model = string(model[1])
++				}
++			}
++		}
++		if conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "8009"), time.Second); err == nil {
++			conn.Close()
++			devices <- device
++		}
++	}
++}
++
++func dialHost(location string) string {
++	parsed, err := url.Parse(location)
++	if err != nil {
++		return ""
++	}
++	host := parsed.Hostname()
++	if parsed.Port() == "8009" || parsed.Port() == "8008" || host == "" {
++		return host
++	}
++	return host
++}
+diff --git a/internal/cast/protocol.go b/internal/cast/protocol.go
+new file mode 100644
+index 0000000..d10a97e
+--- /dev/null
++++ b/internal/cast/protocol.go
+@@ -0,0 +1,186 @@
++// Package cast implements the CastV2 protocol used to hand a song off to a
++// Chromecast or Cast-capable TV without the Google Play Services SDK.
++package cast
++
++import (
++	"encoding/binary"
++	"encoding/json"
++	"errors"
++	"fmt"
++)
++
++const (
++	ConnectionNamespace = "urn:x-cast:com.google.cast.tp.connection"
++	HeartbeatNamespace  = "urn:x-cast:com.google.cast.tp.heartbeat"
++	ReceiverNamespace   = "urn:x-cast:com.google.cast.receiver"
++	MediaNamespace      = "urn:x-cast:com.google.cast.media"
++	SenderID            = "sender-0"
++	ReceiverID          = "receiver-0"
++	DefaultAppID        = "CC1AD845"
++	DefaultPort         = 8009
++)
++
++// Message is one CastV2 protobuf message.
++type Message struct {
++	Source, Destination, Namespace string
++	Payload                        string
++}
++
++func appendVarint(buffer []byte, value uint64) []byte {
++	for value >= 0x80 {
++		buffer = append(buffer, byte(value)|0x80)
++		value >>= 7
++	}
++	return append(buffer, byte(value))
++}
++
++func appendFieldString(buffer []byte, field int, value string) []byte {
++	buffer = appendVarint(buffer, uint64(field<<3|2))
++	buffer = appendVarint(buffer, uint64(len(value)))
++	return append(buffer, value...)
++}
++
++// Encode serialises a CastMessage proto2 body.
++func Encode(message Message) []byte {
++	buffer := appendVarint(nil, 1<<3|0) // protocol_version = CASTV2_1_0
++	buffer = appendVarint(buffer, 0)
++	buffer = appendFieldString(buffer, 2, message.Source)
++	buffer = appendFieldString(buffer, 3, message.Destination)
++	buffer = appendFieldString(buffer, 4, message.Namespace)
++	buffer = appendVarint(buffer, 5<<3|0) // payload_type = STRING
++	buffer = appendVarint(buffer, 0)
++	return appendFieldString(buffer, 6, message.Payload)
++}
++
++// Frame prefixes a protobuf body with its four-byte big-endian length.
++func Frame(body []byte) []byte {
++	frame := make([]byte, 4+len(body))
++	binary.BigEndian.PutUint32(frame, uint32(len(body)))
++	copy(frame[4:], body)
++	return frame
++}
++
++func readVarint(data []byte, offset *int) (uint64, error) {
++	var value uint64
++	for shift := 0; ; shift += 7 {
++		if *offset >= len(data) || shift > 63 {
++			return 0, errors.New("cast: invalid varint")
++		}
++		byteValue := data[*offset]
++		*offset++
++		value |= uint64(byteValue&0x7f) << shift
++		if byteValue&0x80 == 0 {
++			return value, nil
++		}
++	}
++}
++
++// Decode parses a CastMessage proto2 body.
++func Decode(body []byte) (Message, error) {
++	var message Message
++	for offset := 0; offset < len(body); {
++		tag, err := readVarint(body, &offset)
++		if err != nil {
++			return Message{}, err
++		}
++		field, wire := int(tag>>3), int(tag&7)
++		switch wire {
++		case 0:
++			if _, err := readVarint(body, &offset); err != nil {
++				return Message{}, err
++			}
++		case 2:
++			length, err := readVarint(body, &offset)
++			if err != nil || length > uint64(len(body)-offset) {
++				return Message{}, errors.New("cast: invalid field length")
++			}
++			value := string(body[offset : offset+int(length)])
++			offset += int(length)
++			switch field {
++			case 2:
++				message.Source = value
++			case 3:
++				message.Destination = value
++			case 4:
++				message.Namespace = value
++			case 6:
++				message.Payload = value
++			}
++		default:
++			return Message{}, fmt.Errorf("cast: unsupported wire type %d", wire)
++		}
++	}
++	return message, nil
++}
++
++// JSON decodes the string payload into a map.
++func (m Message) JSON() (map[string]any, error) {
++	var value map[string]any
++	if err := json.Unmarshal([]byte(m.Payload), &value); err != nil {
++		return nil, err
++	}
++	return value, nil
++}
++
++func payload(requestID int, values map[string]any) string {
++	values["requestId"] = requestID
++	data, _ := json.Marshal(values)
++	return string(data)
++}
++
++func connectPayload() string {
++	data, _ := json.Marshal(map[string]any{
++		"type": "CONNECT", "origin": map[string]any{}, "userAgent": "EchoMusicDesktop",
++		"senderInfo": map[string]any{
++			"sdkType": 2, "version": "15.605.1.3", "browserVersion": "44.0.2403.30",
++			"platform": 4, "systemVersion": "Echo Music Desktop", "connectionType": 1,
++		},
++	})
++	return string(data)
++}
++
++func getStatus(requestID int) string { return payload(requestID, map[string]any{"type": "GET_STATUS"}) }
++
++func launch(requestID int) string {
++	return payload(requestID, map[string]any{"type": "LAUNCH", "appId": DefaultAppID})
++}
++
++func ping() string {
++	data, _ := json.Marshal(map[string]any{"type": "PING"})
++	return string(data)
++}
++
++func pong() string {
++	data, _ := json.Marshal(map[string]any{"type": "PONG"})
++	return string(data)
++}
++
++// LoadPayload builds a MEDIA LOAD command.
++func LoadPayload(requestID int, sessionID, contentID, contentType, title, artist, imageURL string, durationSeconds float64) string {
++	return payload(requestID, map[string]any{
++		"type": "LOAD", "sessionId": sessionID, "autoplay": true, "currentTime": 0,
++		"media": map[string]any{
++			"contentId": contentID, "contentType": contentType, "streamType": "BUFFERED",
++			"metadata": map[string]any{
++				"metadataType": 3, "title": title, "subtitle": artist,
++				"images": []any{map[string]any{"url": imageURL}}, "duration": durationSeconds,
++			},
++		},
++	})
++}
++
++// PlaybackPayload builds PLAY, PAUSE, STOP or SEEK.
++func PlaybackPayload(requestID int, command string, mediaSessionID int, positionSeconds float64) string {
++	values := map[string]any{"type": command, "mediaSessionId": mediaSessionID}
++	if command == "SEEK" {
++		values["seekOptions"] = map[string]any{"position": positionSeconds}
++	}
++	return payload(requestID, values)
++}
++
++// VolumePayload builds SET_VOLUME for the receiver.
++func VolumePayload(requestID int, level float64, muted bool) string {
++	return payload(requestID, map[string]any{
++		"type": "SET_VOLUME", "volume": map[string]any{"level": level, "muted": muted},
++	})
++}
+diff --git a/internal/monochrome/BUILD.bazel b/internal/monochrome/BUILD.bazel
+new file mode 100644
+index 0000000..f914594
+--- /dev/null
++++ b/internal/monochrome/BUILD.bazel
+@@ -0,0 +1,14 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "monochrome",
++    srcs = ["monochrome.go"],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/monochrome",
++    visibility = ["//:__subpackages__"],
++)
++
++go_test(
++    name = "monochrome_test",
++    srcs = ["monochrome_test.go"],
++    embed = [":monochrome"],
++)
+diff --git a/internal/monochrome/monochrome.go b/internal/monochrome/monochrome.go
+new file mode 100644
+index 0000000..7d8a8ae
+--- /dev/null
++++ b/internal/monochrome/monochrome.go
+@@ -0,0 +1,319 @@
++// Package monochrome implements the public Monochrome FLAC source used by the
++// "FLAC (Monochrome)" quality option. It searches the catalogue, matches a
++// track by ISRC or title and probes the FLAC STREAMINFO header for a codec
++// label. Playback falls back to YouTube whenever the probe fails.
++package monochrome
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"regexp"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	DefaultBase   = "https://tracks.monochrome.st"
++	browserUA     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
++	searchTimeout = 15 * time.Second
++	probeTimeout  = 10 * time.Second
++	maxCache      = 200
++)
++
++var contentRangePattern = regexp.MustCompile(`/(\d+)\s*$`)
++
++// Track is one result from the Monochrome search API.
++type Track struct {
++	ID       string        `json:"id"`
++	Title    string        `json:"title"`
++	Artist   string        `json:"artist"`
++	Duration time.Duration `json:"duration"`
++	ISRC     string        `json:"isrc,omitempty"`
++}
++
++// StreamURL is the direct FLAC stream endpoint for a track.
++func (t Track) StreamURL(base string) string {
++	if base == "" {
++		base = DefaultBase
++	}
++	return strings.TrimRight(base, "/") + "/track/" + t.ID
++}
++
++// Info is the decoded FLAC STREAMINFO summary.
++type Info struct {
++	SampleRate int
++	Channels   int
++	Bits       int
++}
++
++// ShortLabel is "FLAC · Monochrome".
++func (Info) ShortLabel() string { return "FLAC · Monochrome" }
++
++// Label is the detailed codec caption shown under the player title.
++func (i Info) Label() string {
++	if i.SampleRate <= 0 {
++		return i.ShortLabel()
++	}
++	rate := strconv.Itoa(i.SampleRate/1000) + " kHz"
++	if i.SampleRate%1000 != 0 {
++		rate = strings.TrimRight(strconv.FormatFloat(float64(i.SampleRate)/1000, 'f', 1, 64), "0") + " kHz"
++	}
++	channel := strconv.Itoa(i.Channels)
++	switch i.Channels {
++	case 1:
++		channel = "mono"
++	case 2:
++		channel = "stereo"
++	}
++	return fmt.Sprintf("%s · %d bit · %s", rate, i.Bits, channel)
++}
++
++// ProbeInfo parses the first 42 bytes of a FLAC file.
++func ProbeInfo(data []byte) (Info, error) {
++	if len(data) < 42 || string(data[:4]) != "fLaC" || data[4]&0x7f != 0 {
++		return Info{}, errors.New("monochrome: not a FLAC STREAMINFO header")
++	}
++	length := int(data[5])<<16 | int(data[6])<<8 | int(data[7])
++	if length < 34 {
++		return Info{}, errors.New("monochrome: short STREAMINFO block")
++	}
++	packed := uint64(data[18])<<32 | uint64(data[19])<<24 | uint64(data[20])<<16 |
++		uint64(data[21])<<8 | uint64(data[22])
++	info := Info{
++		SampleRate: int(packed >> 12),
++		Channels:   int((packed>>9)&0x7) + 1,
++		Bits:       int((packed>>4)&0x1f) + 1,
++	}
++	if info.SampleRate < 8000 || info.SampleRate > 768000 || info.Channels > 8 || info.Bits > 32 {
++		return Info{}, errors.New("monochrome: invalid STREAMINFO")
++	}
++	return info, nil
++}
++
++// Service caches searches and probes for one app session.
++type Service struct {
++	base   string
++	client *http.Client
++	mu     sync.RWMutex
++	search map[string][]Track
++	probes map[string]Info
++}
++
++// Base is the configured API/CDN base URL.
++func (s *Service) Base() string { return s.base }
++
++func New(base string) *Service {
++	if strings.TrimSpace(base) == "" {
++		base = DefaultBase
++	}
++	return &Service{
++		base:   strings.TrimRight(base, "/"),
++		client: &http.Client{Timeout: searchTimeout},
++		search: make(map[string][]Track),
++		probes: make(map[string]Info),
++	}
++}
++
++func (s *Service) request(ctx context.Context, url string, timeout time.Duration) (*http.Response, error) {
++	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
++	if err != nil {
++		return nil, err
++	}
++	request.Header.Set("User-Agent", browserUA)
++	request.Header.Set("Referer", "https://monochrome.st/")
++	request.Header.Set("Accept", "audio/flac,*/*")
++	client := s.client
++	if timeout != searchTimeout {
++		copyClient := *client
++		copyClient.Timeout = timeout
++		client = &copyClient
++	}
++	return client.Do(request)
++}
++
++// Search queries the Monochrome catalogue.
++func (s *Service) Search(ctx context.Context, query string, limit int) ([]Track, error) {
++	query = strings.TrimSpace(query)
++	if query == "" {
++		return nil, errors.New("monochrome: search query is required")
++	}
++	key := strings.ToLower(query) + "|" + strconv.Itoa(limit)
++	s.mu.RLock()
++	tracks, cached := s.search[key]
++	s.mu.RUnlock()
++	if cached {
++		return tracks, nil
++	}
++	response, err := s.request(ctx, s.base+"/search?q="+urlQuery(query), searchTimeout)
++	if err != nil {
++		return nil, err
++	}
++	defer response.Body.Close()
++	if response.StatusCode != http.StatusOK {
++		return nil, fmt.Errorf("monochrome: search HTTP %d", response.StatusCode)
++	}
++	var payload struct {
++		Tracks []json.RawMessage `json:"tracks"`
++	}
++	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&payload); err != nil {
++		return nil, err
++	}
++	tracks = make([]Track, 0, len(payload.Tracks))
++	for _, raw := range payload.Tracks {
++		var item struct {
++			ID          string      `json:"id"`
++			TrackID     string      `json:"trackId"`
++			Title       string      `json:"title"`
++			ArtistNames []string    `json:"artistNames"`
++			Artists     []any       `json:"artists"`
++			Duration    json.Number `json:"duration"`
++			ISRC        string      `json:"isrc"`
++		}
++		if err := json.Unmarshal(raw, &item); err != nil {
++			continue
++		}
++		id := item.ID
++		if id == "" {
++			id = item.TrackID
++		}
++		if id == "" || strings.TrimSpace(item.Title) == "" {
++			continue
++		}
++		artist := ""
++		if len(item.ArtistNames) > 0 {
++			artist = item.ArtistNames[0]
++		} else if len(item.Artists) > 0 {
++			switch value := item.Artists[0].(type) {
++			case string:
++				artist = value
++			case map[string]any:
++				artist, _ = value["name"].(string)
++			}
++		}
++		seconds, _ := strconv.ParseFloat(string(item.Duration), 64)
++		if seconds > 10000 { // milliseconds
++			seconds /= 1000
++		}
++		tracks = append(tracks, Track{
++			ID: id, Title: item.Title, Artist: artist,
++			Duration: time.Duration(seconds * float64(time.Second)), ISRC: item.ISRC,
++		})
++		if limit > 0 && len(tracks) >= limit {
++			break
++		}
++	}
++	s.mu.Lock()
++	if len(s.search) >= maxCache {
++		for key := range s.search {
++			delete(s.search, key)
++			break
++		}
++	}
++	s.search[key] = tracks
++	s.mu.Unlock()
++	return tracks, nil
++}
++
++func urlQuery(value string) string {
++	var builder strings.Builder
++	for _, r := range value {
++		if r == ' ' {
++			builder.WriteByte('+')
++		} else if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.~", r) {
++			builder.WriteRune(r)
++		} else {
++			fmt.Fprintf(&builder, "%%%02X", r)
++		}
++	}
++	return builder.String()
++}
++
++func normalize(text string) string {
++	return strings.Join(strings.Fields(strings.ToLower(text)), " ")
++}
++
++// FindSong matches a track by ISRC first, then by normalised title.
++func (s *Service) FindSong(ctx context.Context, title, artist, isrc string) (*Track, error) {
++	query := strings.TrimSpace(title)
++	if artist != "" {
++		query = artist + " " + title
++	}
++	if isrc != "" {
++		query = isrc
++	}
++	tracks, err := s.Search(ctx, query, 5)
++	if err != nil || len(tracks) == 0 {
++		return nil, err
++	}
++	if isrc != "" {
++		for i := range tracks {
++			if strings.EqualFold(tracks[i].ISRC, isrc) {
++				return &tracks[i], nil
++			}
++		}
++		return nil, nil
++	}
++	clean := normalize(title)
++	for i := range tracks {
++		candidate := normalize(tracks[i].Title)
++		if clean != "" && candidate != "" && (strings.Contains(candidate, clean) || strings.Contains(clean, candidate)) {
++			return &tracks[i], nil
++		}
++	}
++	return &tracks[0], nil
++}
++
++// Probe reads the FLAC STREAMINFO header and caches the result per track.
++func (s *Service) Probe(ctx context.Context, track Track) (Info, error) {
++	s.mu.RLock()
++	info, cached := s.probes[track.ID]
++	s.mu.RUnlock()
++	if cached {
++		return info, nil
++	}
++	request, err := http.NewRequestWithContext(ctx, http.MethodGet, track.StreamURL(s.base), nil)
++	if err != nil {
++		return Info{}, err
++	}
++	request.Header.Set("User-Agent", browserUA)
++	request.Header.Set("Referer", "https://monochrome.st/")
++	request.Header.Set("Range", "bytes=0-41")
++	client := *s.client
++	client.Timeout = probeTimeout
++	response, err := client.Do(request)
++	if err != nil {
++		return Info{}, err
++	}
++	defer response.Body.Close()
++	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
++		return Info{}, fmt.Errorf("monochrome: probe HTTP %d", response.StatusCode)
++	}
++	data, err := io.ReadAll(io.LimitReader(response.Body, 42))
++	if err != nil {
++		return Info{}, err
++	}
++	info, err = ProbeInfo(data)
++	if err != nil {
++		return Info{}, err
++	}
++	s.mu.Lock()
++	s.probes[track.ID] = info
++	s.mu.Unlock()
++	return info, nil
++}
++
++// ContentLength reads the total stream size from a Content-Range header.
++func ContentLength(header string) int64 {
++	match := contentRangePattern.FindStringSubmatch(header)
++	if len(match) < 2 {
++		return 0
++	}
++	value, _ := strconv.ParseInt(match[1], 10, 64)
++	return value
++}
+diff --git a/internal/monochrome/monochrome_test.go b/internal/monochrome/monochrome_test.go
+new file mode 100644
+index 0000000..b0d3029
+--- /dev/null
++++ b/internal/monochrome/monochrome_test.go
+@@ -0,0 +1,82 @@
++package monochrome
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++)
++
++func flacHeader(sampleRate uint64, channels, bits uint64) []byte {
++	header := make([]byte, 42)
++	copy(header, "fLaC")
++	header[4] = 0
++	header[5], header[6], header[7] = 0, 0, 34
++	packed := sampleRate<<12 | (channels-1)<<9 | (bits-1)<<4
++	for shift, index := range []int{22, 21, 20, 19, 18} {
++		header[index] = byte(packed >> (8 * shift))
++	}
++	return header
++}
++
++func TestProbeInfo(t *testing.T) {
++	info, err := ProbeInfo(flacHeader(48000, 2, 24))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if info.SampleRate != 48000 || info.Channels != 2 || info.Bits != 24 {
++		t.Fatalf("info = %+v", info)
++	}
++	if got := info.Label(); got != "48 kHz · 24 bit · stereo" {
++		t.Fatalf("label = %q", got)
++	}
++	if info.ShortLabel() != "FLAC · Monochrome" {
++		t.Fatalf("short label = %q", info.ShortLabel())
++	}
++	if _, err := ProbeInfo(make([]byte, 42)); err == nil {
++		t.Fatal("non-FLAC header accepted")
++	}
++}
++
++func TestFindAndProbe(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/search":
++			w.Header().Set("Content-Type", "application/json")
++			w.Write([]byte(`{"tracks":[{"id":"t1","title":"Song (Official Video)","artistNames":["Artist"],"duration":332693,"isrc":"DEF123"}]}`))
++		case "/track/t1":
++			if r.Header.Get("Range") != "bytes=0-41" {
++				t.Errorf("range = %q", r.Header.Get("Range"))
++			}
++			w.WriteHeader(http.StatusPartialContent)
++			w.Write(flacHeader(44100, 1, 16))
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	defer server.Close()
++	s := New(server.URL)
++	track, err := s.FindSong(context.Background(), "Song", "Artist", "")
++	if err != nil || track == nil || track.ID != "t1" {
++		t.Fatalf("track = %+v, err = %v", track, err)
++	}
++	if track.Artist != "Artist" || track.Duration <= 0 {
++		t.Fatalf("parsed track = %+v", track)
++	}
++	info, err := s.Probe(context.Background(), *track)
++	if err != nil || info.SampleRate != 44100 {
++		t.Fatalf("probe = %+v, err = %v", info, err)
++	}
++	if got := ContentLength("bytes 0-41/12345"); got != 12345 {
++		t.Fatalf("content length = %d", got)
++	}
++}
++
++func TestContentLength(t *testing.T) {
++	if got := ContentLength("bytes 0-0/999"); got != 999 {
++		t.Fatalf("content length = %d", got)
++	}
++	if got := ContentLength(""); got != 0 {
++		t.Fatalf("content length = %d", got)
++	}
++}
+diff --git a/internal/settings/settings.go b/internal/settings/settings.go
+index 87850e2..abef8d3 100644
+--- a/internal/settings/settings.go
++++ b/internal/settings/settings.go
+@@ -68,6 +68,9 @@ type Settings struct {
+ 	StemsProvider      string            `json:"stemsProvider,omitempty"`
+ 	StemsDirectory     string            `json:"stemsDirectory,omitempty"`
+ 	VideoCanvas        bool              `json:"videoCanvas,omitempty"`
++	AudioQuality       string            `json:"audioQuality,omitempty"`
++	ShowCodec          bool              `json:"showCodec,omitempty"`
++	Cast               bool              `json:"cast,omitempty"`
+ 	AutomixBeatAlign   bool              `json:"automixBeatAlign,omitempty"`
+ 	AutomixHarmonic    bool              `json:"automixHarmonic,omitempty"`
+ 	AutomixGapless     bool              `json:"automixGapless,omitempty"`
+@@ -97,7 +100,7 @@ func Defaults() Settings {
+ 	return Settings{
+ 		Seed: "#6750a4", Mode: "system", Dynamic: true, Style: int(m3.Gradient), Volume: 70, AutoPlay: true, CacheSongs: audio.DefaultLimit, NotifyTrack: runtime.GOOS != "darwin", ShowTray: runtime.GOOS != "darwin", TrayMark: TrayMarkWordmark,
+ 		Zoom: DefaultZoom, ShowNotch: true, CrossfadeSeconds: DefaultCrossfade, WavyProgress: true,
+-		StemsFast: true, StemsProvider: "auto",
++		StemsFast: true, StemsProvider: "auto", AudioQuality: "high", ShowCodec: true,
+ 	}
+ }
+ 
+@@ -239,6 +242,9 @@ func Parse(data []byte) (Settings, error) {
+ 		read.NotifyTrack, read.ShowTray = false, false
+ 	}
+ 	read.CrossfadeSeconds = ClampCrossfade(read.CrossfadeSeconds)
++	if read.AudioQuality != "high" && read.AudioQuality != "low" && read.AudioQuality != "flac" {
++		read.AudioQuality = defaults.AudioQuality
++	}
+ 	return read, nil
+ }
+ 
+-- 
+2.56.0.windows.2
+

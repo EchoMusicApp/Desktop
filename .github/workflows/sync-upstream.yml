@@ -1,0 +1,105 @@
+name: Sync upstream
+
+# Keeps this fork's feature branch up to date with EchoMusicApp/Desktop.
+# Every custom commit is stored as a patch in patches/custom/. When upstream
+# moves, the workflow creates a fresh branch from upstream/main, replays the
+# patch series, verifies the build and opens a pull request. It never merges
+# automatically: conflicts and failures are reported as issues.
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Configure git
+        run: |
+          git config user.name "Echo Music Sync Bot"
+          git config user.email "sync-bot@users.noreply.github.com"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/EchoMusicApp/Desktop.git || true
+          git fetch --no-tags upstream main
+          echo "UPSTREAM_SHA=$(git rev-parse upstream/main)" >> "$GITHUB_ENV"
+
+      - name: Check for an existing sync pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: sync/upstream-${{ github.run_id }}
+        run: |
+          # One PR per workflow run keeps histories readable and avoids
+          # force-pushing a branch that a maintainer may already be reviewing.
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number' || true)"
+          if [ -n "$existing" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "number=$existing" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the synced branch
+        if: steps.pr.outputs.exists == 'false'
+        id: build
+        run: |
+          branch="${{ steps.pr.outputs.branch }}"
+          git checkout -B "$branch" upstream/main
+          if git am --3way patches/custom/*.patch; then
+            echo "applied=true" >> "$GITHUB_OUTPUT"
+          else
+            git am --abort || true
+            echo "applied=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          export GOFLAGS="-modfile=$(./scripts/dux-go-modfile.sh)"
+          go build ./...
+          go test ./internal/canvas/... ./internal/recognition/... ./internal/autoeq/... \
+            ./internal/wrapped/... ./internal/cast/... ./internal/monochrome/... \
+            ./internal/youtube/... ./internal/history/...
+
+      - name: Report a conflict or failed verification
+        if: failure() && steps.pr.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          body=$(printf 'Upstream `%s` could not be synced automatically.\n\nCheck the [workflow run](%s/%s/actions/runs/%s) for the failing patch or test. Resolve it by updating the files in `patches/custom/` on `main`.\n' \
+            "$UPSTREAM_SHA" "https://github.com" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Upstream sync failed for $UPSTREAM_SHA" \
+            --body "$body" || true
+
+      - name: Push and open the pull request
+        if: steps.pr.outputs.exists == 'false' && steps.build.outputs.applied == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: port-stems-canvas
+        run: |
+          branch="${{ steps.pr.outputs.branch }}"
+          git push --force origin "$branch"
+
+          count=$(ls patches/custom/*.patch | wc -l)
+          body=$(printf 'Automatic sync of upstream `%s`.\n\nReplayed %d custom patches and verified `go build ./...` plus the feature package tests.\n\nNo automatic merge: review the diff before merging. If a patch conflicts, the workflow opens an issue with the failing run.\n' \
+            "$UPSTREAM_SHA" "$count")
+          gh pr create --repo "$GITHUB_REPOSITORY" \
+            --base "$BASE" --head "$branch" \
+            --title "Sync upstream $UPSTREAM_SHA" \
+            --body "$body"

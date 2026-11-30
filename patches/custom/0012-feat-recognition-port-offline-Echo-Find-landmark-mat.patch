@@ -1,0 +1,1064 @@
+From 0cf65c4d73a332269c44777a78b91fa176b6da79 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sun, 29 Nov 2026 15:36:47 +0100
+Subject: [PATCH 12/17] feat(recognition): port offline Echo Find landmark
+ matching
+
+---
+ docs/RECOGNITION.md                      |  36 ++
+ internal/app/BUILD.bazel                 |   4 +
+ internal/app/app.go                      |   8 +
+ internal/app/historysettings.go          |   6 +
+ internal/app/recognition.go              | 164 +++++++++
+ internal/app/recognition_test.go         |  30 ++
+ internal/app/routes.go                   |   5 +
+ internal/app/routes_test.go              |   2 +-
+ internal/app/run.go                      |   1 +
+ internal/app/settingspage.go             |   2 +-
+ internal/recognition/BUILD.bazel         |  20 ++
+ internal/recognition/fft.go              |  43 +++
+ internal/recognition/recognition.go      | 422 +++++++++++++++++++++++
+ internal/recognition/recognition_test.go | 135 ++++++++
+ 14 files changed, 876 insertions(+), 2 deletions(-)
+ create mode 100644 docs/RECOGNITION.md
+ create mode 100644 internal/app/recognition.go
+ create mode 100644 internal/app/recognition_test.go
+ create mode 100644 internal/recognition/BUILD.bazel
+ create mode 100644 internal/recognition/fft.go
+ create mode 100644 internal/recognition/recognition.go
+ create mode 100644 internal/recognition/recognition_test.go
+
+diff --git a/docs/RECOGNITION.md b/docs/RECOGNITION.md
+new file mode 100644
+index 0000000..a25a2df
+--- /dev/null
++++ b/docs/RECOGNITION.md
+@@ -0,0 +1,36 @@
++# Echo Find (offline song recognition)
++
++Echo Find identifies music playing around you using only the songs already on
++this device. There is no account, no external recognition service and no audio
++upload.
++
++Open it from **Settings → Storage and privacy → Echo Find**.
++
++## How it works
++
++1. **Index the library** — the app scans the local Music folder (or the home
++   folder when it does not exist), decodes the first 25 seconds of every
++   supported audio file to 16 kHz mono PCM with the bundled `ffmpeg` and stores
++   a set of spectral landmarks in `Echo Music Recognition Cache`.
++2. **Recognize** — eight seconds are captured from the default microphone
++   (Windows DirectShow, macOS AVFoundation, Linux ALSA). The same landmark
++   extraction is applied to the recording and each indexed song is scored with
++   a Jaccard intersection over the two hash sets. The best score wins.
++3. **Play** — the match can be resolved through YouTube Music and played in
++   Echo. This is the only step that needs a network connection.
++
++Landmarks are the six strongest FFT bins of each 1024-sample frame (512-sample
++hop), paired inside 0.64-second time buckets. The implementation is a direct
++port of the Flutter app's fingerprint, with one bug fixed: the original never
++inserted a bin into its empty "top" list and therefore never produced any
++landmarks.
++
++## Limits
++
++- Only songs in the indexed library can be identified. This is not a Shazam
++  replacement and there is no confidence threshold beyond a non-zero overlap.
++- Microphone access is governed by the operating system; no permission dialog
++  is shown by the app itself.
++- Indexing a large library takes time and disk space; progress is shown while
++  it runs.
++- The match score is informational; similar songs can share landmarks.
+diff --git a/internal/app/BUILD.bazel b/internal/app/BUILD.bazel
+index 5a71156..1c8ee0d 100644
+--- a/internal/app/BUILD.bazel
++++ b/internal/app/BUILD.bazel
+@@ -40,6 +40,7 @@ go_library(
+         "playlist.go",
+         "playlist_sort.go",
+         "privacy.go",
++        "recognition.go",
+         "queue.go",
+         "refresh.go",
+         "routes.go",
+@@ -90,6 +91,7 @@ go_library(
+         "//internal/playstate",
+         "//internal/posthog",
+         "//internal/proc",
++        "//internal/recognition",
+         "//internal/report",
+         "//internal/secretfile",
+         "//internal/sentry",
+@@ -133,6 +135,7 @@ go_test(
+         "playbackstate_test.go",
+         "playlist_sort_test.go",
+         "privacy_test.go",
++        "recognition_test.go",
+         "queue_test.go",
+         "refresh_test.go",
+         "routes_test.go",
+@@ -163,6 +166,7 @@ go_test(
+         "//internal/player",
+         "//internal/playstate",
+         "//internal/proc",
++        "//internal/recognition",
+         "//internal/report",
+         "//internal/secretfile",
+         "//internal/sentry",
+diff --git a/internal/app/app.go b/internal/app/app.go
+index 9e36d8b..784c36c 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -27,6 +27,7 @@ import (
+ 	"github.com/EchoMusicApp/Echo-Music/internal/player"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/posthog"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
++	"github.com/EchoMusicApp/Echo-Music/internal/recognition"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/report"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/sentry"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+@@ -210,6 +211,13 @@ type app struct {
+ 	eqApplied  [player.EQBandCount]float64
+ 	eqDebounce task
+ 
++	// Echo Find: offline recognition over an indexed local music library.
++	recognitionSvc      *recognition.Service
++	recognitionTask     task
++	recognitionStatus   string
++	recognitionProgress string
++	recognitionHit      *recognition.Hit
++
+ 	lyricsSource   lyrics.Source
+ 	lyricsPrefetch task
+ 	collectInfo    func(ctx context.Context, app string) report.Info
+diff --git a/internal/app/historysettings.go b/internal/app/historysettings.go
+index d757b59..f704cc0 100644
+--- a/internal/app/historysettings.go
++++ b/internal/app/historysettings.go
+@@ -43,5 +43,11 @@ func (a *app) historyCard(c *ui.Context) {
+ 				a.navigate(routeStats)
+ 			}
+ 		})
++		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++			settingLabel(c, "Echo Find", "Offline song recognition over your indexed music library.").Grow(1)
++			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-recognition"}).Clicked() {
++				a.navigate(routeRecognition)
++			}
++		})
+ 	})
+ }
+diff --git a/internal/app/recognition.go b/internal/app/recognition.go
+new file mode 100644
+index 0000000..180dbae
+--- /dev/null
++++ b/internal/app/recognition.go
+@@ -0,0 +1,164 @@
++package app
++
++import (
++	"context"
++	"fmt"
++	"strings"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++	"github.com/EchoMusicApp/Echo-Music/internal/recognition"
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++// initRecognition opens the offline landmark index beside the other caches.
++func (a *app) initRecognition(root string) {
++	if root == "" {
++		return
++	}
++	a.recognitionSvc = recognition.New(root + "/Echo Music Recognition Cache")
++}
++
++// indexRecognitionLibrary fingerprints the local music folder in the
++// background, reporting progress without blocking the UI.
++func (a *app) indexRecognitionLibrary() {
++	if a.recognitionSvc == nil || a.recognitionTask.busy() {
++		return
++	}
++	a.recognitionStatus = "Indexing your music library…"
++	startProgress(a, &a.recognitionTask, noTimeout,
++		func(ctx context.Context, progress func(func())) (int, error) {
++			return a.recognitionSvc.IndexLibrary(ctx, recognition.DefaultLibraryDir(),
++				func(done, total int) {
++					progress(func() {
++						a.recognitionProgress = fmt.Sprintf("%d / %d", done, total)
++					})
++				})
++		},
++		func(count int, err error) {
++			a.recognitionProgress = ""
++			if err != nil {
++				a.recognitionStatus = "Indexing failed: " + err.Error()
++				return
++			}
++			a.recognitionStatus = fmt.Sprintf("Indexed %d songs. You can now identify music playing around you.", count)
++		})
++}
++
++// recognizeSong records a short microphone sample and matches it against the
++// local index. Nothing is uploaded and no account is required.
++func (a *app) recognizeSong() {
++	if a.recognitionSvc == nil || a.recognitionTask.busy() {
++		return
++	}
++	if a.recognitionSvc.Count() == 0 {
++		a.recognitionStatus = "Index your music library first."
++		return
++	}
++	a.recognitionStatus = "Listening…"
++	a.recognitionHit = nil
++	startTask(a, &a.recognitionTask, noTimeout,
++		func(ctx context.Context) (*recognition.Hit, error) {
++			return a.recognitionSvc.Recognize(ctx)
++		},
++		func(hit *recognition.Hit, err error) {
++			if err != nil {
++				a.recognitionStatus = "Recognition failed: " + err.Error()
++				return
++			}
++			if hit == nil {
++				a.recognitionStatus = "No match in your indexed library."
++				return
++			}
++			a.recognitionStatus = fmt.Sprintf("Match %.1f%%", hit.Score*100)
++			a.recognitionHit = hit
++		})
++}
++
++// playRecognitionHit resolves the identified song through YouTube Music and
++// plays it in Echo. This is the only networked step in Echo Find.
++func (a *app) playRecognitionHit(hit *recognition.Hit) {
++	if hit == nil {
++		return
++	}
++	query := strings.TrimSpace(hit.Title + " " + hit.Artist)
++	a.run(func() {
++		result, err := a.client().Search(context.Background(), query, youtube.SearchOptions{Params: youtube.SearchSongsParams})
++		if err != nil || result == nil || len(result.Items) == 0 {
++			a.update(func() { a.recognitionStatus = "Could not find this song on YouTube Music." })
++			return
++		}
++		item := result.Items[0]
++		a.update(func() {
++			a.play(item, []youtube.MusicItem{item})
++		})
++	})
++}
++
++func (a *app) recognitionPage(c *ui.Context) {
++	ui.Scroll(c).Grow(1).TrackScroll(a.page.scroll).Children(func() {
++		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {
++			ui.Column(c).FillWidth().MaxWidth(720).Gap(20).Children(func() {
++				ui.Column(c).Gap(6).Children(func() {
++					m3.Text(c, m3.TitleLarge, "Echo Find").TextColor(m3.Of(c).Scheme.OnSurface)
++					m3.Text(c, m3.BodyMedium, "Offline recognition over the music on this device. Record a few seconds and find the matching song in your indexed library.").TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
++				})
++				ui.Row(c).Gap(12).Wrap().Children(func() {
++					if m3.Button(c, m3.ButtonSpec{
++						Label: "Index music library", Kind: m3.Tonal, Size: m3.Small40, Key: "rec-index",
++					}).Clicked() {
++						a.indexRecognitionLibrary()
++					}
++					if m3.Button(c, m3.ButtonSpec{
++						Label: "Recognize song", Kind: m3.Filled, Size: m3.Small40, Key: "rec-listen",
++					}).Clicked() {
++						a.recognizeSong()
++					}
++				})
++				if a.recognitionStatus != "" {
++					m3.Text(c, m3.BodyMedium, a.recognitionStatus).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
++				}
++				if a.recognitionProgress != "" {
++					m3.Text(c, m3.BodyMedium, a.recognitionProgress).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
++				}
++				if a.recognitionSvc != nil {
++					m3.Text(c, m3.BodyMedium, fmt.Sprintf("%d songs indexed", a.recognitionSvc.Count())).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
++				}
++				if hit := a.recognitionHit; hit != nil {
++					a.recognitionCard(c, hit)
++				}
++				if a.recognitionSvc != nil {
++					history := a.recognitionSvc.History()
++					if len(history) > 0 {
++						ui.Column(c).Gap(6).Children(func() {
++							m3.Text(c, m3.TitleSmall, "Recent matches").TextColor(m3.Of(c).Scheme.OnSurface)
++							for _, entry := range history {
++								label := entry.Title
++								if entry.Artist != "" {
++									label += " — " + entry.Artist
++								}
++								m3.Text(c, m3.BodyMedium, label).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
++							}
++						})
++					}
++				}
++			})
++		})
++	})
++}
++
++func (a *app) recognitionCard(c *ui.Context, hit *recognition.Hit) {
++	ui.Column(c).Gap(6).Children(func() {
++		label := hit.Title
++		if hit.Artist != "" {
++			label += " — " + hit.Artist
++		}
++		m3.Text(c, m3.BodyLarge, label).TextColor(m3.Of(c).Scheme.OnSurface)
++		if m3.Button(c, m3.ButtonSpec{
++			Label: "Play in Echo", Kind: m3.Tonal, Size: m3.Small40, Key: "rec-play",
++		}).Clicked() {
++			a.playRecognitionHit(hit)
++		}
++	})
++}
+diff --git a/internal/app/recognition_test.go b/internal/app/recognition_test.go
+new file mode 100644
+index 0000000..3a43442
+--- /dev/null
++++ b/internal/app/recognition_test.go
+@@ -0,0 +1,30 @@
++package app
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/recognition"
++)
++
++func TestEchoFindPageOpensAndExplainsEmptyIndex(t *testing.T) {
++	a := newTestApp(t)
++	a.recognitionSvc = recognition.New(t.TempDir())
++	a.router.Push("/recognition")
++	tt := ui.NewTester(a.view, 900, 900)
++	tt.Frame()
++	if !tt.HasText("Echo Find") {
++		t.Fatal("Echo Find page did not render")
++	}
++	if !tt.HasText("0 songs indexed") {
++		t.Fatal("index count is not shown")
++	}
++	if err := tt.Click("Recognize song"); err != nil {
++		t.Fatal(err)
++	}
++	tt.Frame()
++	if a.recognitionStatus != "Index your music library first." {
++		t.Fatalf("status = %q", a.recognitionStatus)
++	}
++}
+diff --git a/internal/app/routes.go b/internal/app/routes.go
+index b49f464..1830306 100644
+--- a/internal/app/routes.go
++++ b/internal/app/routes.go
+@@ -29,6 +29,7 @@ const (
+ 	routePlaylist
+ 	routeArtist
+ 	routePodcast
++	routeRecognition
+ )
+ 
+ type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
+@@ -119,6 +120,10 @@ func appRoutes() []route {
+ 			id: routeStats, pattern: "/stats", title: "Stats", heading: heading("Listening stats"), nav: routeSettings, appOwned: true,
+ 			view: (*app).statsPage, open: (*app).loadHistory,
+ 		},
++		{
++			id: routeRecognition, pattern: "/recognition", title: "Echo Find", heading: heading("Echo Find"), nav: routeSettings, appOwned: true,
++			view: (*app).recognitionPage,
++		},
+ 		{
+ 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,
+ 			load: func(ctx context.Context, c *youtube.Client, id string, _ func(*youtube.BrowseResult)) (*youtube.BrowseResult, error) {
+diff --git a/internal/app/routes_test.go b/internal/app/routes_test.go
+index adf188f..ab81dea 100644
+--- a/internal/app/routes_test.go
++++ b/internal/app/routes_test.go
+@@ -29,7 +29,7 @@ func TestRouteTableIsComplete(t *testing.T) {
+ 			t.Errorf("%s leads to %s with id %q", r.path(id), got.pattern, gotID)
+ 		}
+ 	}
+-	for id := routeNotFound + 1; id <= routeArtist; id++ {
++	for id := routeNotFound + 1; id <= routeRecognition; id++ {
+ 		if !seen[id] {
+ 			t.Errorf("route %d has no entry in routes", id)
+ 		}
+diff --git a/internal/app/run.go b/internal/app/run.go
+index 50356f4..de0e2ae 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -263,6 +263,7 @@ func (a *app) openAudioCache() {
+ 	a.initStems(root)
+ 	a.initCanvas(root)
+ 	a.initAutomix(root)
++	a.initRecognition(root)
+ 	a.replaceAudioCache(cache)
+ }
+ 
+diff --git a/internal/app/settingspage.go b/internal/app/settingspage.go
+index a30d64c..5c7ef43 100644
+--- a/internal/app/settingspage.go
++++ b/internal/app/settingspage.go
+@@ -68,7 +68,7 @@ var settingsRows = []settingsRow{
+ 	{key: "h-data", heading: "Storage and privacy"},
+ 	{key: "cache", search: "storage cache playback downloads", card: (*app).playbackCacheCard},
+ 	{key: "privacy", search: "privacy telemetry analytics ping anonymous crash reports data sentry posthog", card: (*app).privacyCard},
+-	{key: "history", search: "privacy history listening plays", card: (*app).historyCard},
++	{key: "history", search: "privacy history listening plays wrapped stats echo find recognition offline songs library", card: (*app).historyCard},
+ 
+ 	{key: "h-about", heading: "About and support"},
+ 	{key: "updates", search: "about updates version", card: (*app).updatesCard},
+diff --git a/internal/recognition/BUILD.bazel b/internal/recognition/BUILD.bazel
+new file mode 100644
+index 0000000..693fc13
+--- /dev/null
++++ b/internal/recognition/BUILD.bazel
+@@ -0,0 +1,20 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "recognition",
++    srcs = [
++        "fft.go",
++        "recognition.go",
++    ],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/recognition",
++    visibility = ["//:__subpackages__"],
++    deps = [
++        "//internal/proc",
++    ],
++)
++
++go_test(
++    name = "recognition_test",
++    srcs = ["recognition_test.go"],
++    embed = [":recognition"],
++)
+diff --git a/internal/recognition/fft.go b/internal/recognition/fft.go
+new file mode 100644
+index 0000000..2345d69
+--- /dev/null
++++ b/internal/recognition/fft.go
+@@ -0,0 +1,43 @@
++package recognition
++
++import "math"
++
++// fft is an in-place iterative radix-2 FFT. It is a direct port of the
++// Flutter app's beat_analysis.fft, so the spectral landmarks produced by the
++// two applications are identical for the same PCM.
++func fft(re, im []float64) {
++	n := len(re)
++	if n < 2 || n&(n-1) != 0 {
++		return
++	}
++	for i, j := 1, 0; i < n; i++ {
++		bit := n >> 1
++		for j&bit != 0 {
++			j ^= bit
++			bit >>= 1
++		}
++		j ^= bit
++		if i < j {
++			re[i], re[j] = re[j], re[i]
++			im[i], im[j] = im[j], im[i]
++		}
++	}
++	for length := 2; length <= n; length <<= 1 {
++		angle := -2 * math.Pi / float64(length)
++		wLenRe, wLenIm := math.Cos(angle), math.Sin(angle)
++		half := length / 2
++		for i := 0; i < n; i += length {
++			wRe, wIm := 1.0, 0.0
++			for k := 0; k < half; k++ {
++				uRe, uIm := re[i+k], im[i+k]
++				vRe := re[i+k+half]*wRe - im[i+k+half]*wIm
++				vIm := re[i+k+half]*wIm + im[i+k+half]*wRe
++				re[i+k], im[i+k] = uRe+vRe, uIm+vIm
++				re[i+k+half], im[i+k+half] = uRe-vRe, uIm-vIm
++				nextRe := wRe*wLenRe - wIm*wLenIm
++				wIm = wRe*wLenIm + wIm*wLenRe
++				wRe = nextRe
++			}
++		}
++	}
++}
+diff --git a/internal/recognition/recognition.go b/internal/recognition/recognition.go
+new file mode 100644
+index 0000000..132fbcf
+--- /dev/null
++++ b/internal/recognition/recognition.go
+@@ -0,0 +1,422 @@
++// Package recognition implements Echo Find: an offline Shazam-like landmark
++// index over the user's own music. A short microphone recording is decoded to
++// 16 kHz mono PCM with the bundled ffmpeg, reduced to spectral landmarks and
++// matched against the indexed library with a Jaccard score.
++//
++// There is no external service, no model and no API key. It can only identify
++// songs that were previously indexed locally.
++package recognition
++
++import (
++	"context"
++	"encoding/binary"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io/fs"
++	"log"
++	"os"
++	"path/filepath"
++	"regexp"
++	"runtime"
++	"sort"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/proc"
++)
++
++const (
++	sampleRate   = 16000
++	recordSecond = 8
++	frameSize    = 1024
++	hopSize      = 512
++	indexFile    = "recognition-index.json"
++	historyFile  = "recognition-history.json"
++	decodeSecond = 25
++)
++
++var (
++	dshowPattern = regexp.MustCompile(`"([^"]+)"\s*\(audio`)
++	audioExts    = map[string]bool{
++		".mp3": true, ".m4a": true, ".aac": true, ".flac": true,
++		".wav": true, ".ogg": true, ".opus": true,
++	}
++)
++
++// Hit is a match returned by Recognize.
++type Hit struct {
++	Title  string  `json:"title"`
++	Artist string  `json:"artist"`
++	Score  float64 `json:"score"`
++	Path   string  `json:"path"`
++}
++
++// Entry is one indexed song and its landmark hashes.
++type Entry struct {
++	Path   string   `json:"path"`
++	Title  string   `json:"title"`
++	Artist string   `json:"artist"`
++	Hashes []uint32 `json:"hashes"`
++}
++
++// HistoryEntry records a successful recognition.
++type HistoryEntry struct {
++	Title      string  `json:"title"`
++	Artist     string  `json:"artist"`
++	Score      float64 `json:"score"`
++	Path       string  `json:"path"`
++	Recognized string  `json:"recognizedAt"`
++}
++
++// Service owns the index and the recognition history.
++type Service struct {
++	root    string
++	mu      sync.RWMutex
++	index   map[string]Entry
++	history []HistoryEntry
++	// capture can be replaced in tests with a recorded PCM sample.
++	capture func(context.Context) ([]byte, error)
++}
++
++// New opens the index in root, creating it if needed.
++func New(root string) *Service {
++	s := &Service{root: root, index: make(map[string]Entry)}
++	s.load()
++	return s
++}
++
++func (s *Service) load() {
++	if s.root == "" {
++		return
++	}
++	if data, err := os.ReadFile(filepath.Join(s.root, indexFile)); err == nil {
++		var entries []Entry
++		if json.Unmarshal(data, &entries) == nil {
++			for _, entry := range entries {
++				s.index[entry.Path] = entry
++			}
++		}
++	}
++	if data, err := os.ReadFile(filepath.Join(s.root, historyFile)); err == nil {
++		_ = json.Unmarshal(data, &s.history)
++	}
++}
++
++func (s *Service) saveLocked(name string, value any) error {
++	if s.root == "" {
++		return nil
++	}
++	if err := os.MkdirAll(s.root, 0o755); err != nil {
++		return err
++	}
++	data, err := json.MarshalIndent(value, "", "  ")
++	if err != nil {
++		return err
++	}
++	path := filepath.Join(s.root, name)
++	tmp := path + ".part"
++	if err := os.WriteFile(tmp, data, 0o644); err != nil {
++		return err
++	}
++	return os.Rename(tmp, path)
++}
++
++// Count is the number of indexed songs.
++func (s *Service) Count() int {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	return len(s.index)
++}
++
++// History returns the most recent recognitions first.
++func (s *Service) History() []HistoryEntry {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	result := make([]HistoryEntry, len(s.history))
++	copy(result, s.history)
++	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {
++		result[i], result[j] = result[j], result[i]
++	}
++	return result
++}
++
++// Fingerprint reduces 16 kHz mono s16le PCM to spectral landmarks. The top
++// six bins of every 1024-sample frame are paired inside 0.64 second buckets.
++func Fingerprint(pcm []byte) map[uint32]struct{} {
++	result := make(map[uint32]struct{})
++	samples := len(pcm) / 2
++	if samples < frameSize*8 {
++		return result
++	}
++	for start := 0; start+frameSize <= samples; start += hopSize {
++		re := make([]float64, frameSize)
++		im := make([]float64, frameSize)
++		for i := 0; i < frameSize; i++ {
++			re[i] = float64(int16(binary.LittleEndian.Uint16(pcm[(start+i)*2:]))) / 32768.0
++		}
++		fft(re, im)
++		magnitudes := make([]float64, frameSize/2)
++		for i := 1; i < frameSize/2; i++ {
++			magnitudes[i] = re[i]*re[i] + im[i]*im[i]
++		}
++		top := make([]int, 0, 6)
++		for i := 8; i < frameSize/2; i++ {
++			insertAt := len(top)
++			for j, bin := range top {
++				if magnitudes[i] > magnitudes[bin] {
++					insertAt = j
++					break
++				}
++			}
++			// Keep the six strongest bins seen so far. The Flutter original
++			// only inserted when it found a stronger bin *already in* top,
++			// so its list stayed empty; this port fixes that bug.
++			if insertAt >= 6 {
++				continue
++			}
++			top = append(top, 0)
++			copy(top[insertAt+1:], top[insertAt:])
++			top[insertAt] = i
++			if len(top) > 6 {
++				top = top[:6]
++			}
++		}
++		bucket := uint32((start / hopSize) / 20)
++		for i, a := range top {
++			for _, b := range top[i+1:] {
++				pair := uint32(a)<<8 | uint32(b)
++				result[(pair<<8)|(bucket&0xff)] = struct{}{}
++			}
++		}
++	}
++	return result
++}
++
++func score(a, b map[uint32]struct{}) float64 {
++	if len(a) == 0 || len(b) == 0 {
++		return 0
++	}
++	small, large := a, b
++	if len(small) > len(large) {
++		small, large = large, small
++	}
++	shared := 0
++	for hash := range small {
++		if _, ok := large[hash]; ok {
++			shared++
++		}
++	}
++	return float64(shared) / float64(len(a)+len(b)-shared)
++}
++
++func isAudioFile(name string) bool {
++	return audioExts[strings.ToLower(filepath.Ext(name))]
++}
++
++// parseName reads "Artist - Title" from a file name, as the Flutter scanner
++// does. It returns the whole stem as the title when there is no separator.
++func parseName(name string) (title, artist string) {
++	stem := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
++	parts := strings.SplitN(stem, " - ", 2)
++	if len(parts) == 2 {
++		return strings.TrimSpace(parts[1]), strings.TrimSpace(parts[0])
++	}
++	return stem, ""
++}
++
++// decodeFile renders the first seconds of a file to 16 kHz mono s16le PCM.
++func (s *Service) decodeFile(ctx context.Context, path string, seconds int) ([]byte, error) {
++	ffmpeg, err := proc.Tool("ffmpeg")
++	if err != nil {
++		return nil, err
++	}
++	dir, err := os.MkdirTemp("", "echo_rec_dec_")
++	if err != nil {
++		return nil, err
++	}
++	defer os.RemoveAll(dir)
++	out := filepath.Join(dir, "sample.pcm")
++	args := []string{
++		"-hide_banner", "-loglevel", "error", "-y",
++		"-i", path, "-t", fmt.Sprint(seconds),
++		"-ac", "1", "-ar", fmt.Sprint(sampleRate), "-f", "s16le", out,
++	}
++	if output, err := proc.Command(ctx, ffmpeg, args...).CombinedOutput(); err != nil {
++		return nil, fmt.Errorf("decode %s: %w: %s", filepath.Base(path), err, strings.TrimSpace(string(output)))
++	}
++	return os.ReadFile(out)
++}
++
++// IndexLibrary scans dir recursively and fingerprints every audio file.
++func (s *Service) IndexLibrary(ctx context.Context, dir string, progress func(done, total int)) (int, error) {
++	var paths []string
++	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
++		if err != nil {
++			return nil
++		}
++		if !d.IsDir() && isAudioFile(d.Name()) {
++			paths = append(paths, path)
++		}
++		return nil
++	})
++	if err != nil {
++		return 0, err
++	}
++	sort.Strings(paths)
++	entries := make([]Entry, 0, len(paths))
++	for i, path := range paths {
++		if ctx.Err() != nil {
++			return 0, ctx.Err()
++		}
++		if pcm, err := s.decodeFile(ctx, path, decodeSecond); err == nil {
++			hashes := Fingerprint(pcm)
++			if len(hashes) > 0 {
++				title, artist := parseName(filepath.Base(path))
++				hashesList := make([]uint32, 0, len(hashes))
++				for hash := range hashes {
++					hashesList = append(hashesList, hash)
++				}
++				sort.Slice(hashesList, func(i, j int) bool { return hashesList[i] < hashesList[j] })
++				entries = append(entries, Entry{Path: path, Title: title, Artist: artist, Hashes: hashesList})
++			}
++		} else {
++			log.Printf("recognition: skip %s: %v", path, err)
++		}
++		if progress != nil {
++			progress(i+1, len(paths))
++		}
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	for _, entry := range entries {
++		s.index[entry.Path] = entry
++	}
++	if err := s.saveLocked(indexFile, s.indexEntriesLocked()); err != nil {
++		return len(s.index), err
++	}
++	return len(s.index), nil
++}
++
++func (s *Service) indexEntriesLocked() []Entry {
++	entries := make([]Entry, 0, len(s.index))
++	for _, entry := range s.index {
++		entries = append(entries, entry)
++	}
++	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
++	return entries
++}
++
++func (s *Service) captureAudio(ctx context.Context) ([]byte, error) {
++	ffmpeg, err := proc.Tool("ffmpeg")
++	if err != nil {
++		return nil, err
++	}
++	input := "-f alsa -i default"
++	switch runtime.GOOS {
++	case "windows":
++		device := findMicrophone(ctx, ffmpeg)
++		if device == "" {
++			return nil, errors.New("recognition: no microphone found")
++		}
++		input = "-f dshow -i audio=" + device
++	case "darwin":
++		input = "-f avfoundation -i :0"
++	}
++	dir, err := os.MkdirTemp("", "echo_rec_")
++	if err != nil {
++		return nil, err
++	}
++	defer os.RemoveAll(dir)
++	out := filepath.Join(dir, "mic.pcm")
++	args := append([]string{"-hide_banner", "-loglevel", "error"}, strings.Fields(input)...)
++	args = append(args, "-t", fmt.Sprint(recordSecond), "-ac", "1", "-ar", fmt.Sprint(sampleRate), "-f", "s16le", out)
++	if output, err := proc.Command(ctx, ffmpeg, args...).CombinedOutput(); err != nil {
++		return nil, fmt.Errorf("recording: %w: %s", err, strings.TrimSpace(string(output)))
++	}
++	return os.ReadFile(out)
++}
++
++func findMicrophone(ctx context.Context, ffmpeg string) string {
++	out, err := proc.Command(ctx, ffmpeg, "-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy").CombinedOutput()
++	if err != nil {
++		return ""
++	}
++	match := dshowPattern.FindSubmatch(out)
++	if len(match) < 2 {
++		return ""
++	}
++	return string(match[1])
++}
++
++// Recognize records the microphone and matches it against the index.
++func (s *Service) Recognize(ctx context.Context) (*Hit, error) {
++	s.mu.RLock()
++	if len(s.index) == 0 {
++		s.mu.RUnlock()
++		return nil, errors.New("recognition: index your music library first")
++	}
++	s.mu.RUnlock()
++	capture := s.capture
++	if capture == nil {
++		capture = s.captureAudio
++	}
++	pcm, err := capture(ctx)
++	if err != nil {
++		return nil, err
++	}
++	return s.match(pcm)
++}
++
++func (s *Service) match(pcm []byte) (*Hit, error) {
++	query := Fingerprint(pcm)
++	if len(query) == 0 {
++		return nil, errors.New("recognition: the recording is too short")
++	}
++	s.mu.RLock()
++	var best *Hit
++	for _, entry := range s.index {
++		hashes := make(map[uint32]struct{}, len(entry.Hashes))
++		for _, hash := range entry.Hashes {
++			hashes[hash] = struct{}{}
++		}
++		value := score(query, hashes)
++		if value <= 0 || (best != nil && value <= best.Score) {
++			continue
++		}
++		best = &Hit{Title: entry.Title, Artist: entry.Artist, Score: value, Path: entry.Path}
++	}
++	s.mu.RUnlock()
++	if best == nil {
++		return nil, nil
++	}
++	s.mu.Lock()
++	s.history = append(s.history, HistoryEntry{
++		Title: best.Title, Artist: best.Artist, Score: best.Score,
++		Path: best.Path, Recognized: time.Now().UTC().Format(time.RFC3339),
++	})
++	_ = s.saveLocked(historyFile, s.history)
++	s.mu.Unlock()
++	return best, nil
++}
++
++// DefaultLibraryDir is the folder indexed when the user does not pick one.
++func DefaultLibraryDir() string {
++	if home, err := os.UserHomeDir(); err == nil {
++		if runtime.GOOS == "windows" {
++			path := filepath.Join(home, "Music")
++			if info, err := os.Stat(path); err == nil && info.IsDir() {
++				return path
++			}
++		}
++		return home
++	}
++	return os.TempDir()
++}
++
++// CleanName is exposed for the UI and tests.
++func CleanName(name string) (title, artist string) { return parseName(name) }
++
++// IsAudioFile reports whether a file name has a supported extension.
++func IsAudioFile(name string) bool { return isAudioFile(name) }
+diff --git a/internal/recognition/recognition_test.go b/internal/recognition/recognition_test.go
+new file mode 100644
+index 0000000..7b24e58
+--- /dev/null
++++ b/internal/recognition/recognition_test.go
+@@ -0,0 +1,135 @@
++package recognition
++
++import (
++	"encoding/binary"
++	"math"
++	"os"
++	"path/filepath"
++	"sort"
++	"testing"
++)
++
++func tonePCM(seconds int, frequency float64) []byte {
++	samples := sampleRate * seconds
++	pcm := make([]byte, samples*2)
++	for i := 0; i < samples; i++ {
++		value := int16(0.5 * 32767 * math.Sin(2*math.Pi*frequency*float64(i)/sampleRate))
++		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(value))
++	}
++	return pcm
++}
++
++func hashesOf(pcm []byte) []uint32 {
++	set := Fingerprint(pcm)
++	result := make([]uint32, 0, len(set))
++	for hash := range set {
++		result = append(result, hash)
++	}
++	sort.Slice(result, func(i, j int) bool { return result[i] < result[j] })
++	return result
++}
++
++func TestFFTPeak(t *testing.T) {
++	re := make([]float64, frameSize)
++	im := make([]float64, frameSize)
++	for i := range re {
++		re[i] = math.Sin(2 * math.Pi * 440 * float64(i) / sampleRate)
++	}
++	fft(re, im)
++	best, bestValue := 0, 0.0
++	for i := 1; i < frameSize/2; i++ {
++		value := re[i]*re[i] + im[i]*im[i]
++		if value > bestValue {
++			best, bestValue = i, value
++		}
++	}
++	if best < 26 || best > 30 {
++		t.Fatalf("440 Hz peak at bin %d, want ~28", best)
++	}
++}
++
++func TestFingerprintDeterministic(t *testing.T) {
++	pcm := tonePCM(2, 440)
++	if got := len(Fingerprint(pcm)); got == 0 {
++		t.Fatal("tone produced no landmarks")
++	}
++	a := hashesOf(pcm)
++	b := hashesOf(tonePCM(2, 440))
++	if len(a) != len(b) {
++		t.Fatalf("fingerprint sizes differ: %d vs %d", len(a), len(b))
++	}
++	for i := range a {
++		if a[i] != b[i] {
++			t.Fatalf("landmark %d differs: %d vs %d", i, a[i], b[i])
++		}
++	}
++	other := Fingerprint(tonePCM(2, 1760))
++	if len(other) == 0 {
++		t.Fatal("second tone produced no landmarks")
++	}
++	t.Logf("a=%d b=%d score=%f", len(Fingerprint(pcm)), len(other), score(Fingerprint(pcm), other))
++	if score(Fingerprint(pcm), other) >= 1 {
++		t.Fatal("different tones scored as identical")
++	}
++}
++
++func TestServiceMatchesAndRecordsHistory(t *testing.T) {
++	s := New(t.TempDir())
++	pcm := tonePCM(2, 523.25)
++	s.mu.Lock()
++	s.index["song.mp3"] = Entry{Path: "song.mp3", Title: "Song", Artist: "Artist", Hashes: hashesOf(pcm)}
++	s.mu.Unlock()
++	hit, err := s.match(pcm)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if hit == nil || hit.Title != "Song" || hit.Artist != "Artist" {
++		t.Fatalf("unexpected hit: %+v", hit)
++	}
++	if hit.Score < 0.99 {
++		t.Fatalf("score too low: %f", hit.Score)
++	}
++	history := s.History()
++	if len(history) != 1 || history[0].Path != "song.mp3" {
++		t.Fatalf("history = %+v", history)
++	}
++	if _, err := os.Stat(filepath.Join(s.root, historyFile)); err != nil {
++		t.Fatalf("history not persisted: %v", err)
++	}
++}
++
++func TestServicePersistsIndex(t *testing.T) {
++	root := t.TempDir()
++	s := New(root)
++	s.mu.Lock()
++	s.index["a.flac"] = Entry{Path: "a.flac", Title: "A", Hashes: []uint32{1, 2, 3}}
++	s.mu.Unlock()
++	if err := s.saveLocked(indexFile, s.indexEntriesLocked()); err != nil {
++		t.Fatal(err)
++	}
++	reloaded := New(root)
++	if reloaded.Count() != 1 {
++		t.Fatalf("reloaded index has %d entries", reloaded.Count())
++	}
++}
++
++func TestParseNameAndExtensions(t *testing.T) {
++	title, artist := parseName("Daft Punk - Around The World.mp3")
++	if title != "Around The World" || artist != "Daft Punk" {
++		t.Fatalf("parsed %q / %q", title, artist)
++	}
++	title, artist = parseName("Untitled.flac")
++	if title != "Untitled" || artist != "" {
++		t.Fatalf("parsed %q / %q", title, artist)
++	}
++	if !isAudioFile("song.FLAC") || isAudioFile("cover.jpg") {
++		t.Fatal("audio extension detection is wrong")
++	}
++}
++
++func TestFingerprintTooShort(t *testing.T) {
++	if got := len(Fingerprint(make([]byte, frameSize))); got != 0 {
++		t.Fatalf("short PCM produced %d landmarks", got)
++	}
++}
++
+-- 
+2.56.0.windows.2
+

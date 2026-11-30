@@ -1,0 +1,662 @@
+From 1bd1f1509664409e52ea6b63ee010a436106fa23 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sun, 29 Nov 2026 15:53:00 +0100
+Subject: [PATCH 15/17] feat(wrapped): port nine-slide listening recap from
+ local history
+
+---
+ docs/WRAPPED.md                  |  34 ++++++
+ internal/app/BUILD.bazel         |   4 +
+ internal/app/app.go              |   5 +
+ internal/app/historysettings.go  |   6 +
+ internal/app/routes.go           |   5 +
+ internal/app/routes_test.go      |   2 +-
+ internal/app/stats.go            |   1 +
+ internal/app/wrapped.go          | 184 +++++++++++++++++++++++++++++++
+ internal/app/wrapped_test.go     |  34 ++++++
+ internal/history/history.go      |   9 +-
+ internal/wrapped/BUILD.bazel     |  16 +++
+ internal/wrapped/wrapped.go      | 138 +++++++++++++++++++++++
+ internal/wrapped/wrapped_test.go |  52 +++++++++
+ 13 files changed, 485 insertions(+), 5 deletions(-)
+ create mode 100644 docs/WRAPPED.md
+ create mode 100644 internal/app/wrapped.go
+ create mode 100644 internal/app/wrapped_test.go
+ create mode 100644 internal/wrapped/BUILD.bazel
+ create mode 100644 internal/wrapped/wrapped.go
+ create mode 100644 internal/wrapped/wrapped_test.go
+
+diff --git a/docs/WRAPPED.md b/docs/WRAPPED.md
+new file mode 100644
+index 0000000..ddb0fbd
+--- /dev/null
++++ b/docs/WRAPPED.md
+@@ -0,0 +1,34 @@
++# Wrapped
++
++Wrapped turns the listening history stored on this device into nine
++Spotify-style stories. Open it from **Settings → Storage and privacy →
++Wrapped**.
++
++The stories are: intro with minute/song/artist totals, total listening time,
++horizons explored, top track with a replay button, heavy rotation (top five
++songs), top artist, creator circle (top five artists), listening persona and a
++closing recap.
++
++Stories advance automatically every 8.5 seconds; the Back, Pause and Next
++buttons give manual control. The period selector switches between this year
++and all time.
++
++## How it works
++
++- Playback events append the track's title, artist and duration to the local
++  history store (capped at 5000 entries).
++- Aggregation counts unique songs and artists, sums durations into minutes,
++  ranks the top five songs and artists and computes the persona with the same
++  thresholds as the Flutter app: Eclectic Explorer (>120 artists), Devoted
++  Listener (>3000 minutes), Loyal Replayer (<30 songs), otherwise Curious
++  Mixer.
++- The radar values on the persona slide use the same normalisation as the
++  mobile version.
++
++## Limits
++
++- Unlike the Flutter app, the desktop builds Wrapped from local history only;
++  it does not fetch the signed-in YouTube Music `FEmusic_history` feed.
++- Play counts before the duration field was added contribute zero minutes.
++- The "Riascolta" action resolves the song through YouTube Music and needs a
++  network connection.
+diff --git a/internal/app/BUILD.bazel b/internal/app/BUILD.bazel
+index 9401b80..d834b2a 100644
+--- a/internal/app/BUILD.bazel
++++ b/internal/app/BUILD.bazel
+@@ -65,6 +65,7 @@ go_library(
+         "theme.go",
+         "toolhelp.go",
+         "upnext.go",
++        "wrapped.go",
+         "zoom.go",
+     ],
+     importpath = "github.com/EchoMusicApp/Echo-Music/internal/app",
+@@ -100,6 +101,7 @@ go_library(
+         "//internal/sentry",
+         "//internal/settings",
+         "//internal/systemmedia",
++        "//internal/wrapped",
+         "//internal/youtube",
+         "//internal/ytdlp",
+         "@com_github_egoist_mygo//:mygo",
+@@ -150,6 +152,7 @@ go_test(
+         "states_test.go",
+         "subscription_test.go",
+         "swipe_test.go",
++        "wrapped_test.go",
+         "zoom_test.go",
+     ],
+     embed = [":app"],
+@@ -178,6 +181,7 @@ go_test(
+         "//internal/sentry",
+         "//internal/settings",
+         "//internal/systemmedia",
++        "//internal/wrapped",
+         "//internal/youtube",
+         "@com_github_egoist_mygo//:mygo",
+         "@com_github_egoist_mygo//ui",
+diff --git a/internal/app/app.go b/internal/app/app.go
+index ec3a658..c98c127 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -219,6 +219,11 @@ type app struct {
+ 	autoEQTask    task
+ 	autoEQStatus  string
+ 
++	// Wrapped stories built from local listening history.
++	wrappedSlide     int
++	wrappedPaused    bool
++	wrappedRangeDays int
++
+ 	// YouTube comments for the current song.
+ 	commentsOpen  bool
+ 	commentsPage  *youtube.CommentPage
+diff --git a/internal/app/historysettings.go b/internal/app/historysettings.go
+index f704cc0..d499ca5 100644
+--- a/internal/app/historysettings.go
++++ b/internal/app/historysettings.go
+@@ -43,6 +43,12 @@ func (a *app) historyCard(c *ui.Context) {
+ 				a.navigate(routeStats)
+ 			}
+ 		})
++		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++			settingLabel(c, "Wrapped", "Nine stories from your listening history.").Grow(1)
++			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-wrapped"}).Clicked() {
++				a.navigate(routeWrapped)
++			}
++		})
+ 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+ 			settingLabel(c, "Echo Find", "Offline song recognition over your indexed music library.").Grow(1)
+ 			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-recognition"}).Clicked() {
+diff --git a/internal/app/routes.go b/internal/app/routes.go
+index c93c39c..7d3f1b9 100644
+--- a/internal/app/routes.go
++++ b/internal/app/routes.go
+@@ -31,6 +31,7 @@ const (
+ 	routePodcast
+ 	routeRecognition
+ 	routeAutoEQ
++	routeWrapped
+ )
+ 
+ type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
+@@ -129,6 +130,10 @@ func appRoutes() []route {
+ 			id: routeAutoEQ, pattern: "/autoeq", title: "AutoEq", heading: heading("AutoEq"), nav: routeSettings, appOwned: true,
+ 			view: (*app).autoEQPage,
+ 		},
++		{
++			id: routeWrapped, pattern: "/wrapped", title: "Wrapped", heading: heading("Your Wrapped"), nav: routeSettings, appOwned: true,
++			view: (*app).wrappedPage, open: (*app).loadHistory,
++		},
+ 		{
+ 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,
+ 			load: func(ctx context.Context, c *youtube.Client, id string, _ func(*youtube.BrowseResult)) (*youtube.BrowseResult, error) {
+diff --git a/internal/app/routes_test.go b/internal/app/routes_test.go
+index 7959e3d..7791445 100644
+--- a/internal/app/routes_test.go
++++ b/internal/app/routes_test.go
+@@ -29,7 +29,7 @@ func TestRouteTableIsComplete(t *testing.T) {
+ 			t.Errorf("%s leads to %s with id %q", r.path(id), got.pattern, gotID)
+ 		}
+ 	}
+-	for id := routeNotFound + 1; id <= routeAutoEQ; id++ {
++	for id := routeNotFound + 1; id <= routeWrapped; id++ {
+ 		if !seen[id] {
+ 			t.Errorf("route %d has no entry in routes", id)
+ 		}
+diff --git a/internal/app/stats.go b/internal/app/stats.go
+index de577e7..cdef38b 100644
+--- a/internal/app/stats.go
++++ b/internal/app/stats.go
+@@ -22,6 +22,7 @@ func (a *app) recordHistory(item youtube.MusicItem) {
+ 		Title:    item.Title,
+ 		Artist:   shownArtist(item),
+ 		PlayedAt: time.Now(),
++		Duration: parseDuration(item.Duration),
+ 	})
+ 	a.saveHistory()
+ }
+diff --git a/internal/app/wrapped.go b/internal/app/wrapped.go
+new file mode 100644
+index 0000000..c6575dc
+--- /dev/null
++++ b/internal/app/wrapped.go
+@@ -0,0 +1,184 @@
++package app
++
++import (
++	"context"
++	"fmt"
++	"strconv"
++	"time"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++	"github.com/EchoMusicApp/Echo-Music/internal/wrapped"
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++const wrappedSlideDuration = 8500 * time.Millisecond
++
++var wrappedThemes = []ui.Color{
++	ui.RGB(88, 28, 135), ui.RGB(15, 118, 110), ui.RGB(30, 64, 175),
++	ui.RGB(190, 24, 93), ui.RGB(120, 53, 15), ui.RGB(67, 56, 202),
++	ui.RGB(17, 94, 89), ui.RGB(136, 19, 55), ui.RGB(49, 46, 129),
++}
++
++func (a *app) wrappedPage(c *ui.Context) {
++	a.loadHistory()
++	now := c.Now()
++	data := wrapped.Build(a.history, now, a.wrappedRangeDays)
++	theme := wrappedThemes[a.wrappedSlide%len(wrappedThemes)]
++	if !a.wrappedPaused && a.wrappedSlide < 8 {
++		c.After(wrappedSlideDuration)
++	}
++
++	ui.Box(c.Key("wrapped-bg")).Absolute().Fill().PassThrough().Background(theme)
++	ui.Scroll(c).Grow(1).Children(func() {
++		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(12, pageGutter, a.clearance()).Children(func() {
++			ui.Column(c).FillWidth().MaxWidth(720).Gap(20).Children(func() {
++				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
++					m3.Text(c, m3.LabelMedium, fmt.Sprintf("YOUR %d WRAPPED", data.Year)).TextColor(ui.RGB(255, 255, 255).Alpha(0.8)).Grow(1)
++					labels := []string{"This year", "Last year", "All time"}
++					picked := 0
++					if a.wrappedRangeDays < 0 {
++						picked = 2
++					}
++					if m3.ButtonGroup(c, "wrapped-range", &picked, labels, nil) {
++						if picked == 2 {
++							a.wrappedRangeDays = -1
++						} else {
++							a.wrappedRangeDays = 365
++						}
++						a.wrappedSlide = 0
++					}
++				})
++				ui.Row(c).Gap(4).Children(func() {
++					for i := 0; i < 9; i++ {
++						alpha := ui.RGB(255, 255, 255).Alpha(0.25)
++						if i <= a.wrappedSlide {
++							alpha = ui.RGB(255, 255, 255)
++						}
++						ui.Box(c.Key("wrapped-seg-" + strconv.Itoa(i))).Height(4).Width(40).Background(alpha)
++					}
++				})
++				ui.Box(c.Key("wrapped-slide")).MinHeight(460).Padding(24, 20).Children(func() {
++					a.wrappedSlideView(c, data)
++				})
++				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
++					if m3.Button(c, m3.ButtonSpec{Label: "Back", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-back"}).Clicked() {
++						a.wrappedSlide = max(0, a.wrappedSlide-1)
++					}
++					if m3.Button(c, m3.ButtonSpec{Label: "Pause", Kind: m3.Tonal, Size: m3.Small40, Toggle: true, Selected: a.wrappedPaused, Key: "wrapped-pause"}).Clicked() {
++						a.wrappedPaused = !a.wrappedPaused
++					}
++					if m3.Button(c, m3.ButtonSpec{Label: "Next", Kind: m3.Filled, Size: m3.Small40, Key: "wrapped-next"}).Clicked() {
++						a.wrappedSlide = min(8, a.wrappedSlide+1)
++					}
++				})
++			})
++		})
++	})
++}
++
++func (a *app) wrappedSlideView(c *ui.Context, data wrapped.Data) {
++	white := ui.RGB(255, 255, 255)
++	column := func(children func()) {
++		ui.Column(c).Gap(10).AlignItems(ui.Center).FillWidth().Children(children)
++	}
++	label := func(text string, role m3.Role, alpha float32) {
++		m3.Text(c, role, text).TextColor(white.Alpha(alpha))
++	}
++	switch a.wrappedSlide {
++	case 0:
++		column(func() {
++			label("WRAPPED", m3.DisplayLarge, 1)
++			label(fmt.Sprintf("%d MIN", data.TotalMinutes), m3.TitleLarge, 0.9)
++			label(fmt.Sprintf("%d CANZONI", data.UniqueSongs), m3.BodyLarge, 0.8)
++			label(fmt.Sprintf("%d ARTISTI", data.UniqueArtists), m3.BodyLarge, 0.8)
++			label("START YOUR REPLAY", m3.LabelMedium, 0.7)
++		})
++	case 1:
++		column(func() {
++			label("TOTAL LISTENING TIME", m3.LabelMedium, 0.8)
++			label(strconv.Itoa(data.TotalMinutes), m3.DisplayLarge, 1)
++			label("MINUTES", m3.TitleLarge, 1)
++			label(fmt.Sprintf("%.1f ore di musica che hanno accompagnato la tua giornata.",
++				float64(data.TotalMinutes)/60), m3.BodyMedium, 0.8)
++		})
++	case 2:
++		column(func() {
++			label("HORIZONS EXPLORED", m3.LabelMedium, 0.8)
++			label(strconv.Itoa(data.UniqueSongs), m3.DisplayLarge, 1)
++			label("CANZONI DIVERSE", m3.TitleLarge, 1)
++			label(strconv.Itoa(data.UniqueArtists)+" ARTISTI SCOPERTI", m3.BodyLarge, 0.9)
++			if data.TotalMinutes > 3000 {
++				label("TOP 5%", m3.LabelMedium, 0.8)
++			}
++		})
++	case 3:
++		column(func() {
++			label("Top Track", m3.LabelMedium, 0.8)
++			if len(data.TopSongs) > 0 {
++				song := data.TopSongs[0]
++				label(song.Title, m3.HeadlineMedium, 1)
++				label(song.Artist, m3.BodyLarge, 0.9)
++				label(strconv.Itoa(song.Plays)+" VOLTE", m3.LabelMedium, 0.8)
++				if m3.Button(c, m3.ButtonSpec{Label: "Riascolta", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-replay"}).Clicked() {
++					a.run(func() {
++						result, err := a.client().Search(context.Background(), song.Title+" "+song.Artist, youtube.SearchOptions{Params: youtube.SearchSongsParams})
++						if err != nil || result == nil || len(result.Items) == 0 {
++							return
++						}
++						item := result.Items[0]
++						a.update(func() { a.play(item, []youtube.MusicItem{item}) })
++					})
++				}
++			} else {
++				label("Nessun brano ascoltato", m3.BodyLarge, 0.8)
++			}
++		})
++	case 4:
++		column(func() {
++			label("HEAVY ROTATION", m3.LabelMedium, 0.8)
++			for i, song := range data.TopSongs {
++				label(fmt.Sprintf("%d. %s — %d", i+1, song.Title, song.Plays), m3.BodyLarge, 1)
++			}
++		})
++	case 5:
++		column(func() {
++			label("Top Artist", m3.LabelMedium, 0.8)
++			if len(data.TopArtists) > 0 {
++				label(data.TopArtists[0].Title, m3.HeadlineMedium, 1)
++				label(strconv.Itoa(data.TopArtists[0].Plays)+" ASCOLTI", m3.LabelMedium, 0.8)
++			} else {
++				label("Nessun artista ascoltato", m3.BodyLarge, 0.8)
++			}
++		})
++	case 6:
++		column(func() {
++			label("CREATOR CIRCLE", m3.LabelMedium, 0.8)
++			for i, artist := range data.TopArtists {
++				label(fmt.Sprintf("%d. %s — %d", i+1, artist.Title, artist.Plays), m3.BodyLarge, 1)
++			}
++		})
++	case 7:
++		axes := wrapped.RadarAxes(data)
++		column(func() {
++			label("LISTENING PERSONA", m3.LabelMedium, 0.8)
++			label(data.Persona, m3.DisplaySmall, 1)
++			label(fmt.Sprintf("Artisti %.0f%% · Minuti %.0f%% · Brani %.0f%%",
++				axes[0]*100, axes[1]*100, axes[2]*100), m3.BodyMedium, 0.9)
++		})
++	case 8:
++		column(func() {
++			label(fmt.Sprintf("YOUR %d WRAPPED", data.Year), m3.LabelMedium, 0.8)
++			label("WRAPPED", m3.DisplayLarge, 1)
++			if len(data.TopSongs) > 0 {
++				label("TOP TRACK: "+data.TopSongs[0].Title, m3.BodyLarge, 0.9)
++			}
++			if len(data.TopArtists) > 0 {
++				label("TOP ARTIST: "+data.TopArtists[0].Title, m3.BodyLarge, 0.9)
++			}
++			label("TOTAL MINUTES: "+strconv.Itoa(data.TotalMinutes), m3.BodyLarge, 0.9)
++			label("Canzoni: "+strconv.Itoa(data.UniqueSongs), m3.BodyLarge, 0.9)
++		})
++	}
++}
+diff --git a/internal/app/wrapped_test.go b/internal/app/wrapped_test.go
+new file mode 100644
+index 0000000..bf179f6
+--- /dev/null
++++ b/internal/app/wrapped_test.go
+@@ -0,0 +1,34 @@
++package app
++
++import (
++	"testing"
++	"time"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/history"
++)
++
++func TestWrappedPageShowsStories(t *testing.T) {
++	a := newTestApp(t)
++	a.historyLoaded = true
++	a.history = []history.Entry{
++		{VideoID: "a", Title: "Song A", Artist: "Artist A", PlayedAt: time.Now(), Duration: 3 * time.Minute},
++	}
++	a.router.Push("/wrapped")
++	tt := ui.NewTester(a.view, 900, 900)
++	tt.Frame()
++	if !tt.HasText("WRAPPED") {
++		t.Fatal("Wrapped intro did not render")
++	}
++	if err := tt.Click("Next"); err != nil {
++		t.Fatal(err)
++	}
++	tt.Frame()
++	if a.wrappedSlide != 1 {
++		t.Fatalf("slide = %d", a.wrappedSlide)
++	}
++	if !tt.HasText("TOTAL LISTENING TIME") {
++		t.Fatal("second slide did not render")
++	}
++}
+diff --git a/internal/history/history.go b/internal/history/history.go
+index 716f4cd..2148ba8 100644
+--- a/internal/history/history.go
++++ b/internal/history/history.go
+@@ -16,10 +16,11 @@ import (
+ const MaxEntries = 5000
+ 
+ type Entry struct {
+-	VideoID  string    `json:"videoId"`
+-	Title    string    `json:"title,omitempty"`
+-	Artist   string    `json:"artist,omitempty"`
+-	PlayedAt time.Time `json:"playedAt"`
++	VideoID  string        `json:"videoId"`
++	Title    string        `json:"title,omitempty"`
++	Artist   string        `json:"artist,omitempty"`
++	PlayedAt time.Time     `json:"playedAt"`
++	Duration time.Duration `json:"duration,omitempty"`
+ }
+ 
+ func Append(history []Entry, entries ...Entry) []Entry {
+diff --git a/internal/wrapped/BUILD.bazel b/internal/wrapped/BUILD.bazel
+new file mode 100644
+index 0000000..218678a
+--- /dev/null
++++ b/internal/wrapped/BUILD.bazel
+@@ -0,0 +1,16 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "wrapped",
++    srcs = ["wrapped.go"],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/wrapped",
++    visibility = ["//:__subpackages__"],
++    deps = ["//internal/history"],
++)
++
++go_test(
++    name = "wrapped_test",
++    srcs = ["wrapped_test.go"],
++    embed = [":wrapped"],
++    deps = ["//internal/history"],
++)
+diff --git a/internal/wrapped/wrapped.go b/internal/wrapped/wrapped.go
+new file mode 100644
+index 0000000..fd747f8
+--- /dev/null
++++ b/internal/wrapped/wrapped.go
+@@ -0,0 +1,138 @@
++// Package wrapped turns the local listening history into the nine summaries
++// shown by the Spotify-style Wrapped stories. It is a direct port of the
++// Flutter app's aggregation, using the desktop's local history store.
++package wrapped
++
++import (
++	"sort"
++	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/history"
++)
++
++// PlayStat is one ranked song or artist.
++type PlayStat struct {
++	Title   string
++	Artist  string
++	VideoID string
++	Plays   int
++	Minutes int
++}
++
++// Data is everything the nine slides need.
++type Data struct {
++	Year          int
++	TotalMinutes  int
++	UniqueSongs   int
++	UniqueArtists int
++	TopSongs      []PlayStat
++	TopArtists    []PlayStat
++	Persona       string
++}
++
++// Build aggregates listening history. A negative days value means all time.
++func Build(entries []history.Entry, now time.Time, days int) Data {
++	if days > 0 {
++		entries = within(entries, now, days)
++	}
++	songs := make(map[string]*PlayStat)
++	artists := make(map[string]*PlayStat)
++	var total time.Duration
++	for _, entry := range entries {
++		key := entry.VideoID
++		if key == "" {
++			key = entry.Title
++		}
++		stat := songs[key]
++		if stat == nil {
++			stat = &PlayStat{Title: entry.Title, Artist: entry.Artist, VideoID: entry.VideoID}
++			songs[key] = stat
++		}
++		stat.Plays++
++		stat.Minutes += int(entry.Duration.Minutes())
++		total += entry.Duration
++		if entry.Artist != "" {
++			artist := artists[entry.Artist]
++			if artist == nil {
++				artist = &PlayStat{Title: entry.Artist}
++				artists[entry.Artist] = artist
++			}
++			artist.Plays++
++		}
++	}
++	data := Data{
++		Year:          now.Year(),
++		TotalMinutes:  int(total.Minutes()),
++		UniqueSongs:   len(songs),
++		UniqueArtists: len(artists),
++		TopSongs:      top(songs),
++		TopArtists:    top(artists),
++	}
++	data.Persona = persona(data)
++	return data
++}
++
++func within(entries []history.Entry, now time.Time, days int) []history.Entry {
++	cutoff := now.AddDate(0, 0, -days)
++	result := make([]history.Entry, 0, len(entries))
++	for _, entry := range entries {
++		if !entry.PlayedAt.Before(cutoff) {
++			result = append(result, entry)
++		}
++	}
++	return result
++}
++
++func top(source map[string]*PlayStat) []PlayStat {
++	stats := make([]PlayStat, 0, len(source))
++	for _, stat := range source {
++		stats = append(stats, *stat)
++	}
++	sort.Slice(stats, func(i, j int) bool {
++		if stats[i].Plays != stats[j].Plays {
++			return stats[i].Plays > stats[j].Plays
++		}
++		return stats[i].Title < stats[j].Title
++	})
++	if len(stats) > 5 {
++		stats = stats[:5]
++	}
++	return stats
++}
++
++func persona(data Data) string {
++	switch {
++	case data.UniqueArtists > 120:
++		return "Eclectic Explorer"
++	case data.TotalMinutes > 3000:
++		return "Devoted Listener"
++	case data.UniqueSongs < 30:
++		return "Loyal Replayer"
++	default:
++		return "Curious Mixer"
++	}
++}
++
++// RadarAxes are the five normalised values drawn on the persona slide.
++func RadarAxes(data Data) [5]float64 {
++	clamp := func(value float64) float64 {
++		if value < 0.1 {
++			return 0.1
++		}
++		if value > 1 {
++			return 1
++		}
++		return value
++	}
++	topRatio := 0.2
++	if len(data.TopSongs) > 0 {
++		topRatio = 0.9
++	}
++	return [5]float64{
++		clamp(float64(data.UniqueArtists) / 150),
++		clamp(float64(data.TotalMinutes) / 5000),
++		clamp(float64(data.UniqueSongs) / 300),
++		topRatio,
++		0.7,
++	}
++}
+diff --git a/internal/wrapped/wrapped_test.go b/internal/wrapped/wrapped_test.go
+new file mode 100644
+index 0000000..23c540f
+--- /dev/null
++++ b/internal/wrapped/wrapped_test.go
+@@ -0,0 +1,52 @@
++package wrapped
++
++import (
++	"testing"
++	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/history"
++)
++
++func TestBuild(t *testing.T) {
++	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
++	entries := []history.Entry{
++		{VideoID: "a", Title: "Song A", Artist: "Artist A", PlayedAt: now, Duration: 3 * time.Minute},
++		{VideoID: "a", Title: "Song A", Artist: "Artist A", PlayedAt: now, Duration: 3 * time.Minute},
++		{VideoID: "b", Title: "Song B", Artist: "Artist B", PlayedAt: now, Duration: 4 * time.Minute},
++		{VideoID: "old", Title: "Old", Artist: "Old Artist", PlayedAt: now.AddDate(0, 0, -40), Duration: 5 * time.Minute},
++	}
++	data := Build(entries, now, 30)
++	if data.UniqueSongs != 2 || data.UniqueArtists != 2 {
++		t.Fatalf("counts = %+v", data)
++	}
++	if data.TotalMinutes != 10 {
++		t.Fatalf("minutes = %d", data.TotalMinutes)
++	}
++	if len(data.TopSongs) != 2 || data.TopSongs[0].Title != "Song A" || data.TopSongs[0].Plays != 2 {
++		t.Fatalf("top songs = %+v", data.TopSongs)
++	}
++	if data.Persona != "Loyal Replayer" {
++		t.Fatalf("persona = %q", data.Persona)
++	}
++	axes := RadarAxes(data)
++	if axes[0] != 0.1 || axes[1] != 0.1 || axes[3] != 0.9 {
++		t.Fatalf("radar axes = %v", axes)
++	}
++}
++
++func TestPersonaThresholds(t *testing.T) {
++	cases := []struct {
++		data Data
++		want string
++	}{
++		{Data{UniqueArtists: 121}, "Eclectic Explorer"},
++		{Data{UniqueArtists: 10, TotalMinutes: 3001}, "Devoted Listener"},
++		{Data{UniqueSongs: 5}, "Loyal Replayer"},
++		{Data{UniqueSongs: 100, UniqueArtists: 20}, "Curious Mixer"},
++	}
++	for _, test := range cases {
++		if got := persona(test.data); got != test.want {
++			t.Fatalf("persona = %q, want %q", got, test.want)
++		}
++	}
++}
+-- 
+2.56.0.windows.2
+

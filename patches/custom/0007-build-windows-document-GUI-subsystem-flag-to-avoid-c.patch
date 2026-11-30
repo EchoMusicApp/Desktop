@@ -1,0 +1,36 @@
+From 1a58b304ebecfaef5f34e94cd67c8280aa31566d Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sat, 28 Nov 2026 12:04:52 +0100
+Subject: [PATCH 07/17] build(windows): document GUI subsystem flag to avoid
+ console window
+
+---
+ installer/BUILD_WINDOWS.md | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+ create mode 100644 installer/BUILD_WINDOWS.md
+
+diff --git a/installer/BUILD_WINDOWS.md b/installer/BUILD_WINDOWS.md
+new file mode 100644
+index 0000000..c700e0c
+--- /dev/null
++++ b/installer/BUILD_WINDOWS.md
+@@ -0,0 +1,16 @@
++# Windows build
++
++The Windows executable must be built as a GUI subsystem app so launching it
++does not open a console window:
++
++```sh
++go build -ldflags "-H=windowsgui" -o EchoMusicDesktop.exe .
++```
++
++The upstream `dux-go` lyrics dependency needs
++`patches/dux_go_lyrics_windows.patch` applied when building with plain `go`
++(the official Bazel build already applies it).
++
++After building, copy `EchoMusicDesktop.exe` next to `EchoMusicDesktop.iss` and
++compile the installer with ISCC. Both the portable exe and the setup exe in the
++release were built with the `-H=windowsgui` flag.
+-- 
+2.56.0.windows.2
+
