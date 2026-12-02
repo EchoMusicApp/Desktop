@@ -26,6 +26,8 @@ type hostPairState struct {
 	peer      lansync.Peer
 	code      string
 	expiresAt time.Time
+	sending   bool
+	err       string
 }
 
 func randomSixDigitCode() string {
@@ -53,6 +55,7 @@ func (a *app) startDesktopPairing(peer lansync.Peer) {
 		peer:      peer,
 		code:      code,
 		expiresAt: exp,
+		sending:   true,
 	}
 	a.hostPair = hp
 	mgr := a.lan
@@ -60,13 +63,30 @@ func (a *app) startDesktopPairing(peer lansync.Peer) {
 		DeviceID:    mgr.DeviceID(),
 		DeviceName:  mgr.DeviceName(),
 		Platform:    "desktop",
+		Host:        mgr.LocalIPv4(),
 		Port:        mgr.Port(),
 		ExpiresAtMs: exp.UnixMilli(),
 	}
 	a.run(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		_ = mgr.SendPairStart(ctx, peer, req)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		err := mgr.SendPairStart(ctx, peer, req)
 		cancel()
+		a.update(func() {
+			if a.hostPair != hp {
+				return
+			}
+			hp.sending = false
+			if err != nil {
+				target := peer.Host
+				if target == "" {
+					target = "peer"
+				}
+				hp.err = fmt.Sprintf("Could not reach %s (%s:%d). Check same Wi-Fi, firewall port %d, or USB ADB.", peer.Name, target, peer.Port, peer.Port)
+			} else {
+				hp.err = ""
+			}
+			a.refresh()
+		})
 	})
 	a.refresh()
 }
@@ -80,7 +100,7 @@ func (a *app) hostPairDialog(c *ui.Context) {
 		a.hostPair = nil
 		return
 	}
-	if time.Now().After(hp.expiresAt) {
+	if !hp.sending && hp.err == "" && time.Now().After(hp.expiresAt) {
 		// Auto-refresh 6-digit code every 60s
 		a.startDesktopPairing(hp.peer)
 		return
@@ -88,16 +108,37 @@ func (a *app) hostPairDialog(c *ui.Context) {
 	sc := m3.Of(c).Scheme
 	m3.Dialog(c, &hp.open, 420, func() {
 		m3.EmphasizedText(c, m3.HeadlineSmall, "Pair with "+hp.peer.Name)
-		m3.Text(c, m3.BodyMedium, "Enter this 6-digit code in the popup on "+hp.peer.Name+" to bind devices and sync.").TextColor(sc.OnSurfaceVariant)
-		spaced := hp.code[:3] + " " + hp.code[3:]
-		m3.EmphasizedText(c, m3.DisplaySmall, spaced).TextColor(sc.Primary)
-		rem := max(0, int(time.Until(hp.expiresAt).Seconds()))
-		m3.Text(c, m3.LabelMedium, fmt.Sprintf("Refreshes in %ds", rem)).TextColor(sc.OnSurfaceVariant)
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if m3.Button(c, m3.ButtonSpec{Label: "Cancel", Kind: m3.TextOnly, Key: "host-pair-cancel"}).Clicked() {
-				a.hostPair = nil
-			}
-		})
+		switch {
+		case hp.sending:
+			m3.Text(c, m3.BodyMedium, "Sending pairing request to "+hp.peer.Name+"...").TextColor(sc.OnSurfaceVariant)
+			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+				m3.LoadingIndicator(c, 32, false)
+				if m3.Button(c, m3.ButtonSpec{Label: "Cancel", Kind: m3.TextOnly, Key: "host-pair-cancel"}).Clicked() {
+					a.hostPair = nil
+				}
+			})
+		case hp.err != "":
+			m3.Text(c, m3.BodyMedium, hp.err).TextColor(sc.Error).MaxLines(4)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if m3.Button(c, m3.ButtonSpec{Label: "Cancel", Kind: m3.TextOnly, Key: "host-pair-cancel"}).Clicked() {
+					a.hostPair = nil
+				}
+				if m3.Button(c, m3.ButtonSpec{Label: "Retry", Kind: m3.Tonal, Key: "host-pair-retry"}).Clicked() {
+					a.startDesktopPairing(hp.peer)
+				}
+			})
+		default:
+			m3.Text(c, m3.BodyMedium, "Enter this 6-digit code in the popup on "+hp.peer.Name+" to bind devices and sync.").TextColor(sc.OnSurfaceVariant)
+			spaced := hp.code[:3] + " " + hp.code[3:]
+			m3.EmphasizedText(c, m3.DisplaySmall, spaced).TextColor(sc.Primary)
+			rem := max(0, int(time.Until(hp.expiresAt).Seconds()))
+			m3.Text(c, m3.LabelMedium, fmt.Sprintf("Refreshes in %ds", rem)).TextColor(sc.OnSurfaceVariant)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if m3.Button(c, m3.ButtonSpec{Label: "Cancel", Kind: m3.TextOnly, Key: "host-pair-cancel"}).Clicked() {
+					a.hostPair = nil
+				}
+			})
+		}
 	})
 }
 

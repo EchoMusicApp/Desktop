@@ -8,8 +8,9 @@ import (
 )
 
 type fakeHandler struct {
-	state    PeerState
-	episodes []EpisodeDTO
+	state     PeerState
+	episodes  []EpisodeDTO
+	pairStart chan PairStartPayload
 }
 
 func (f *fakeHandler) GetState() PeerState { return f.state }
@@ -39,13 +40,17 @@ func (f *fakeHandler) MergeEpisodes(episodes []EpisodeDTO) []EpisodeDTO {
 	f.episodes = MergeEpisodeLists(f.episodes, episodes)
 	return f.episodes
 }
-func (f *fakeHandler) OnPeersChanged([]Peer)                 {}
-func (f *fakeHandler) OnPairStart(PairStartPayload)          {}
+func (f *fakeHandler) OnPeersChanged([]Peer) {}
+func (f *fakeHandler) OnPairStart(req PairStartPayload) {
+	if f.pairStart != nil {
+		f.pairStart <- req
+	}
+}
 func (f *fakeHandler) OnPairVerify(PairVerifyRequest) PairVerifyResponse {
 	return PairVerifyResponse{OK: true}
 }
-func (f *fakeHandler) OnUnpair(string)                       {}
-func (f *fakeHandler) BuildSyncBundle() SyncBundle           { return SyncBundle{} }
+func (f *fakeHandler) OnUnpair(string)                         {}
+func (f *fakeHandler) BuildSyncBundle() SyncBundle             { return SyncBundle{} }
 func (f *fakeHandler) ApplySyncBundle(b SyncBundle) SyncBundle { return b }
 
 func TestMDNSPacketRoundtrip(t *testing.T) {
@@ -122,5 +127,100 @@ func TestHTTPControlHandoffAndEpisodeSync(t *testing.T) {
 	merged, err := mgr.SyncEpisodes(ctx, peer, []EpisodeDTO{{VideoID: "ep2", PositionMs: 12000, UpdatedAt: 150}})
 	if err != nil || len(merged) != 2 {
 		t.Fatalf("episode sync failed: merged=%+v err=%v", merged, err)
+	}
+}
+
+func TestSelectLocalIPv4SkipsVirtualAdapters(t *testing.T) {
+	ifaces := []localNetIface{
+		{
+			Name:  "vEthernet (WSL)",
+			Flags: net.FlagUp | net.FlagMulticast,
+			Addrs: []net.IP{net.IPv4(172, 24, 16, 1)},
+		},
+		{
+			Name:  "VirtualBox Host-Only Network",
+			Flags: net.FlagUp | net.FlagMulticast,
+			Addrs: []net.IP{net.IPv4(192, 168, 56, 1)},
+		},
+		{
+			Name:  "Tailscale",
+			Flags: net.FlagUp | net.FlagPointToPoint,
+			Addrs: []net.IP{net.IPv4(100, 100, 10, 2)},
+		},
+		{
+			Name:  "Wi-Fi",
+			Flags: net.FlagUp | net.FlagMulticast,
+			Addrs: []net.IP{net.IPv4(192, 168, 1, 42)},
+		},
+	}
+	got := selectLocalIPv4(ifaces, net.IPv4(192, 168, 1, 42))
+	if got == nil || !got.Equal(net.IPv4(192, 168, 1, 42)) {
+		t.Fatalf("expected Wi-Fi 192.168.1.42, got %v", got)
+	}
+}
+
+func TestMDNSPrefersPacketSourceIPOverWrongTXTIP(t *testing.T) {
+	pkt := buildServiceResponse(
+		ServiceType,
+		"EchoMusic-s25._echomusic._tcp.local.",
+		"echomusic-s25.local.",
+		45870,
+		net.IPv4(10, 8, 0, 2),
+		map[string]string{
+			"id":       "s25id",
+			"name":     "Galaxy S25",
+			"platform": "android",
+			"ip":       "10.8.0.2",
+			"version":  "1",
+		},
+	)
+	svc := newMDNSService("vivobook-1", "Vivobook", "desktop", 45871, nil)
+	svc.handlePacket(nil, &net.UDPAddr{IP: net.IPv4(192, 168, 1, 77), Port: 5353}, pkt)
+
+	peers := svc.Peers()
+	if len(peers) != 1 {
+		t.Fatalf("expected 1 peer, got %d", len(peers))
+	}
+	if peers[0].Host != "192.168.1.77" {
+		t.Fatalf("expected LAN packet source IP 192.168.1.77, got %q", peers[0].Host)
+	}
+}
+
+type pairRecordingHandler struct {
+	fakeHandler
+	started chan PairStartPayload
+}
+
+func (p *pairRecordingHandler) OnPairStart(req PairStartPayload) {
+	p.started <- req
+}
+
+func TestPairStartFillsHostFromRemoteAddrAndDefaultsPort(t *testing.T) {
+	h := &pairRecordingHandler{started: make(chan PairStartPayload, 1)}
+	mgr := NewManager("vivobook", "Vivobook", "desktop", h)
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer mgr.Stop()
+
+	peer := Peer{ID: "vivobook", Name: "Vivobook", Host: "127.0.0.1", Port: mgr.Port()}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	if err := mgr.SendPairStart(ctx, peer, PairStartPayload{
+		DeviceID:    "s25",
+		DeviceName:  "Galaxy S25",
+		Platform:    "android",
+		ExpiresAtMs: time.Now().Add(time.Minute).UnixMilli(),
+	}); err != nil {
+		t.Fatalf("SendPairStart: %v", err)
+	}
+
+	got := <-h.started
+	if got.Host != "127.0.0.1" {
+		t.Fatalf("expected remote loopback host 127.0.0.1, got %q", got.Host)
+	}
+	if got.Port != preferredAndroidPort {
+		t.Fatalf("expected default android port %d, got %d", preferredAndroidPort, got.Port)
 	}
 }

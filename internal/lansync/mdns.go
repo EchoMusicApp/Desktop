@@ -13,17 +13,17 @@ import (
 )
 
 const (
-	mdnsAddr        = "224.0.0.251:5353"
-	ServiceType     = "_echomusic._tcp.local."
-	dnsClassIN      = 1
-	dnsTypeA        = 1
-	dnsTypePTR      = 12
-	dnsTypeTXT      = 16
-	dnsTypeSRV      = 33
-	defaultTTL      = 120
-	peerExpiry      = 45 * time.Second
-	announceEvery   = 15 * time.Second
-	queryEvery      = 5 * time.Second
+	mdnsAddr      = "224.0.0.251:5353"
+	ServiceType   = "_echomusic._tcp.local."
+	dnsClassIN    = 1
+	dnsTypeA      = 1
+	dnsTypePTR    = 12
+	dnsTypeTXT    = 16
+	dnsTypeSRV    = 33
+	defaultTTL    = 120
+	peerExpiry    = 45 * time.Second
+	announceEvery = 15 * time.Second
+	queryEvery    = 5 * time.Second
 )
 
 type Peer struct {
@@ -44,6 +44,7 @@ type mdnsService struct {
 	selfName     string
 	selfPlatform string
 	port         int
+	unicastQuery bool
 
 	mu     sync.RWMutex
 	peers  map[string]Peer // keyed by device ID
@@ -97,6 +98,7 @@ func (m *mdnsService) Start(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		m.unicastQuery = true
 	}
 	conn, ok := pc.(*net.UDPConn)
 	if !ok {
@@ -232,30 +234,55 @@ func (m *mdnsService) hostName() string {
 }
 
 func (m *mdnsService) sendQuery(conn *net.UDPConn, maddr *net.UDPAddr) {
-	pkt := buildPTRQuery(ServiceType)
+	qclass := uint16(dnsClassIN)
+	if m.unicastQuery {
+		qclass |= 0x8000 // Request unicast replies when falling back from :5353 to an ephemeral port.
+	}
+	pkt := buildPTRQuery(ServiceType, qclass)
+	if maddr != nil && maddr.IP.IsMulticast() {
+		if targets := lanMulticastIPv4s(); len(targets) > 0 {
+			for _, ip := range targets {
+				_ = setMulticastInterface(conn, ip)
+				_, _ = conn.WriteToUDP(pkt, maddr)
+			}
+			return
+		}
+	}
 	_, _ = conn.WriteToUDP(pkt, maddr)
 }
 
 func (m *mdnsService) sendAnnounce(conn *net.UDPConn, dst *net.UDPAddr) {
+	buildAnnounce := func(ip net.IP) []byte {
+		return buildServiceResponse(
+			ServiceType,
+			m.instanceName(),
+			m.hostName(),
+			m.port,
+			ip,
+			map[string]string{
+				"id":       m.selfID,
+				"name":     m.selfName,
+				"platform": m.selfPlatform,
+				"ip":       ip.String(),
+				"version":  "1",
+			},
+		)
+	}
+	if dst != nil && dst.IP.IsMulticast() {
+		if targets := lanMulticastIPv4s(); len(targets) > 0 {
+			for _, ip := range targets {
+				_ = setMulticastInterface(conn, ip)
+				_, _ = conn.WriteToUDP(buildAnnounce(ip), dst)
+			}
+			return
+		}
+	}
 	ip := primaryLocalIPv4()
 	if ip == nil {
 		return
 	}
-	pkt := buildServiceResponse(
-		ServiceType,
-		m.instanceName(),
-		m.hostName(),
-		m.port,
-		ip,
-		map[string]string{
-			"id":       m.selfID,
-			"name":     m.selfName,
-			"platform": m.selfPlatform,
-			"ip":       ip.String(),
-			"version":  "1",
-		},
-	)
-	_, _ = conn.WriteToUDP(pkt, dst)
+	_ = setMulticastInterface(conn, ip)
+	_, _ = conn.WriteToUDP(buildAnnounce(ip), dst)
 }
 
 func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []byte) {
@@ -338,14 +365,19 @@ func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []b
 		if pp.port <= 0 {
 			continue
 		}
-		host := pp.txt["ip"]
-		if host == "" {
-			host = hostIPs[pp.target]
-		}
-		if host == "" && src != nil && src.IP != nil {
-			if ip4 := src.IP.To4(); ip4 != nil && (selfIP == nil || !ip4.Equal(selfIP)) {
+		var host string
+		// Prefer the actual UDP packet source IP when it arrives from another LAN host so
+		// virtual/VPN addresses advertised inside TXT or A records do not override the route.
+		if src != nil && src.IP != nil {
+			if ip4 := src.IP.To4(); ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && !ip4.IsUnspecified() && (selfIP == nil || !ip4.Equal(selfIP)) {
 				host = ip4.String()
 			}
+		}
+		if host == "" {
+			host = pp.txt["ip"]
+		}
+		if host == "" {
+			host = hostIPs[pp.target]
 		}
 		if host == "" {
 			continue
@@ -393,31 +425,131 @@ func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []b
 	}
 }
 
+type localNetIface struct {
+	Name  string
+	Flags net.Flags
+	Addrs []net.IP
+}
+
 func primaryLocalIPv4() net.IP {
+	return selectLocalIPv4(readLocalIfaces(), outboundLocalIPv4())
+}
+
+func lanMulticastIPv4s() []net.IP {
+	var out []net.IP
+	for _, ifi := range readLocalIfaces() {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 || ifi.Flags&net.FlagMulticast == 0 {
+			continue
+		}
+		if ifi.Flags&net.FlagPointToPoint != 0 || isVirtualOrTunnelIface(strings.ToLower(ifi.Name)) {
+			continue
+		}
+		for _, ip := range ifi.Addrs {
+			if ip4 := ip.To4(); ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && !ip4.IsUnspecified() {
+				out = append(out, ip4)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func readLocalIfaces() []localNetIface {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
+	candidates := make([]localNetIface, 0, len(ifaces))
 	for _, ifi := range ifaces {
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 {
-			continue
-		}
 		addrs, err := ifi.Addrs()
 		if err != nil {
 			continue
 		}
+		var ips []net.IP
 		for _, addr := range addrs {
-			ipNet, ok := addr.(*net.IPNet)
-			if !ok {
+			if ipNet, ok := addr.(*net.IPNet); ok {
+				if ip4 := ipNet.IP.To4(); ip4 != nil {
+					ips = append(ips, ip4)
+				}
+			}
+		}
+		candidates = append(candidates, localNetIface{
+			Name:  ifi.Name,
+			Flags: ifi.Flags,
+			Addrs: ips,
+		})
+	}
+	return candidates
+}
+
+func outboundLocalIPv4() net.IP {
+	conn, err := net.DialTimeout("udp4", "1.1.1.1:80", 50*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		return ua.IP.To4()
+	}
+	return nil
+}
+
+func selectLocalIPv4(ifaces []localNetIface, preferred net.IP) net.IP {
+	var bestIP net.IP
+	bestScore := -10000
+	for _, ifi := range ifaces {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		lowerName := strings.ToLower(ifi.Name)
+		virtual := isVirtualOrTunnelIface(lowerName) || ifi.Flags&net.FlagPointToPoint != 0
+		for _, raw := range ifi.Addrs {
+			ip4 := raw.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
 				continue
 			}
-			ip4 := ipNet.IP.To4()
-			if ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() {
-				return ip4
+			score := 0
+			if virtual {
+				score -= 1000
+			}
+			if !virtual && preferred != nil && ip4.Equal(preferred.To4()) {
+				score += 100
+			}
+			if ifi.Flags&net.FlagMulticast != 0 {
+				score += 50
+			}
+			if strings.Contains(lowerName, "wi-fi") || strings.Contains(lowerName, "wifi") ||
+				strings.Contains(lowerName, "wlan") || strings.Contains(lowerName, "eth") ||
+				strings.HasPrefix(lowerName, "en") || strings.HasPrefix(lowerName, "wl") {
+				score += 30
+			}
+			if ip4.IsPrivate() {
+				score += 20
+				if ip4[0] == 192 && ip4[1] == 168 {
+					score += 10
+				}
+			}
+			if bestIP == nil || score > bestScore {
+				bestIP = ip4
+				bestScore = score
 			}
 		}
 	}
-	return nil
+	return bestIP
+}
+
+func isVirtualOrTunnelIface(lowerName string) bool {
+	for _, pat := range []string{
+		"vethernet", "wsl", "hyper-v", "docker", "br-", "veth",
+		"virtualbox", "vbox", "vmware", "vmnet",
+		"utun", "tun", "tap", "wg", "tailscale", "zerotier",
+		"npcap", "loopback", "teredo", "isatap",
+	} {
+		if strings.Contains(lowerName, pat) {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Minimal DNS/mDNS Wire Codec ---
@@ -459,7 +591,7 @@ func encodeDNSName(buf *bytes.Buffer, name string) {
 	buf.WriteByte(0)
 }
 
-func buildPTRQuery(service string) []byte {
+func buildPTRQuery(service string, qclass uint16) []byte {
 	var buf bytes.Buffer
 	_ = binary.Write(&buf, binary.BigEndian, uint16(0)) // ID
 	_ = binary.Write(&buf, binary.BigEndian, uint16(0)) // Flags: standard query
@@ -469,7 +601,7 @@ func buildPTRQuery(service string) []byte {
 	_ = binary.Write(&buf, binary.BigEndian, uint16(0)) // ARCOUNT
 	encodeDNSName(&buf, service)
 	_ = binary.Write(&buf, binary.BigEndian, uint16(dnsTypePTR))
-	_ = binary.Write(&buf, binary.BigEndian, uint16(dnsClassIN))
+	_ = binary.Write(&buf, binary.BigEndian, qclass)
 	return buf.Bytes()
 }
 

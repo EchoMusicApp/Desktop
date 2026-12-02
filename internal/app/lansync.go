@@ -206,7 +206,18 @@ func (h *appLANHandler) OnPairStart(req lansync.PairStartPayload) {
 		}
 		for _, p := range h.a.lanPeers {
 			if p.ID == req.DeviceID {
-				peer = p
+				if peer.Name == "" {
+					peer.Name = p.Name
+				}
+				if peer.Platform == "" || peer.Platform == "unknown" {
+					peer.Platform = p.Platform
+				}
+				if peer.Host == "" {
+					peer.Host = p.Host
+				}
+				if peer.Port <= 0 {
+					peer.Port = p.Port
+				}
 				break
 			}
 		}
@@ -221,6 +232,9 @@ func (h *appLANHandler) OnPairStart(req lansync.PairStartPayload) {
 		}
 		if h.a.desktop != nil {
 			h.a.desktop.bringToFront()
+			if !h.a.desktop.appActive() {
+				h.a.desktop.notifyPairRequest(peer.Name)
+			}
 		}
 		h.a.refresh()
 	})
@@ -748,7 +762,7 @@ func (a *app) lanSyncSetting(c *ui.Context) {
 						if p.Platform == "android" {
 							peerIcon = m3.IconSmartphone
 						}
-						card := ui.Column(c.Key("lan-peer-"+p.ID)).Gap(10).Padding(12).Radius(m3.Medium).Background(sc.SurfaceContainer)
+						card := ui.Column(c.Key("lan-peer-" + p.ID)).Gap(10).Padding(12).Radius(m3.Medium).Background(sc.SurfaceContainer)
 						if isLive || isPaired {
 							card.Border(1, sc.Primary.Alpha(0.5))
 						}

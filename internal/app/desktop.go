@@ -136,6 +136,36 @@ func (d *desktop) notify(item youtube.MusicItem, icon []byte) {
 	}
 }
 
+func (d *desktop) notifyPairRequest(peerName string) {
+	if d == nil || runtime.GOOS == "darwin" || !mygo.NotificationsSupported() {
+		return
+	}
+	if d.notification != nil {
+		d.notification.Close()
+		d.notification = nil
+	}
+	n := mygo.NewNotification(mygo.NotificationOptions{
+		ID:    "echo-connect-pair",
+		Title: "Echo Connect Pairing Request",
+		Body:  peerName + " wants to pair. Open Echo Music to enter the 6-digit code.",
+		Group: "echo-connect",
+	})
+	n.OnClick(func() {
+		d.update(func() {
+			d.bringToFront()
+			if d.notification == n {
+				d.notification = nil
+			}
+		})
+		n.Close()
+	})
+	d.notification = n
+	if err := n.Show(); err != nil {
+		log.Printf("showing pair notification: %v", err)
+		d.notification = nil
+	}
+}
+
 const toggleShortcut = "CmdOrCtrl+Shift+Space"
 
 func (d *desktop) setShortcut(on bool, toggle func()) bool {
