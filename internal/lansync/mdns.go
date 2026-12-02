@@ -47,6 +47,7 @@ type mdnsService struct {
 	unicastQuery bool
 
 	mu     sync.RWMutex
+	txMu   sync.Mutex
 	peers  map[string]Peer // keyed by device ID
 	byInst map[string]*partialPeer
 	conns  []*net.UDPConn
@@ -57,7 +58,7 @@ type partialPeer struct {
 	instance string
 	target   string
 	port     int
-	host     string
+	srcHost  string
 	txt      map[string]string
 	seenAt   time.Time
 }
@@ -233,6 +234,18 @@ func (m *mdnsService) hostName() string {
 	return fmt.Sprintf("echomusic-%s.local.", clean)
 }
 
+func (m *mdnsService) writeMulticast(conn *net.UDPConn, ifaceIP net.IP, dst *net.UDPAddr, pkt []byte) {
+	if conn == nil || dst == nil {
+		return
+	}
+	m.txMu.Lock()
+	defer m.txMu.Unlock()
+	if ifaceIP != nil {
+		_ = setMulticastInterface(conn, ifaceIP)
+	}
+	_, _ = conn.WriteToUDP(pkt, dst)
+}
+
 func (m *mdnsService) sendQuery(conn *net.UDPConn, maddr *net.UDPAddr) {
 	qclass := uint16(dnsClassIN)
 	if m.unicastQuery {
@@ -242,13 +255,12 @@ func (m *mdnsService) sendQuery(conn *net.UDPConn, maddr *net.UDPAddr) {
 	if maddr != nil && maddr.IP.IsMulticast() {
 		if targets := lanMulticastIPv4s(); len(targets) > 0 {
 			for _, ip := range targets {
-				_ = setMulticastInterface(conn, ip)
-				_, _ = conn.WriteToUDP(pkt, maddr)
+				m.writeMulticast(conn, ip, maddr, pkt)
 			}
 			return
 		}
 	}
-	_, _ = conn.WriteToUDP(pkt, maddr)
+	m.writeMulticast(conn, nil, maddr, pkt)
 }
 
 func (m *mdnsService) sendAnnounce(conn *net.UDPConn, dst *net.UDPAddr) {
@@ -271,8 +283,7 @@ func (m *mdnsService) sendAnnounce(conn *net.UDPConn, dst *net.UDPAddr) {
 	if dst != nil && dst.IP.IsMulticast() {
 		if targets := lanMulticastIPv4s(); len(targets) > 0 {
 			for _, ip := range targets {
-				_ = setMulticastInterface(conn, ip)
-				_, _ = conn.WriteToUDP(buildAnnounce(ip), dst)
+				m.writeMulticast(conn, ip, dst, buildAnnounce(ip))
 			}
 			return
 		}
@@ -281,8 +292,7 @@ func (m *mdnsService) sendAnnounce(conn *net.UDPConn, dst *net.UDPAddr) {
 	if ip == nil {
 		return
 	}
-	_ = setMulticastInterface(conn, ip)
-	_, _ = conn.WriteToUDP(buildAnnounce(ip), dst)
+	m.writeMulticast(conn, ip, dst, buildAnnounce(ip))
 }
 
 func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []byte) {
@@ -313,6 +323,7 @@ func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []b
 	m.mu.Lock()
 	var updated bool
 	hostIPs := make(map[string]string)
+	touched := make(map[string]bool)
 
 	for _, rr := range allRecords {
 		if rr.rtype == dnsTypeA && len(rr.rdata) == 4 {
@@ -331,6 +342,7 @@ func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []b
 					m.byInst[key] = pp
 				}
 				pp.seenAt = now
+				touched[key] = true
 			}
 		case dnsTypeSRV:
 			key := strings.ToLower(rr.name)
@@ -343,6 +355,7 @@ func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []b
 				pp.target = strings.ToLower(rr.target)
 				pp.port = int(rr.port)
 				pp.seenAt = now
+				touched[key] = true
 			}
 		case dnsTypeTXT:
 			key := strings.ToLower(rr.name)
@@ -356,23 +369,34 @@ func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []b
 					pp.txt[k] = v
 				}
 				pp.seenAt = now
+				touched[key] = true
 			}
 		}
 	}
 
+	if len(touched) == 0 && len(hostIPs) == 0 {
+		m.mu.Unlock()
+		return
+	}
+
 	selfIP := primaryLocalIPv4()
-	for _, pp := range m.byInst {
+	var pktSrcHost string
+	if src != nil && src.IP != nil {
+		if ip4 := src.IP.To4(); ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && !ip4.IsUnspecified() && (selfIP == nil || !ip4.Equal(selfIP)) {
+			pktSrcHost = ip4.String()
+		}
+	}
+
+	for instKey, pp := range m.byInst {
 		if pp.port <= 0 {
 			continue
 		}
-		var host string
-		// Prefer the actual UDP packet source IP when it arrives from another LAN host so
-		// virtual/VPN addresses advertised inside TXT or A records do not override the route.
-		if src != nil && src.IP != nil {
-			if ip4 := src.IP.To4(); ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && !ip4.IsUnspecified() && (selfIP == nil || !ip4.Equal(selfIP)) {
-				host = ip4.String()
-			}
+		// Apply packet source IPv4 only to peers updated by this packet so another peer or
+		// unrelated mDNS responder cannot overwrite a cached peer's address.
+		if touched[instKey] && pktSrcHost != "" {
+			pp.srcHost = pktSrcHost
 		}
+		host := pp.srcHost
 		if host == "" {
 			host = pp.txt["ip"]
 		}
@@ -397,13 +421,17 @@ func (m *mdnsService) handlePacket(conn *net.UDPConn, src *net.UDPAddr, data []b
 		if platform == "" {
 			platform = "unknown"
 		}
+		lastSeen := pp.seenAt
+		if lastSeen.IsZero() {
+			lastSeen = now
+		}
 		peer := Peer{
 			ID:       id,
 			Name:     name,
 			Platform: platform,
 			Host:     host,
 			Port:     pp.port,
-			LastSeen: now,
+			LastSeen: lastSeen,
 		}
 		prev, exists := m.peers[id]
 		if !exists || prev.Host != peer.Host || prev.Port != peer.Port || prev.Name != peer.Name {

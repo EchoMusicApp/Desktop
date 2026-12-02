@@ -211,8 +211,47 @@ func (m *Manager) LocalIPv4() string {
 
 const (
 	preferredDesktopPort = 45871
-	preferredAndroidPort = 45870
+	PreferredAndroidPort = 45870
+	preferredAndroidPort = PreferredAndroidPort
 )
+
+// ResolvePairStartPeer resolves the authoritative Peer for an incoming PairStart request,
+// filling missing metadata/port from discovered peers before applying platform port defaults.
+func ResolvePairStartPeer(req PairStartPayload, discovered []Peer) Peer {
+	peer := Peer{
+		ID:       req.DeviceID,
+		Name:     req.DeviceName,
+		Platform: req.Platform,
+		Host:     req.Host,
+		Port:     req.Port,
+	}
+	for _, p := range discovered {
+		if p.ID != req.DeviceID {
+			continue
+		}
+		if peer.Name == "" {
+			peer.Name = p.Name
+		}
+		if peer.Platform == "" || peer.Platform == "unknown" {
+			peer.Platform = p.Platform
+		}
+		if peer.Host == "" {
+			peer.Host = p.Host
+		}
+		if peer.Port <= 0 {
+			peer.Port = p.Port
+		}
+		break
+	}
+	if peer.Port <= 0 {
+		if strings.EqualFold(peer.Platform, "desktop") {
+			peer.Port = preferredDesktopPort
+		} else {
+			peer.Port = PreferredAndroidPort
+		}
+	}
+	return peer
+}
 
 func (m *Manager) Start(parent context.Context) error {
 	m.mu.Lock()
@@ -448,9 +487,6 @@ func (m *Manager) handlePairStart(w http.ResponseWriter, r *http.Request) {
 				payload.Host = "127.0.0.1"
 			}
 		}
-	}
-	if payload.Port <= 0 {
-		payload.Port = preferredAndroidPort
 	}
 	m.handler.OnPairStart(payload)
 	writeJSON(w, map[string]any{"ok": true})

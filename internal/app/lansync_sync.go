@@ -81,7 +81,7 @@ func (a *app) startDesktopPairing(peer lansync.Peer) {
 				if target == "" {
 					target = "peer"
 				}
-				hp.err = fmt.Sprintf("Could not reach %s (%s:%d). Check same Wi-Fi, firewall port %d, or USB ADB.", peer.Name, target, peer.Port, peer.Port)
+				hp.err = fmt.Sprintf("Delivery to %s (%s:%d) could not be confirmed. If no popup appeared on your phone, check same Wi-Fi, firewall port %d, or USB ADB and click Retry.", peer.Name, target, peer.Port, peer.Port)
 			} else {
 				hp.err = ""
 			}
@@ -117,25 +117,31 @@ func (a *app) hostPairDialog(c *ui.Context) {
 					a.hostPair = nil
 				}
 			})
-		case hp.err != "":
-			m3.Text(c, m3.BodyMedium, hp.err).TextColor(sc.Error).MaxLines(4)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if m3.Button(c, m3.ButtonSpec{Label: "Cancel", Kind: m3.TextOnly, Key: "host-pair-cancel"}).Clicked() {
-					a.hostPair = nil
-				}
-				if m3.Button(c, m3.ButtonSpec{Label: "Retry", Kind: m3.Tonal, Key: "host-pair-retry"}).Clicked() {
-					a.startDesktopPairing(hp.peer)
-				}
-			})
 		default:
+			// Keep the 6-digit code visible even when delivery fails or times out so the user can still complete
+			// pairing if the peer received /v1/pair/start before its response was dropped.
 			m3.Text(c, m3.BodyMedium, "Enter this 6-digit code in the popup on "+hp.peer.Name+" to bind devices and sync.").TextColor(sc.OnSurfaceVariant)
 			spaced := hp.code[:3] + " " + hp.code[3:]
 			m3.EmphasizedText(c, m3.DisplaySmall, spaced).TextColor(sc.Primary)
 			rem := max(0, int(time.Until(hp.expiresAt).Seconds()))
-			m3.Text(c, m3.LabelMedium, fmt.Sprintf("Refreshes in %ds", rem)).TextColor(sc.OnSurfaceVariant)
+			statusText := fmt.Sprintf("Refreshes in %ds", rem)
+			if hp.err != "" && rem == 0 {
+				statusText = "Code expired — click Retry to send a new code"
+			} else if hp.err != "" {
+				statusText = fmt.Sprintf("Expires in %ds", rem)
+			}
+			m3.Text(c, m3.LabelMedium, statusText).TextColor(sc.OnSurfaceVariant)
+			if hp.err != "" {
+				m3.Text(c, m3.BodySmall, hp.err).TextColor(sc.Error).MaxLines(4)
+			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if m3.Button(c, m3.ButtonSpec{Label: "Cancel", Kind: m3.TextOnly, Key: "host-pair-cancel"}).Clicked() {
 					a.hostPair = nil
+				}
+				if hp.err != "" {
+					if m3.Button(c, m3.ButtonSpec{Label: "Retry", Kind: m3.Tonal, Key: "host-pair-retry"}).Clicked() {
+						a.startDesktopPairing(hp.peer)
+					}
 				}
 			})
 		}
