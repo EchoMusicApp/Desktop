@@ -15,22 +15,22 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
 	"github.com/EchoMusicApp/Echo-Music/internal/cookies"
 	"github.com/EchoMusicApp/Echo-Music/internal/discordrpc"
+	"github.com/EchoMusicApp/Echo-Music/internal/ga4"
 	"github.com/EchoMusicApp/Echo-Music/internal/history"
 	"github.com/EchoMusicApp/Echo-Music/internal/lansync"
 	"github.com/EchoMusicApp/Echo-Music/internal/lru"
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
+	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 	"github.com/EchoMusicApp/Echo-Music/internal/mcpcontrol"
+	"github.com/EchoMusicApp/Echo-Music/internal/player"
 	"github.com/EchoMusicApp/Echo-Music/internal/posthog"
 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
 	"github.com/EchoMusicApp/Echo-Music/internal/report"
 	"github.com/EchoMusicApp/Echo-Music/internal/sentry"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
-	"github.com/EchoMusicApp/Echo-Music/internal/ga4"
-	"github.com/EchoMusicApp/Echo-Music/internal/m3"
-	"github.com/EchoMusicApp/Echo-Music/internal/player"
 	"github.com/EchoMusicApp/Echo-Music/internal/systemmedia"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 )
 
 type app struct {
@@ -47,19 +47,24 @@ type app struct {
 	lan              *lansync.Manager
 	lanPeers         []lansync.Peer
 	lanRemoteStates  map[string]lansync.PeerState
+	lanRemoteStateAt time.Time
 	lanActivePeerID  string
 	lanSuppressUntil time.Time
+	lanHandoff       task
+	lanHandoffSend   task
+	lanHandoffPaused bool
+	lanPairRevision  uint64
 	lanError         string
 	lanStatus        string
 	pairDialog       *pairDialogState
-	hostPair         *hostPairState
-	settingsTab          int
-	settingsRailExpanded bool
-	settingsScrolls      [8]ui.ScrollState
 	syncedPlaylists  []lansync.PlaylistSyncDTO
 	lanSyncLogs      []string
 	lanLastSyncAt    time.Time
-	lanSyncBusy      bool
+	lanSync          task
+
+	settingsTab          int
+	settingsRailExpanded bool
+	settingsScrolls      [8]ui.ScrollState
 
 	desktop      *desktop
 	router       *ui.Router
