@@ -67,7 +67,6 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.signInDialog(c)
 	a.pairCodeDialog(c)
-	a.hostPairDialog(c)
 	a.newPlaylistDialog(c)
 	a.deletePlaylistDialog(c)
 	a.addToPlaylistDialog(c)
@@ -370,7 +369,7 @@ func (a *app) routerView(c *ui.Context) {
 		r, _ := matchRoute(page.Path())
 		page.Title(r.title)
 		switch {
-		case r.needsAccount != nil && !a.signedIn():
+		case r.needsAccount != nil && !a.signedIn() && (r.id != routeLibrary || len(a.syncedPlaylists) == 0):
 			prompt := *r.needsAccount
 			if a.account.expired != "" {
 				prompt = signInPrompt{m3.IconLogin, "Your session expired", "Sign in again to see " + prompt.what + ".", prompt.what}

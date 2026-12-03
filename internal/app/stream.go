@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 )
 
 func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces) audio.Resolver {
@@ -227,6 +227,11 @@ func (a *app) syncPreload() {
 func (a *app) followed(tag string) {
 	i, next, ok := a.following()
 	if !ok || next.VideoID != tag || a.preloaded.id != tag {
+		if a.lanHandoffPaused {
+			a.player.Stop()
+			a.resumeID = a.current.VideoID
+			return
+		}
 		a.trackEnded()
 		return
 	}
@@ -243,6 +248,14 @@ func (a *app) followed(tag string) {
 	if item.IsEpisode() {
 		if a.signedIn() {
 			startAt = max(startAt, episodeProgressPosition(item, found.total))
+		}
+		if startAt > 0 && a.lanHandoffPaused {
+			// The preloaded decoder starts at zero. Keep the episode at its saved position
+			// so the handoff snapshot and any later local restart both use that position.
+			a.player.Stop()
+			a.scrub, a.resumeID = startAt.Seconds(), item.VideoID
+			a.afterEnter(item, changed)
+			return
 		}
 		if startAt > 0 {
 			a.seek(startAt)

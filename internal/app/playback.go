@@ -59,7 +59,7 @@ type playback struct {
 
 	suspendedWhilePlaying bool
 
-	resumeID        string
+	resumeID         string
 	episodes         []playstate.Episode
 	episodesHydrated map[string]bool
 	episodeProgress  *episodeProgressSync
@@ -86,7 +86,7 @@ func (a *app) playFrom(item youtube.MusicItem, tracks []youtube.MusicItem, index
 }
 
 func (a *app) playFromWithContinuation(item youtube.MusicItem, tracks []youtube.MusicItem, index int, options youtube.UpNextOptions, source, token string) {
-	if item.VideoID == "" {
+	if item.VideoID == "" || a.lanHandoffSend.busy() {
 		return
 	}
 	if peer, ok := a.activeLANPeer(); ok && time.Now().After(a.lanSuppressUntil) {
@@ -171,6 +171,10 @@ func (a *app) skipUnplayable(item youtube.MusicItem) {
 }
 
 func (a *app) startTrack(item youtube.MusicItem, automatic bool) {
+	if a.lanHandoffSend.busy() {
+		return
+	}
+	a.lanHandoff.stop()
 	a.aiCheck.stop()
 	a.stream.stop()
 	startAt, changed := a.enterTrack(item, automatic)
@@ -181,6 +185,7 @@ func (a *app) startTrack(item youtube.MusicItem, automatic bool) {
 }
 
 func (a *app) startTrackNow(item youtube.MusicItem, startAt time.Duration, changed bool) {
+	a.lanHandoffPaused = false
 	a.streamAudio(item, startAt, changed)
 	a.afterEnter(item, changed)
 }
@@ -421,7 +426,7 @@ func (a *app) poll() {
 		a.followed(tag)
 		return
 	}
-	if failure := a.player.Failure(); failure != "" {
+	if failure := a.player.Failure(); failure != "" && !a.lanHandoffPaused {
 		if a.stream.busy() {
 			return
 		}
@@ -443,7 +448,7 @@ func (a *app) poll() {
 		}
 		return
 	}
-	if a.player.Ended() {
+	if !a.lanHandoffPaused && a.player.Ended() {
 		if !a.stream.busy() {
 			a.trackEnded()
 		}
@@ -550,6 +555,7 @@ func (a *app) seek(position time.Duration) {
 }
 
 func (a *app) seekLocal(position time.Duration) {
+	a.lanHandoff.stop()
 	a.scrobble.listen.Break()
 	a.seekTarget = position
 	if !a.seeking.busy() {
@@ -609,10 +615,17 @@ func (a *app) resume() {
 }
 
 func (a *app) resumeLocal() {
-	if a.starting() || a.player.Playing() {
+	if a.lanHandoffSend.busy() || a.starting() || a.player.Playing() {
 		return
 	}
-	if a.playErr != "" || !a.player.Active() || a.player.Ended() {
+	a.lanHandoff.stop()
+	restart := a.lanHandoffPaused && a.player.Failure() != ""
+	if restart {
+		a.resumeID = a.current.VideoID
+		a.scrub = a.player.Position().Seconds()
+	}
+	a.lanHandoffPaused = false
+	if restart || a.playErr != "" || !a.player.Active() || a.player.Ended() {
 		if a.current.VideoID != "" {
 			a.startLocal(a.current)
 		}
@@ -634,6 +647,7 @@ func (a *app) pause() {
 }
 
 func (a *app) pauseLocal() {
+	a.lanHandoff.stop()
 	a.player.Pause()
 	a.finishEpisodeProgress(false)
 	a.syncSystemMedia()
