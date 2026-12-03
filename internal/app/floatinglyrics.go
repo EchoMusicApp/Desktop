@@ -100,29 +100,39 @@ type floatingUI struct {
 
 // floatSpot is the light that follows the pointer over a card or pill: at
 // x, y, as fractions of its width and height, as strong as strength, 0
-// for none.
-type floatSpot struct{ x, y, strength float32 }
+// for none. in is whether the pointer is over it.
+type floatSpot struct {
+	x, y, strength float32
+	in             bool
+}
 
 // floatingHover lights e up under the pointer, unless the setting says
 // not to: the light follows the pointer, and fades in as it comes over e
 // and out as it leaves. The window's root follows the pointer, not e: an
 // element that follows it is no longer one that only drags the window,
 // and pressing e would no longer move it.
+//
+// Whether the pointer is over e is by e's place before it lifts and tilts,
+// not by e.Hovered(), which follows the tilted shape: at its edge, the
+// tilt would take the card from under the pointer, which would let it
+// fall flat and come back under the pointer, over and over.
 func (a *app) floatingHover(c *ui.Context, e ui.Element) floatSpot {
+	x, y, over := c.Root().PointerPosition()
+	b := e.LayoutBounds()
+	in := over && b.W > 0 && b.H > 0 && b.Contains(x, y)
 	if a.settings.FloatingLyricsNoHover {
-		return floatSpot{}
+		return floatSpot{in: in}
 	}
 	u := &a.floatUI
-	if x, y, over := c.Root().PointerPosition(); over && e.Hovered() {
-		if b := e.LayoutBounds(); b.W > 0 && b.H > 0 {
-			u.spotX, u.spotY = (x-b.X)/b.W, (y-b.Y)/b.H
-		}
+	if in {
+		u.spotX, u.spotY = (x-b.X)/b.W, (y-b.Y)/b.H
 	}
 	follow := ui.Animation{Spring: ui.SpringOptions{Duration: 350 * time.Millisecond}}
 	return floatSpot{
 		x:        e.AnimateTo("spot-x", u.spotX, follow),
 		y:        e.AnimateTo("spot-y", u.spotY, follow),
-		strength: e.AnimateTo("spot", pick[float32](e.Hovered(), 1, 0), ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseInOut, NonMotion: true}),
+		strength: e.AnimateTo("spot", pick[float32](in, 1, 0), ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseInOut, NonMotion: true}),
+		in:       in,
 	}
 }
 
@@ -460,13 +470,12 @@ func (a *app) floatingCard(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 				RotateX((0.5-spot.y)*8*lift).RotateY((spot.x-0.5)*10*lift).Perspective(900).
 				Shadow(0, 8*lift, 18*lift, 0, ui.RGB(0, 0, 0).Alpha(0.35*lift))
 		}
-		a.floatingCardBody(c, sc, k, card, room, white)
+		a.floatingCardBody(c, sc, k, card, room, white, spot.in)
 	})
 	return card
 }
 
-func (a *app) floatingCardBody(c *ui.Context, sc m3.Scheme, k float32, card, room ui.Element, white ui.Color) {
-	hovered := card.Hovered()
+func (a *app) floatingCardBody(c *ui.Context, sc m3.Scheme, k float32, card, room ui.Element, white ui.Color, hovered bool) {
 	card.Children(func() {
 		if a.settings.FloatingLyricsCardLook == "artwork" {
 			a.floatingBackdrop(c, card)
@@ -501,7 +510,7 @@ func (a *app) floatingPill(c *ui.Context, sc m3.Scheme, k float32) ui.Element {
 	a.floatingOpensApp(pill)
 	spot := a.floatingHover(c, pill)
 	floatingSurface(pill, sc, m3.Full, "", a.floatingSolid(), !a.settings.FloatingLyricsStill, a.effectivePlaying(), spot)
-	hovered := pill.Hovered()
+	hovered := spot.in
 	pill.Children(func() {
 		art := 46 * k
 		a.floatingArt(c, &a.floatUI.cover, art, art/2)
@@ -593,7 +602,9 @@ func floatingSurface(e ui.Element, sc m3.Scheme, radius float32, look string, so
 	glows := true // the album's colors glowing in it
 	switch look {
 	case "artwork": // floatingBackdrop draws the album art in it
-		e.Border(1, edge)
+		// Nothing over the cover but a soft white light under the pointer:
+		// no edge in the album's color, which outlines it.
+		light = white
 		glows = false
 	case "vivid":
 		deep := e.AnimateColor("deep", sc.TertiaryContainer, glide)
@@ -639,28 +650,20 @@ func floatingSurface(e ui.Element, sc m3.Scheme, radius float32, look string, so
 	})
 }
 
-// floatingBackdrop fills the card with the album art, sharp, cropped to the
-// card's shape, and darkened toward the bottom just enough for the lyrics
-// to read over a bright cover. It is under what the card shows by its
-// z-index, as an element placed absolutely paints over those that are not.
+// floatingBackdrop fills the card with the album art, sharp and cropped to
+// the card's shape, as it is: nothing darkens it, and the words read over
+// it by their shadows. It is under what the card shows by its z-index, as
+// an element placed absolutely paints over those that are not.
 func (a *app) floatingBackdrop(c *ui.Context, card ui.Element) {
 	b := card.LayoutBounds()
 	if b.W <= 0 || b.H <= 0 {
 		return
 	}
-	solid := a.floatingSolid()
-	// The brighter the cover, the more it is darkened under the white words.
-	bright := float32(0.5)
-	if colour, ok := a.albumColour(); ok {
-		bright = (0.2126*float32(colour.R) + 0.7152*float32(colour.G) + 0.0722*float32(colour.B)) / 255
-	}
 	side := max(b.W, b.H) // the square cover, covering the card
 	ui.Box(c.Key("card-backdrop")).Absolute().Left((b.W-side)/2).Top((b.H-side)/2).Size(side, side).
-		ZIndex(-1).PassThrough().Opacity(solid).Children(func() {
+		ZIndex(-1).PassThrough().Opacity(a.floatingSolid()).Children(func() {
 		a.playerArtwork(&a.floatUI.backdrop, c, a.current.Thumbnail, 1200, side, 0)
 	})
-	ui.Box(c.Key("card-shade")).Absolute().Left(0).Top(0).Size(b.W, b.H).ZIndex(-1).PassThrough().
-		Gradient(ui.RGB(0, 0, 0).Alpha((0.12+0.45*bright)*solid), ui.RGB(0, 0, 0).Alpha((0.5+0.3*bright)*solid), 180)
 }
 
 // floatingSolid is how much of a card's or pill's background shows, by the

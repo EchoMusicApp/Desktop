@@ -649,3 +649,33 @@ func TestThePinsSettingsShowTheCard(t *testing.T) {
 		}
 	}
 }
+
+// With the pointer just inside the card's edge, the card lifts and leans
+// and stays so: its tilt does not take it from under the pointer, which
+// would drop it and lift it again, frame after frame.
+func TestTheCardStaysLiftedAtItsEdge(t *testing.T) {
+	a := floatingTestApp(t)
+	s := &a.settings
+	s.FloatingLyricsLayout, s.FloatingLyricsCardLook = "card", "artwork"
+	tt := ui.NewTester(a.floatingLyricsView, 360, 270)
+	tt.Advance(300 * time.Millisecond)
+	card, ok := tt.Find("Floating music card")
+	if !ok {
+		t.Fatal("no card")
+	}
+	for _, at := range [][2]float32{
+		{card.X + card.W - 2, card.Y + card.H/2},
+		{card.X + 2, card.Y + card.H/2},
+		{card.X + card.W/2, card.Y + 2},
+		{card.X + card.W - 2, card.Y + card.H - 2},
+	} {
+		tt.Move(at[0], at[1])
+		tt.Advance(400 * time.Millisecond)
+		for i := 0; i < 30; i++ {
+			tt.Advance(16 * time.Millisecond)
+			if _, ok := tt.Find("Next"); !ok {
+				t.Fatalf("at %v, frame %d: the card dropped from under the pointer", at, i)
+			}
+		}
+	}
+}
