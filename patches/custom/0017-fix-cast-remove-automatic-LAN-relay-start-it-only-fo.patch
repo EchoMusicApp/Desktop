@@ -1,7 +1,7 @@
 From 771ba9a89c053baa2967713fb17657fcc5a553ad Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sun, 29 Nov 2026 17:21:11 +0100
-Subject: [PATCH 17/30] fix(cast): remove automatic LAN relay, start it only
+Subject: [PATCH 17/32] fix(cast): remove automatic LAN relay, start it only
  for an active session
 
 ---

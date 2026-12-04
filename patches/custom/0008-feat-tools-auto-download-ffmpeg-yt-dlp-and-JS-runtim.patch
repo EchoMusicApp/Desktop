@@ -1,7 +1,7 @@
 From 80a4b974a3dec5d6124e66a4d3374810524e0020 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sat, 28 Nov 2026 13:12:20 +0100
-Subject: [PATCH 08/30] feat(tools): auto-download ffmpeg, yt-dlp and JS
+Subject: [PATCH 08/32] feat(tools): auto-download ffmpeg, yt-dlp and JS
  runtime; stems in player panel
 
 ---
