@@ -34,6 +34,7 @@ const (
 	routeWrapped
 	routeCast
 	routeExtras
+	routeSongDna
 )
 
 type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
@@ -144,6 +145,10 @@ func appRoutes() []route {
 			id: routeExtras, pattern: "/extras", title: "More", heading: heading("More"), nav: routeExtras, appOwned: true,
 			rail: &railEntry{label: "More", icon: m3.IconMore, filled: m3.IconMore, footer: true},
 			view: (*app).extrasPage,
+		},
+		{
+			id: routeSongDna, pattern: "/songdna", title: "Music DNA", heading: heading("Music DNA"), nav: routeExtras, appOwned: true,
+			view: (*app).songDnaPage,
 		},
 		{
 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,

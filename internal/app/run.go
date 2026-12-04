@@ -27,6 +27,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/report"
 	"github.com/EchoMusicApp/Echo-Music/internal/secretfile"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+	"github.com/EchoMusicApp/Echo-Music/internal/songdna"
 	"github.com/EchoMusicApp/Echo-Music/internal/systemmedia"
 )
 
@@ -266,6 +267,7 @@ func (a *app) openAudioCache() {
 	a.initRecognition(root)
 	a.initAutoEQ(root)
 	a.initMonochrome()
+	a.songDna = songdna.New()
 	a.replaceAudioCache(cache)
 }
 

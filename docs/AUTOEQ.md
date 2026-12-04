@@ -3,7 +3,7 @@
 AutoEq lets you search the public [AutoEq](https://github.com/jaakkopasanen/AutoEq)
 measurement index and apply a headphone correction to the ten-band equaliser.
 
-Open it from **Settings → Playback & Sound → AutoEq**.
+Open it from **Settings → Playback & Sound → AutoEq** or the **More** menu.
 
 ## How it works
 

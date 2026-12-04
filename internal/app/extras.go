@@ -23,6 +23,7 @@ func (a *app) extrasPage(c *ui.Context) {
 		{"AutoEq", "Measured headphone corrections for the equaliser.", m3.IconAutoAwesome, "extra-autoeq", routeAutoEQ},
 		{"Google Cast", "Play on a Chromecast or Cast TV on your network.", m3.IconComputer, "extra-cast", routeCast},
 		{"Listening stats", "Plays per day, top tracks and artists.", m3.IconHistory, "extra-stats", routeStats},
+		{"Music DNA", "Background notes about the song you are playing.", m3.IconInfo, "extra-dna", routeSongDna},
 	}
 	ui.Scroll(c).Grow(1).TrackScroll(a.page.scroll).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {

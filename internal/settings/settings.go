@@ -71,6 +71,9 @@ type Settings struct {
 	AudioQuality       string            `json:"audioQuality,omitempty"`
 	ShowCodec          bool              `json:"showCodec,omitempty"`
 	Cast               bool              `json:"cast,omitempty"`
+	SongDna            bool              `json:"songDna,omitempty"`
+	GeniusToken        string            `json:"geniusToken,omitempty"`
+	WikipediaLang      string            `json:"wikipediaLang,omitempty"`
 	AutomixBeatAlign   bool              `json:"automixBeatAlign,omitempty"`
 	AutomixHarmonic    bool              `json:"automixHarmonic,omitempty"`
 	AutomixGapless     bool              `json:"automixGapless,omitempty"`
@@ -101,6 +104,7 @@ func Defaults() Settings {
 		Seed: "#6750a4", Mode: "system", Dynamic: true, Style: int(m3.Gradient), Volume: 70, AutoPlay: true, CacheSongs: audio.DefaultLimit, NotifyTrack: runtime.GOOS != "darwin", ShowTray: runtime.GOOS != "darwin", TrayMark: TrayMarkWordmark,
 		Zoom: DefaultZoom, ShowNotch: true, CrossfadeSeconds: DefaultCrossfade, WavyProgress: true,
 		StemsFast: true, StemsProvider: "auto", AudioQuality: "high", ShowCodec: true,
+		WikipediaLang: "en",
 	}
 }
 
@@ -244,6 +248,9 @@ func Parse(data []byte) (Settings, error) {
 	read.CrossfadeSeconds = ClampCrossfade(read.CrossfadeSeconds)
 	if read.AudioQuality != "high" && read.AudioQuality != "low" && read.AudioQuality != "flac" {
 		read.AudioQuality = defaults.AudioQuality
+	}
+	if strings.TrimSpace(read.WikipediaLang) == "" {
+		read.WikipediaLang = defaults.WikipediaLang
 	}
 	return read, nil
 }

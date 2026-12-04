@@ -34,6 +34,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/report"
 	"github.com/EchoMusicApp/Echo-Music/internal/sentry"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+	"github.com/EchoMusicApp/Echo-Music/internal/songdna"
 	"github.com/EchoMusicApp/Echo-Music/internal/stemplayer"
 	"github.com/EchoMusicApp/Echo-Music/internal/stems"
 	"github.com/EchoMusicApp/Echo-Music/internal/systemmedia"
@@ -221,6 +222,12 @@ type app struct {
 	autoEQResults []autoeq.Profile
 	autoEQTask    task
 	autoEQStatus  string
+
+	// Song DNA background information.
+	songDna       *songdna.Service
+	songDnaResult songdna.Result
+	songDnaTask   task
+	songDnaStatus string
 
 	// Google Cast handoff and LAN audio relay.
 	castClient  *cast.Client
