@@ -1,7 +1,7 @@
 From cf9debd1c8a3fac4ed5d146efa5027cf681ad3ee Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 4 Dec 2026 10:56:17 +0100
-Subject: [PATCH 24/24] fix(tools,ui): suppress child consoles, wait for media
+Subject: [PATCH 24/26] fix(tools,ui): suppress child consoles, wait for media
  tools, add More menu
 
 ---

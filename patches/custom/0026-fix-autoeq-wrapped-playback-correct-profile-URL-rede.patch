@@ -1,0 +1,485 @@
+From 772cff97c9e9deaab65d7478351bfe6df8322185 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Fri, 4 Dec 2026 11:25:43 +0100
+Subject: [PATCH 26/26] fix(autoeq,wrapped,playback): correct profile URL,
+ redesign stories, find tools reliably
+
+---
+ docs/AUTOEQ.md                  |  10 +-
+ docs/TOOLS.md                   |   4 +-
+ docs/WRAPPED.md                 |   4 +
+ internal/app/wrapped.go         | 182 +++++++++++++++++++-------------
+ internal/autoeq/autoeq.go       |  77 +++++++++++---
+ internal/autoeq/autoeq_test.go  |  14 +++
+ internal/autotools/autotools.go |   3 +
+ internal/proc/proc.go           |  14 ++-
+ 8 files changed, 215 insertions(+), 93 deletions(-)
+
+diff --git a/docs/AUTOEQ.md b/docs/AUTOEQ.md
+index 332fc9f..daa0cf3 100644
+--- a/docs/AUTOEQ.md
++++ b/docs/AUTOEQ.md
+@@ -10,9 +10,13 @@ Open it from **Settings → Playback & Sound → AutoEq**.
+ - The `INDEX.md` file is downloaded once and cached for seven days in
+   `Echo Music AutoEQ Cache`. Searching is local and instant over name, author
+   and measurement source.
+-- Applying a profile downloads its `ParametricEQ.txt`. Each filter is mapped
+-  to the nearest equaliser frequency (31 Hz … 16 kHz), clamped to ±12 dB and
+-  applied immediately.
++- Applying a profile downloads `<profile name> ParametricEQ.txt` from its
++  measurement directory (AutoEq does not use a file named simply
++  `ParametricEQ.txt`). If a repository uses another name, the app asks the
++  GitHub contents API for the directory and picks the parametric EQ file, so
++  applying a profile no longer fails with HTTP 404.
++- Each filter is mapped to the nearest equaliser frequency (31 Hz … 16 kHz),
++  clamped to ±12 dB and applied immediately.
+ - The five Android "Axion" presets are available without a network request.
+ - The applied profile name is saved in settings alongside the bands, so the
+   correction survives a restart.
+diff --git a/docs/TOOLS.md b/docs/TOOLS.md
+index faf49a4..d650bd4 100644
+--- a/docs/TOOLS.md
++++ b/docs/TOOLS.md
+@@ -15,7 +15,9 @@ is back repeats the setup.
+ 
+ The first playback attempt waits for the setup to finish, so a fresh install no
+ longer fails with "Playing needs ffmpeg and yt-dlp" just because the download
+-is still in progress.
++is still in progress. Tool lookup also checks the private tools folder
++directly, so tools downloaded by an earlier launch are found even though
++Windows does not keep environment changes between processes.
+ 
+ On Windows every child process (`ffmpeg`, `yt-dlp`, the JS runtime, `adb` and
+ `taskkill`) is started with `CREATE_NO_WINDOW`. No console or terminal is
+diff --git a/docs/WRAPPED.md b/docs/WRAPPED.md
+index a6711b1..2d45b2e 100644
+--- a/docs/WRAPPED.md
++++ b/docs/WRAPPED.md
+@@ -9,6 +9,10 @@ horizons explored, top track with a replay button, heavy rotation (top five
+ songs), top artist, creator circle (top five artists), listening persona and a
+ closing recap.
+ 
++Every story is drawn inside a rounded, elevated card with large typography,
++stat pills and proportional bars for the rankings and the persona axes, so the
++stories read as a designed recap instead of plain text.
++
+ Stories advance automatically every 8.5 seconds; the Back, Pause and Next
+ buttons give manual control. The period selector switches between this year,
+ last year and all time, and now filters by calendar year instead of only
+diff --git a/internal/app/wrapped.go b/internal/app/wrapped.go
+index 456750e..f1a32ed 100644
+--- a/internal/app/wrapped.go
++++ b/internal/app/wrapped.go
+@@ -106,105 +106,143 @@ func wrappedEntries(entries []history.Entry, now time.Time, selected int) []hist
+ 
+ func (a *app) wrappedSlideView(c *ui.Context, data wrapped.Data) {
+ 	white := ui.RGB(255, 255, 255)
+-	column := func(children func()) {
+-		ui.Column(c).Gap(10).AlignItems(ui.Center).FillWidth().Children(children)
+-	}
+ 	label := func(text string, role m3.Role, alpha float32) {
+ 		m3.Text(c, role, text).TextColor(white.Alpha(alpha))
+ 	}
++	pill := func(text string) {
++		ui.Box(c).Radius(999).Padding(8, 16).Background(white.Alpha(0.12)).Children(func() {
++			label(text, m3.LabelLarge, 0.95)
++		})
++	}
++	stat := func(value, caption string) {
++		ui.Column(c).Gap(4).AlignItems(ui.Center).Children(func() {
++			label(value, m3.DisplayLarge, 1)
++			label(caption, m3.LabelMedium, 0.8)
++		})
++	}
++	rank := func(name, value string, fraction float32) {
++		ui.Column(c).Gap(6).FillWidth().Children(func() {
++			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
++				m3.Text(c, m3.BodyMedium, name).TextColor(white).Grow(1).SingleLine()
++				m3.Text(c, m3.LabelMedium, value).TextColor(white.Alpha(0.8))
++			})
++			ui.Box(c).FillWidth().Height(8).Radius(4).Background(white.Alpha(0.14)).Children(func() {
++				ui.Box(c).Height(8).Width(max(12, 300*fraction)).Radius(4).Background(white)
++			})
++		})
++	}
++	card := ui.Box(c.Key("wrapped-card")).FillWidth().MinHeight(430).Radius(28).Padding(32, 32).
++		Background(white.Alpha(0.07)).Border(1, white.Alpha(0.14)).
++		Shadow(0, 12, 40, 2, ui.RGB(0, 0, 0).Alpha(0.30))
++	card.Children(func() {
++		ui.Column(c).Gap(18).AlignItems(ui.Center).FillWidth().Children(func() {
++			a.wrappedSlideContent(c, data, label, pill, stat, rank)
++		})
++	})
++}
++
++func (a *app) wrappedSlideContent(c *ui.Context, data wrapped.Data,
++	label func(string, m3.Role, float32), pill func(string),
++	stat func(string, string), rank func(string, string, float32)) {
+ 	switch a.wrappedSlide {
+ 	case 0:
+-		column(func() {
+-			label("WRAPPED", m3.DisplayLarge, 1)
+-			label(fmt.Sprintf("%d MIN", data.TotalMinutes), m3.TitleLarge, 0.9)
+-			label(fmt.Sprintf("%d CANZONI", data.UniqueSongs), m3.BodyLarge, 0.8)
+-			label(fmt.Sprintf("%d ARTISTI", data.UniqueArtists), m3.BodyLarge, 0.8)
+-			label("START YOUR REPLAY", m3.LabelMedium, 0.7)
++		label("WRAPPED", m3.DisplayLarge, 1)
++		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
++			pill(fmt.Sprintf("%d MIN", data.TotalMinutes))
++			pill(fmt.Sprintf("%d CANZONI", data.UniqueSongs))
++			pill(fmt.Sprintf("%d ARTISTI", data.UniqueArtists))
+ 		})
++		label("START YOUR REPLAY", m3.LabelLarge, 0.75)
+ 	case 1:
+-		column(func() {
+-			label("TOTAL LISTENING TIME", m3.LabelMedium, 0.8)
+-			label(strconv.Itoa(data.TotalMinutes), m3.DisplayLarge, 1)
+-			label("MINUTES", m3.TitleLarge, 1)
+-			label(fmt.Sprintf("%.1f ore di musica che hanno accompagnato la tua giornata.",
+-				float64(data.TotalMinutes)/60), m3.BodyMedium, 0.8)
++		label("TOTAL LISTENING TIME", m3.LabelMedium, 0.8)
++		stat(strconv.Itoa(data.TotalMinutes), "MINUTES")
++		label(fmt.Sprintf("%.1f ore di musica che hanno accompagnato la tua giornata.",
++			float64(data.TotalMinutes)/60), m3.BodyMedium, 0.85)
++		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
++			for _, height := range []float32{28, 52, 36, 68, 44, 60, 32} {
++				ui.Box(c).Width(8).Height(height).Radius(4).Background(ui.RGB(255, 255, 255).Alpha(0.6))
++			}
+ 		})
+ 	case 2:
+-		column(func() {
+-			label("HORIZONS EXPLORED", m3.LabelMedium, 0.8)
+-			label(strconv.Itoa(data.UniqueSongs), m3.DisplayLarge, 1)
+-			label("CANZONI DIVERSE", m3.TitleLarge, 1)
+-			label(strconv.Itoa(data.UniqueArtists)+" ARTISTI SCOPERTI", m3.BodyLarge, 0.9)
+-			if data.TotalMinutes > 3000 {
+-				label("TOP 5%", m3.LabelMedium, 0.8)
+-			}
++		label("HORIZONS EXPLORED", m3.LabelMedium, 0.8)
++		ui.Row(c).Gap(48).AlignItems(ui.Center).Children(func() {
++			stat(strconv.Itoa(data.UniqueSongs), "CANZONI DIVERSE")
++			stat(strconv.Itoa(data.UniqueArtists), "ARTISTI SCOPERTI")
+ 		})
++		if data.TotalMinutes > 3000 {
++			pill("TOP 5%")
++		}
+ 	case 3:
+-		column(func() {
+-			label("Top Track", m3.LabelMedium, 0.8)
+-			if len(data.TopSongs) > 0 {
+-				song := data.TopSongs[0]
+-				label(song.Title, m3.HeadlineMedium, 1)
+-				label(song.Artist, m3.BodyLarge, 0.9)
+-				label(strconv.Itoa(song.Plays)+" VOLTE", m3.LabelMedium, 0.8)
+-				if m3.Button(c, m3.ButtonSpec{Label: "Riascolta", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-replay"}).Clicked() {
+-					a.run(func() {
+-						result, err := a.client().Search(context.Background(), song.Title+" "+song.Artist, youtube.SearchOptions{Params: youtube.SearchSongsParams})
+-						if err != nil || result == nil || len(result.Items) == 0 {
+-							return
+-						}
+-						item := result.Items[0]
+-						a.update(func() { a.play(item, []youtube.MusicItem{item}) })
+-					})
+-				}
+-			} else {
+-				label("Nessun brano ascoltato", m3.BodyLarge, 0.8)
++		label("Top Track", m3.LabelMedium, 0.8)
++		if len(data.TopSongs) > 0 {
++			song := data.TopSongs[0]
++			label(song.Title, m3.HeadlineMedium, 1)
++			label(song.Artist, m3.BodyLarge, 0.9)
++			pill(strconv.Itoa(song.Plays) + " VOLTE")
++			if m3.Button(c, m3.ButtonSpec{Label: "Riascolta", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-replay"}).Clicked() {
++				a.run(func() {
++					result, err := a.client().Search(context.Background(), song.Title+" "+song.Artist, youtube.SearchOptions{Params: youtube.SearchSongsParams})
++					if err != nil || result == nil || len(result.Items) == 0 {
++						return
++					}
++					item := result.Items[0]
++					a.update(func() { a.play(item, []youtube.MusicItem{item}) })
++				})
+ 			}
+-		})
++		} else {
++			label("Nessun brano ascoltato", m3.BodyLarge, 0.8)
++		}
+ 	case 4:
+-		column(func() {
+-			label("HEAVY ROTATION", m3.LabelMedium, 0.8)
++		label("HEAVY ROTATION", m3.LabelMedium, 0.8)
++		if len(data.TopSongs) > 0 {
+ 			for i, song := range data.TopSongs {
+-				label(fmt.Sprintf("%d. %s — %d", i+1, song.Title, song.Plays), m3.BodyLarge, 1)
++				rank(fmt.Sprintf("%d. %s", i+1, song.Title), strconv.Itoa(song.Plays),
++					float32(song.Plays)/float32(data.TopSongs[0].Plays))
+ 			}
+-		})
++		}
+ 	case 5:
+-		column(func() {
+-			label("Top Artist", m3.LabelMedium, 0.8)
+-			if len(data.TopArtists) > 0 {
+-				label(data.TopArtists[0].Title, m3.HeadlineMedium, 1)
+-				label(strconv.Itoa(data.TopArtists[0].Plays)+" ASCOLTI", m3.LabelMedium, 0.8)
+-			} else {
+-				label("Nessun artista ascoltato", m3.BodyLarge, 0.8)
+-			}
+-		})
++		label("Top Artist", m3.LabelMedium, 0.8)
++		if len(data.TopArtists) > 0 {
++			label(data.TopArtists[0].Title, m3.HeadlineMedium, 1)
++			pill(strconv.Itoa(data.TopArtists[0].Plays) + " ASCOLTI")
++		} else {
++			label("Nessun artista ascoltato", m3.BodyLarge, 0.8)
++		}
+ 	case 6:
+-		column(func() {
+-			label("CREATOR CIRCLE", m3.LabelMedium, 0.8)
++		label("CREATOR CIRCLE", m3.LabelMedium, 0.8)
++		if len(data.TopArtists) > 0 {
+ 			for i, artist := range data.TopArtists {
+-				label(fmt.Sprintf("%d. %s — %d", i+1, artist.Title, artist.Plays), m3.BodyLarge, 1)
++				rank(fmt.Sprintf("%d. %s", i+1, artist.Title), strconv.Itoa(artist.Plays),
++					float32(artist.Plays)/float32(data.TopArtists[0].Plays))
+ 			}
+-		})
++		}
+ 	case 7:
+ 		axes := wrapped.RadarAxes(data)
+-		column(func() {
+-			label("LISTENING PERSONA", m3.LabelMedium, 0.8)
+-			label(data.Persona, m3.DisplaySmall, 1)
+-			label(fmt.Sprintf("Artisti %.0f%% · Minuti %.0f%% · Brani %.0f%%",
+-				axes[0]*100, axes[1]*100, axes[2]*100), m3.BodyMedium, 0.9)
++		label("LISTENING PERSONA", m3.LabelMedium, 0.8)
++		label(data.Persona, m3.DisplaySmall, 1)
++		ui.Column(c).Gap(8).FillWidth().Children(func() {
++			for _, item := range []struct {
++				name  string
++				value float64
++			}{
++				{"Artisti", axes[0]}, {"Minuti", axes[1]}, {"Brani", axes[2]},
++				{"Top track", axes[3]}, {"Costanza", axes[4]},
++			} {
++				rank(item.name, fmt.Sprintf("%.0f%%", item.value*100), float32(item.value))
++			}
+ 		})
+ 	case 8:
+-		column(func() {
+-			label(fmt.Sprintf("YOUR %d WRAPPED", data.Year), m3.LabelMedium, 0.8)
+-			label("WRAPPED", m3.DisplayLarge, 1)
++		label(fmt.Sprintf("YOUR %d WRAPPED", data.Year), m3.LabelMedium, 0.8)
++		label("WRAPPED", m3.DisplayLarge, 1)
++		ui.Column(c).Gap(8).FillWidth().Children(func() {
+ 			if len(data.TopSongs) > 0 {
+-				label("TOP TRACK: "+data.TopSongs[0].Title, m3.BodyLarge, 0.9)
++				label("TOP TRACK: "+data.TopSongs[0].Title, m3.BodyLarge, 0.95)
+ 			}
+ 			if len(data.TopArtists) > 0 {
+-				label("TOP ARTIST: "+data.TopArtists[0].Title, m3.BodyLarge, 0.9)
++				label("TOP ARTIST: "+data.TopArtists[0].Title, m3.BodyLarge, 0.95)
+ 			}
+-			label("TOTAL MINUTES: "+strconv.Itoa(data.TotalMinutes), m3.BodyLarge, 0.9)
+-			label("Canzoni: "+strconv.Itoa(data.UniqueSongs), m3.BodyLarge, 0.9)
++			label("TOTAL MINUTES: "+strconv.Itoa(data.TotalMinutes), m3.BodyLarge, 0.95)
++			label("Canzoni: "+strconv.Itoa(data.UniqueSongs), m3.BodyLarge, 0.95)
+ 		})
+ 	}
+ }
+diff --git a/internal/autoeq/autoeq.go b/internal/autoeq/autoeq.go
+index 8a3c165..860d4ec 100644
+--- a/internal/autoeq/autoeq.go
++++ b/internal/autoeq/autoeq.go
+@@ -11,6 +11,7 @@ import (
+ 	"io"
+ 	"math"
+ 	"net/http"
++	"net/url"
+ 	"os"
+ 	"path/filepath"
+ 	"regexp"
+@@ -87,9 +88,12 @@ func ParseIndex(markdown string) []Profile {
+ 			source = path[:slash]
+ 		}
+ 		source = strings.ReplaceAll(source, "%20", " ")
++		// AutoEq names the file "<profile> ParametricEQ.txt", not simply
++		// ParametricEQ.txt. Using the bare name caused HTTP 404 on apply.
++		fileName := url.PathEscape(name) + "%20ParametricEQ.txt"
+ 		profiles = append(profiles, Profile{
+ 			Name: name, Path: path, Author: author, Target: target,
+-			Source: source, RawURL: rawBase + path + "/ParametricEQ.txt",
++			Source: source, RawURL: rawBase + path + "/" + fileName,
+ 		})
+ 	}
+ 	return profiles
+@@ -215,26 +219,51 @@ func (s *Service) Search(query string, limit int) []Profile {
+ 
+ // FetchGains downloads and converts a profile. An all-zero result is an error.
+ func (s *Service) FetchGains(ctx context.Context, profile Profile) ([]float64, error) {
+-	if profile.RawURL == "" {
+-		return nil, errors.New("autoeq: profile has no URL")
++	if profile.Path == "" {
++		return nil, errors.New("autoeq: profile has no path")
+ 	}
+-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, profile.RawURL, nil)
+-	if err != nil {
+-		return nil, err
++	urls := []string{profile.RawURL, rawBase + profile.Path + "/ParametricEQ.txt"}
++	for _, address := range urls {
++		if address == "" {
++			continue
++		}
++		body, status, err := s.fetchText(ctx, address)
++		if err != nil {
++			return nil, err
++		}
++		if status != http.StatusOK {
++			continue
++		}
++		return gainsFromText(body)
+ 	}
+-	response, err := s.client.Do(request)
+-	if err != nil {
+-		return nil, err
++	// Older measurements name the file differently; ask GitHub which file
++	// actually exists in the profile directory instead of guessing more names.
++	api := "https://api.github.com/repos/jaakkopasanen/AutoEq/contents/results/" + profile.Path
++	body, status, err := s.fetchText(ctx, api)
++	if err != nil || status != http.StatusOK {
++		return nil, fmt.Errorf("autoeq: profile HTTP %d", status)
+ 	}
+-	defer response.Body.Close()
+-	if response.StatusCode != http.StatusOK {
+-		return nil, fmt.Errorf("autoeq: profile HTTP %d", response.StatusCode)
++	var files []struct {
++		Name        string `json:"name"`
++		DownloadURL string `json:"download_url"`
+ 	}
+-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+-	if err != nil {
++	if err := json.Unmarshal([]byte(body), &files); err != nil {
+ 		return nil, err
+ 	}
+-	gains := ParseProfile(string(body))
++	for _, file := range files {
++		if !strings.Contains(file.Name, "ParametricEQ") || !strings.HasSuffix(file.Name, ".txt") {
++			continue
++		}
++		text, status, err := s.fetchText(ctx, file.DownloadURL)
++		if err == nil && status == http.StatusOK {
++			return gainsFromText(text)
++		}
++	}
++	return nil, errors.New("autoeq: no parametric EQ file for this profile")
++}
++
++func gainsFromText(text string) ([]float64, error) {
++	gains := ParseProfile(text)
+ 	nonZero := false
+ 	for _, gain := range gains {
+ 		if gain != 0 {
+@@ -247,3 +276,21 @@ func (s *Service) FetchGains(ctx context.Context, profile Profile) ([]float64, e
+ 	}
+ 	return gains, nil
+ }
++
++func (s *Service) fetchText(ctx context.Context, address string) (string, int, error) {
++	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
++	if err != nil {
++		return "", 0, err
++	}
++	response, err := s.client.Do(request)
++	if err != nil {
++		return "", 0, err
++	}
++	defer response.Body.Close()
++	if response.StatusCode != http.StatusOK {
++		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
++		return "", response.StatusCode, nil
++	}
++	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
++	return string(data), response.StatusCode, err
++}
+diff --git a/internal/autoeq/autoeq_test.go b/internal/autoeq/autoeq_test.go
+index 7fdfc61..59ac071 100644
+--- a/internal/autoeq/autoeq_test.go
++++ b/internal/autoeq/autoeq_test.go
+@@ -1,6 +1,7 @@
+ package autoeq
+ 
+ import (
++	"strings"
+ 	"testing"
+ )
+ 
+@@ -18,6 +19,9 @@ not a profile
+ 		profiles[0].Target != "over-ear" {
+ 		t.Fatalf("first profile = %+v", profiles[0])
+ 	}
++	if !strings.HasSuffix(profiles[0].RawURL, "AKG%20K420%20ParametricEQ.txt") {
++		t.Fatalf("raw URL = %q", profiles[0].RawURL)
++	}
+ 	if profiles[1].Name != "Some Headphones (Special)" || profiles[1].Source != "Rtings" {
+ 		t.Fatalf("second profile = %+v", profiles[1])
+ 	}
+@@ -61,6 +65,16 @@ func TestPresets(t *testing.T) {
+ 	}
+ }
+ 
++func TestGainsFromText(t *testing.T) {
++	gains, err := gainsFromText("Filter 1: ON PK Fc 100 Hz Gain 3 dB Q 1.0\n")
++	if err != nil || gains[2] != 3 {
++		t.Fatalf("gains = %v, err = %v", gains, err)
++	}
++	if _, err := gainsFromText("Preamp: 0 dB\n"); err == nil {
++		t.Fatal("a profile without gains was accepted")
++	}
++}
++
+ func TestSearch(t *testing.T) {
+ 	s := New(t.TempDir())
+ 	s.profiles = []Profile{
+diff --git a/internal/autotools/autotools.go b/internal/autotools/autotools.go
+index 34c60a1..a02a2c5 100644
+--- a/internal/autotools/autotools.go
++++ b/internal/autotools/autotools.go
+@@ -34,6 +34,9 @@ func Ensure(ctx context.Context, dir string, progress func(string)) error {
+ 	if err := os.MkdirAll(dir, 0o755); err != nil {
+ 		return err
+ 	}
++	// Make already-downloaded tools visible immediately, even if a later
++	// download in this pass fails.
++	extendPath(dir)
+ 	defer func() {
+ 		for _, entry := range []string{dir, filepath.Join(dir, "ffmpeg-download.zip")} {
+ 			_ = os.Remove(entry)
+diff --git a/internal/proc/proc.go b/internal/proc/proc.go
+index f21a40d..92eb672 100644
+--- a/internal/proc/proc.go
++++ b/internal/proc/proc.go
+@@ -25,10 +25,20 @@ func Tool(name string) (string, error) {
+ 	if bundled, ok := bundledPath(name); ok {
+ 		return bundled, nil
+ 	}
++	// Tools downloaded by autotools live in a private app directory. Look
++	// there explicitly: PATH changes made by a previous launch are not
++	// inherited by the next one, and setup may still be finishing.
++	fileName := name
+ 	if runtime.GOOS == "windows" {
+-		name += ".exe"
++		fileName += ".exe"
++	}
++	if cache, err := mygo.App.Path(mygo.PathCache); err == nil {
++		path := filepath.Join(cache, "Echo Music Tools", fileName)
++		if info, err := os.Stat(path); err == nil && !info.IsDir() {
++			return path, nil
++		}
+ 	}
+-	return exec.LookPath(name)
++	return exec.LookPath(fileName)
+ }
+ 
+ func Bundled(name string) bool {
+-- 
+2.56.0.windows.2
+

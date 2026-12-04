@@ -1,7 +1,7 @@
 From f2b14b0cc15654d591f30c8bc62771afb81fb3b3 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sun, 29 Nov 2026 15:43:30 +0100
-Subject: [PATCH 13/24] feat(comments): port anonymous YouTube comments sheet
+Subject: [PATCH 13/26] feat(comments): port anonymous YouTube comments sheet
 
 ---
  docs/COMMENTS.md                  |  22 +++

@@ -1,7 +1,7 @@
 From 8138670c4bd6b6d5f29f4f7137d4027cfc9561a2 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Mon, 30 Nov 2026 15:46:51 +0100
-Subject: [PATCH 22/24] fix(installer): bundle mygo app and tray icons next to
+Subject: [PATCH 22/26] fix(installer): bundle mygo app and tray icons next to
  the exe
 
 ---
