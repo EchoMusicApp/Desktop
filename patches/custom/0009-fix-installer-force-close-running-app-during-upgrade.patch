@@ -1,0 +1,25 @@
+From 22f266bddef06d5d027d788f2a9f282c10fa921f Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sat, 28 Nov 2026 13:27:01 +0100
+Subject: [PATCH 09/32] fix(installer): force close running app during upgrade
+
+---
+ installer/EchoMusicDesktop.iss | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/installer/EchoMusicDesktop.iss b/installer/EchoMusicDesktop.iss
+index 3c6df19..a9bacd3 100644
+--- a/installer/EchoMusicDesktop.iss
++++ b/installer/EchoMusicDesktop.iss
+@@ -16,6 +16,8 @@ OutputBaseFilename=EchoMusicDesktopSetup-{#MyAppVersion}
+ Compression=lzma2
+ SolidCompression=yes
+ WizardStyle=modern
++CloseApplications=force
++RestartApplications=no
+ ArchitecturesAllowed=x64compatible
+ ArchitecturesInstallIn64BitMode=x64compatible
+ UninstallDisplayIcon={app}\{#MyAppExeName}
+-- 
+2.56.0.windows.2
+

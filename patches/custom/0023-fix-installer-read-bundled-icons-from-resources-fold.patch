@@ -1,0 +1,30 @@
+From 8b8124014098a26db2604508608ba59fde532764 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Mon, 30 Nov 2026 15:48:45 +0100
+Subject: [PATCH 23/32] fix(installer): read bundled icons from resources
+ folder
+
+---
+ installer/EchoMusicDesktop.iss | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/installer/EchoMusicDesktop.iss b/installer/EchoMusicDesktop.iss
+index 9239b1c..ead9f3f 100644
+--- a/installer/EchoMusicDesktop.iss
++++ b/installer/EchoMusicDesktop.iss
+@@ -33,9 +33,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
+ [Files]
+ Source: "EchoMusicDesktop.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+ ; mygo keeps the app icon and tray icons next to the executable.
+-Source: "icon.png"; DestDir: "{app}"; Flags: ignoreversion
+-Source: "tray-o-mark.png"; DestDir: "{app}"; Flags: ignoreversion
+-Source: "tray-wordmark.png"; DestDir: "{app}"; Flags: ignoreversion
++Source: "..\resources\icon.png"; DestDir: "{app}"; Flags: ignoreversion
++Source: "..\resources\tray-o-mark.png"; DestDir: "{app}"; Flags: ignoreversion
++Source: "..\resources\tray-wordmark.png"; DestDir: "{app}"; Flags: ignoreversion
+ 
+ [Icons]
+ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+-- 
+2.56.0.windows.2
+

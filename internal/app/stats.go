@@ -22,6 +22,7 @@ func (a *app) recordHistory(item youtube.MusicItem) {
 		Title:    item.Title,
 		Artist:   shownArtist(item),
 		PlayedAt: time.Now(),
+		Duration: parseDuration(item.Duration),
 	})
 	a.saveHistory()
 }

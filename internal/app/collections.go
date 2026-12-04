@@ -93,7 +93,7 @@ func (a *app) queueContext(index int) (youtube.UpNextOptions, string) {
 	return options, source
 }
 
-const openTimeout = time.Minute
+const openTimeout = 3 * time.Minute
 
 func (a *app) playCollection(item youtube.MusicItem, key string, shuffle bool) {
 	if shuffle {

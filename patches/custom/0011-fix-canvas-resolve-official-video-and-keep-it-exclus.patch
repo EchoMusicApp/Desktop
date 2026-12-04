@@ -1,0 +1,396 @@
+From cf040ec70948571e6f03792aa26ef82d5075dd24 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sun, 29 Nov 2026 15:01:39 +0100
+Subject: [PATCH 11/32] fix(canvas): resolve official video and keep it
+ exclusive with stems
+
+---
+ docs/VIDEO_CANVAS.md           |  20 ++++--
+ internal/app/canvas.go         |  56 +++++++++++++----
+ internal/app/stems.go          |   4 ++
+ internal/canvas/canvas.go      | 109 +++++++++++++++++++++++++++++++--
+ internal/canvas/canvas_test.go |  47 +++++++++++++-
+ 5 files changed, 213 insertions(+), 23 deletions(-)
+
+diff --git a/docs/VIDEO_CANVAS.md b/docs/VIDEO_CANVAS.md
+index afb663e..33dc8be 100644
+--- a/docs/VIDEO_CANVAS.md
++++ b/docs/VIDEO_CANVAS.md
+@@ -8,18 +8,26 @@ Enable it under **Settings → Playback & Sound → Stems (beta) → Video canva
+ 
+ ## How it works
+ 
+-- The official video stream is resolved anonymously through the same YouTube
+-  client used for artwork and playback metadata.
++- The official music video is searched for by cleaned title and artist instead
++  of using the track's own video ID, which is often an auto-generated "Topic"
++  upload with a still cover. Titles containing "official audio", "lyrics",
++  "visualizer", "karaoke" and similar words are rejected, and every significant
++  word of the title must appear in the candidate video's title.
++- The video stream is resolved anonymously through the same YouTube client used
++  for artwork and playback metadata. Progressive MP4 formats are preferred.
+ - The bundled `ffmpeg` extracts a 480 px, 10 fps, five-second animated GIF into
+-  `Echo Music Canvas Cache` beside the audio cache. Clips older than seven days
+-  are ignored and stale extracts are cleaned at startup.
++  `Echo Music Canvas Cache` beside the audio cache. Completed clips stay valid
++  for seven days; interrupted extracts are removed after twelve hours.
+ - mygo decodes the GIF as a looping video, so no new native media backend is
+   added to the app. The backdrop only renders while the song is playing.
++- The canvas and separated stems are mutually exclusive: entering stem mode
++  closes the video player so its frame decoder cannot compete with the four
++  synchronized stem players. Turning stems off loads the canvas again.
+ 
+ ## Limits
+ 
+-- Videos that YouTube marks unplayable, or tracks whose "video" is a still
+-  cover, have no canvas; the normal artwork stays on screen.
++- Videos that YouTube marks unplayable, or tracks with no matching music video,
++  have no canvas; the normal artwork stays on screen.
+ - A missing clip only affects the backdrop. Playback, stems, automix and the
+   queue continue normally.
+ - The first song with the option enabled needs a short download and extract.
+diff --git a/internal/app/canvas.go b/internal/app/canvas.go
+index 846a693..116aa40 100644
+--- a/internal/app/canvas.go
++++ b/internal/app/canvas.go
+@@ -23,42 +23,68 @@ func (a *app) canvasClient() *youtube.Client {
+ 	return a.client()
+ }
+ 
++// clearCanvas drops the looping video. The player is closed on the main
++// thread so its frame decoder stops instead of competing with four stem
++// players (or a stale clip from the previous song).
++func (a *app) clearCanvas() {
++	a.update(func() {
++		if a.canvasPlayer != nil {
++			a.canvasPlayer.Close()
++		}
++		a.canvasPlayer = nil
++		a.canvasID = ""
++	})
++}
++
+ // loadCanvas prepares a muted looping clip from the song's official video.
+ // Nothing here touches the audio player or its stream resolver.
+ func (a *app) loadCanvas(item youtube.MusicItem) {
+-	if !a.settings.VideoCanvas || a.canvas == nil || item.VideoID == "" {
+-		a.update(func() { a.canvasPlayer = nil })
++	if !a.settings.VideoCanvas || a.canvas == nil || item.VideoID == "" || item.IsEpisode() {
++		a.clearCanvas()
++		return
++	}
++	// Stems and the video beta are mutually exclusive: four synchronized
++	// players and a frame decoder on the same UI thread make track changes
++	// stutter. The canvas comes back when stem mode is switched off.
++	if a.stemMixer != nil && a.stemMixer.Active() {
++		a.clearCanvas()
+ 		return
+ 	}
+ 	if a.canvasID == item.VideoID && a.canvasPlayer != nil {
+ 		return
+ 	}
+-	path, err := a.canvas.Ensure(context.Background(), item.VideoID, parseDuration(item.Duration).Seconds())
++	videoID := a.canvas.OfficialVideoID(context.Background(), item)
++	if videoID == "" {
++		a.clearCanvas()
++		return
++	}
++	path, err := a.canvas.Ensure(context.Background(), videoID, parseDuration(item.Duration).Seconds())
+ 	if err != nil {
+ 		log.Printf("canvas: %s: %v", item.VideoID, err)
+-		a.update(func() {
+-			a.canvasPlayer = nil
+-			a.notice = "Video canvas: " + err.Error()
+-		})
++		a.clearCanvas()
++		a.update(func() { a.notice = "Video canvas: " + err.Error() })
+ 		return
+ 	}
+ 	data, err := a.canvas.Read(path)
+ 	if err != nil {
+-		a.update(func() { a.canvasPlayer = nil })
++		a.clearCanvas()
+ 		return
+ 	}
+ 	decoder, err := ui.NewGIFDecoder(data)
+ 	if err != nil {
+-		a.update(func() { a.canvasPlayer = nil })
++		a.clearCanvas()
+ 		return
+ 	}
+ 	player, err := ui.NewVideoPlayer(decoder)
+ 	if err != nil {
+-		a.update(func() { a.canvasPlayer = nil })
++		a.clearCanvas()
+ 		return
+ 	}
+ 	player.SetLoop(true)
+ 	a.update(func() {
++		if a.canvasPlayer != nil {
++			a.canvasPlayer.Close()
++		}
+ 		a.canvasPlayer = player
+ 		a.canvasID = item.VideoID
+ 	})
+@@ -67,6 +93,12 @@ func (a *app) loadCanvas(item youtube.MusicItem) {
+ // canvasVisible reports whether a clip is ready for the current full-screen
+ // song. The clip only renders while audio is playing.
+ func (a *app) canvasVisible() bool {
+-	return a.settings.VideoCanvas && a.canvasPlayer != nil &&
+-		a.canvasID == a.current.VideoID && a.player.Playing()
++	if !a.settings.VideoCanvas || a.canvasPlayer == nil ||
++		a.canvasID != a.current.VideoID {
++		return false
++	}
++	if a.stemMixer != nil && a.stemMixer.Active() {
++		return false
++	}
++	return a.player.Playing()
+ }
+diff --git a/internal/app/stems.go b/internal/app/stems.go
+index 1fda063..538af01 100644
+--- a/internal/app/stems.go
++++ b/internal/app/stems.go
+@@ -101,6 +101,7 @@ func (a *app) startStemMixer(item youtube.MusicItem, at time.Duration, playing b
+ 	}
+ 	a.stemMainVolume = master
+ 	a.player.SetVolume(0)
++	a.clearCanvas()
+ 	return nil
+ }
+ 
+@@ -133,6 +134,9 @@ func (a *app) setStems(on bool) {
+ 	a.saveSettings()
+ 	if !on {
+ 		a.stopStemMixer(true)
++		if a.settings.VideoCanvas && a.current.VideoID != "" {
++			a.run(func() { a.loadCanvas(a.current) })
++		}
+ 		return
+ 	}
+ 	if a.stems == nil {
+diff --git a/internal/canvas/canvas.go b/internal/canvas/canvas.go
+index 8f83b00..bf6a984 100644
+--- a/internal/canvas/canvas.go
++++ b/internal/canvas/canvas.go
+@@ -18,6 +18,7 @@ import (
+ 	"strings"
+ 	"sync"
+ 	"time"
++	"unicode"
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+@@ -27,10 +28,25 @@ const (
+ 	clipSeconds = 5
+ 	clipFPS     = 10
+ 	clipWidth   = 480
+-	staleAge    = 12 * time.Hour
++	// Completed clips stay valid for a week; interrupted extracts are removed
++	// much sooner so a failed download does not occupy the cache indefinitely.
++	cacheAge = 7 * 24 * time.Hour
++	staleAge = 12 * time.Hour
+ )
+ 
+-var safePattern = regexp.MustCompile(`[^A-Za-z0-9_-]`)
++var (
++	safePattern  = regexp.MustCompile(`[^A-Za-z0-9_-]`)
++	titlePattern = regexp.MustCompile(`[\(\[].*?[\)\]]`)
++)
++
++// nonVideoWords mirrors the mobile app's filter: album tracks whose title
++// contains one of these have a still cover as their "video", so looping it
++// would only show a frozen image behind the player.
++var nonVideoWords = []string{
++	"audio only", "official audio", "lyrics", "lyric video", "topic",
++	"visualizer", "full audio", "karaoke", "slowed", "sped up", "nightcore",
++	"reverb", "lofi", "lo-fi", "8d audio", "cover", "reaction",
++}
+ 
+ // Service caches extracted clips on disk.
+ type Service struct {
+@@ -61,7 +77,7 @@ func (s *Service) Path(videoID string) string {
+ func (s *Service) CachedPath(videoID string) string {
+ 	path := s.Path(videoID)
+ 	info, err := os.Stat(path)
+-	if err == nil && !info.IsDir() && info.Size() > 1024 && time.Since(info.ModTime()) < 7*24*time.Hour {
++	if err == nil && !info.IsDir() && info.Size() > 1024 && time.Since(info.ModTime()) < cacheAge {
+ 		return path
+ 	}
+ 	return ""
+@@ -82,7 +98,14 @@ func (s *Service) CleanupStale() {
+ 			continue
+ 		}
+ 		info, err := entry.Info()
+-		if err != nil || time.Since(info.ModTime()) < staleAge {
++		if err != nil {
++			continue
++		}
++		age := cacheAge
++		if strings.HasSuffix(name, ".part") {
++			age = staleAge
++		}
++		if time.Since(info.ModTime()) < age {
+ 			continue
+ 		}
+ 		if err := os.Remove(filepath.Join(s.root, name)); err != nil {
+@@ -91,6 +114,84 @@ func (s *Service) CleanupStale() {
+ 	}
+ }
+ 
++// OfficialVideoID finds the real music video for a track. A track's own
++// videoId is often an auto-generated "Topic" upload with a still cover, which
++// would show a frozen canvas. The search mirrors the mobile app: the title is
++// stripped of parenthesised details, audio-only uploads are rejected, and
++// every significant word of the title must appear in a candidate's title.
++// An empty result means the track has no usable video and the artwork stays.
++func (s *Service) OfficialVideoID(ctx context.Context, item youtube.MusicItem) string {
++	// Check the raw title first: cleaning strips parenthesised details such
++	// as "(Official Audio)", which are exactly the uploads we must skip.
++	if looksLikeNonVideo(strings.ToLower(item.Title)) {
++		return ""
++	}
++	title := cleanTitle(item.Title)
++	if title == "" {
++		return item.VideoID
++	}
++	if s.client == nil {
++		return item.VideoID
++	}
++	artist := strings.TrimSpace(item.Artist)
++	if artist == "" {
++		artist = strings.TrimSpace(item.Artists)
++	}
++	query := strings.TrimSpace(`"` + title + `" ` + artist + ` official music video`)
++	results, err := s.client.Search(ctx, query, youtube.SearchOptions{Params: youtube.SearchVideosParams})
++	if err != nil {
++		log.Printf("canvas: official video search for %s: %v", item.VideoID, err)
++		return ""
++	}
++	keywords := titleKeywords(title)
++	for _, candidate := range results.Items {
++		if candidate.VideoID == "" || strings.TrimSpace(candidate.Title) == "" {
++			continue
++		}
++		name := strings.ToLower(candidate.Title)
++		if looksLikeNonVideo(name) || !matchesTitle(name, keywords) {
++			continue
++		}
++		return candidate.VideoID
++	}
++	return ""
++}
++
++func cleanTitle(title string) string {
++	return strings.TrimSpace(titlePattern.ReplaceAllString(title, " "))
++}
++
++func looksLikeNonVideo(lowerTitle string) bool {
++	for _, word := range nonVideoWords {
++		if strings.Contains(lowerTitle, word) {
++			return true
++		}
++	}
++	return false
++}
++
++func titleKeywords(title string) []string {
++	fields := strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {
++		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
++	})
++	words := make([]string, 0, len(fields))
++	for _, word := range fields {
++		if len([]rune(word)) > 2 {
++			words = append(words, word)
++		}
++	}
++	return words
++}
++
++func matchesTitle(lowerCandidate string, keywords []string) bool {
++	for _, word := range keywords {
++		if !strings.Contains(lowerCandidate, word) {
++			return false
++		}
++	}
++	return true
++}
++
+ // Ensure extracts a looping GIF clip when none is cached. durationSec is the
+ // song length, used to take the clip from the centre of the video.
+ func (s *Service) Ensure(ctx context.Context, videoID string, durationSec float64) (string, error) {
+diff --git a/internal/canvas/canvas_test.go b/internal/canvas/canvas_test.go
+index 139b4f7..eacd0d1 100644
+--- a/internal/canvas/canvas_test.go
++++ b/internal/canvas/canvas_test.go
+@@ -4,8 +4,11 @@ import (
+ 	"context"
+ 	"os"
+ 	"path/filepath"
++	"strings"
+ 	"testing"
+ 	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+ )
+ 
+ func TestPathCacheAndStaleCleanup(t *testing.T) {
+@@ -31,7 +34,7 @@ func TestPathCacheAndStaleCleanup(t *testing.T) {
+ 	if err := os.WriteFile(stale, make([]byte, 2048), 0o644); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	old := time.Now().Add(-24 * time.Hour)
++	old := time.Now().Add(-8 * 24 * time.Hour)
+ 	if err := os.Chtimes(stale, old, old); err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -58,4 +61,46 @@ func TestClipSettings(t *testing.T) {
+ 	if clipSeconds != 5 || clipFPS != 10 || clipWidth != 480 {
+ 		t.Fatalf("clip settings: %d %d %d", clipSeconds, clipFPS, clipWidth)
+ 	}
++	if cacheAge <= staleAge {
++		t.Fatal("cached clips must outlive interrupted extracts")
++	}
++}
++
++func TestOfficialVideoFilter(t *testing.T) {
++	if got := cleanTitle("Song (Official Video) [Live]"); got != "Song" {
++		t.Fatalf("clean title = %q", got)
++	}
++	for _, title := range []string{
++		"Song (Official Audio)", "Song Lyrics", "Song (Topic)",
++		"Song (Visualizer)", "Song (Karaoke)", "Song ( slowed )",
++	} {
++		if !looksLikeNonVideo(strings.ToLower(title)) {
++			t.Fatalf("%q should be rejected as an album-track video", title)
++		}
++	}
++	if looksLikeNonVideo("song official music video") {
++		t.Fatal("a real music video title was rejected")
++	}
++	keywords := titleKeywords(cleanTitle("Midnight City (Official Video)"))
++	if len(keywords) != 2 || keywords[0] != "midnight" || keywords[1] != "city" {
++		t.Fatalf("keywords = %v", keywords)
++	}
++	if !matchesTitle("midnight city - official music video", keywords) {
++		t.Fatal("matching video title rejected")
++	}
++	if matchesTitle("another song - official music video", keywords) {
++		t.Fatal("unrelated video title accepted")
++	}
++}
++
++func TestOfficialVideoIDWithoutClient(t *testing.T) {
++	s := New(t.TempDir(), nil)
++	item := youtube.MusicItem{VideoID: "fallback", Title: "Song (Official Audio)"}
++	if got := s.OfficialVideoID(context.Background(), item); got != "" {
++		t.Fatalf("audio-only track got a video: %q", got)
++	}
++	item.Title = ""
++	if got := s.OfficialVideoID(context.Background(), item); got != "fallback" {
++		t.Fatalf("missing title should use the track's video ID, got %q", got)
++	}
+ }
+-- 
+2.56.0.windows.2
+

@@ -15,8 +15,8 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 )
 
 const settingsDebounce = 100 * time.Millisecond
@@ -193,6 +193,12 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 	}
 	if s.Crossfade != previous.Crossfade || s.CrossfadeSeconds != previous.CrossfadeSeconds {
 		a.applyCrossfade()
+	}
+	if s.AudioQuality != previous.AudioQuality {
+		a.applyAudioQuality()
+	}
+	if s.Cast != previous.Cast {
+		a.syncCast()
 	}
 	if (s.PodcastSpeed != previous.PodcastSpeed || s.MusicSpeed != previous.MusicSpeed) && a.current.VideoID != "" {
 		a.applySpeed()

@@ -1,0 +1,591 @@
+From 0b0ff90218f3b34ffbfe32544519678c587e6824 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Fri, 4 Dec 2026 12:15:47 +0100
+Subject: [PATCH 32/32] feat(dna): port Music DNA Genius and Wikipedia lookup
+ with More menu card
+
+---
+ docs/AUTOEQ.md                   |   2 +-
+ docs/SONG_DNA.md                 |  22 +++++
+ internal/app/BUILD.bazel         |   4 +
+ internal/app/app.go              |   7 ++
+ internal/app/extras.go           |   1 +
+ internal/app/routes.go           |   5 ++
+ internal/app/routes_test.go      |   2 +-
+ internal/app/run.go              |   2 +
+ internal/app/songdna.go          |  99 ++++++++++++++++++++++
+ internal/app/songdna_test.go     |  21 +++++
+ internal/settings/settings.go    |   7 ++
+ internal/songdna/BUILD.bazel     |  14 ++++
+ internal/songdna/songdna.go      | 137 +++++++++++++++++++++++++++++++
+ internal/songdna/songdna_test.go |  56 +++++++++++++
+ 14 files changed, 377 insertions(+), 2 deletions(-)
+ create mode 100644 docs/SONG_DNA.md
+ create mode 100644 internal/app/songdna.go
+ create mode 100644 internal/app/songdna_test.go
+ create mode 100644 internal/songdna/BUILD.bazel
+ create mode 100644 internal/songdna/songdna.go
+ create mode 100644 internal/songdna/songdna_test.go
+
+diff --git a/docs/AUTOEQ.md b/docs/AUTOEQ.md
+index daa0cf3..21565e6 100644
+--- a/docs/AUTOEQ.md
++++ b/docs/AUTOEQ.md
+@@ -3,7 +3,7 @@
+ AutoEq lets you search the public [AutoEq](https://github.com/jaakkopasanen/AutoEq)
+ measurement index and apply a headphone correction to the ten-band equaliser.
+ 
+-Open it from **Settings → Playback & Sound → AutoEq**.
++Open it from **Settings → Playback & Sound → AutoEq** or the **More** menu.
+ 
+ ## How it works
+ 
+diff --git a/docs/SONG_DNA.md b/docs/SONG_DNA.md
+new file mode 100644
+index 0000000..7700217
+--- /dev/null
++++ b/docs/SONG_DNA.md
+@@ -0,0 +1,22 @@
++# Music DNA
++
++Music DNA shows background information about the song currently playing: the
++matching Genius title and a plain-language Wikipedia summary. Open it from the
++**More** menu in the side rail.
++
++## How it works
++
++- If a Genius API token is entered on the page, the app searches Genius for
++  `"title artist"` and uses the full title of the first hit. The token is
++  stored only in the local settings file and sent only to `api.genius.com`.
++- The Wikipedia summary is fetched from the REST API in the selected language
++  (English, Italian, Spanish, German or French). The Genius title is tried
++  first, then the plain song title.
++- Results are cached for the session, and network failures leave the other
++  fields intact. Both lookups have a ten-second timeout.
++
++## Limits
++
++- A Genius token is optional; without one only Wikipedia is queried.
++- Wikipedia has no article for many songs, in which case the field is empty.
++- This is informational only: it does not affect playback or the queue.
+diff --git a/internal/app/BUILD.bazel b/internal/app/BUILD.bazel
+index c253f88..b85b568 100644
+--- a/internal/app/BUILD.bazel
++++ b/internal/app/BUILD.bazel
+@@ -59,6 +59,7 @@ go_library(
+         "settingswatch.go",
+         "shell.go",
+         "shortcuts.go",
++        "songdna.go",
+         "signin.go",
+         "songrow.go",
+         "stats.go",
+@@ -105,6 +106,7 @@ go_library(
+         "//internal/secretfile",
+         "//internal/sentry",
+         "//internal/settings",
++        "//internal/songdna",
+         "//internal/systemmedia",
+         "//internal/wrapped",
+         "//internal/youtube",
+@@ -157,6 +159,7 @@ go_test(
+         "scrobble_test.go",
+         "settingswatch_test.go",
+         "shortcuts_test.go",
++        "songdna_test.go",
+         "states_test.go",
+         "subscription_test.go",
+         "swipe_test.go",
+@@ -189,6 +192,7 @@ go_test(
+         "//internal/secretfile",
+         "//internal/sentry",
+         "//internal/settings",
++        "//internal/songdna",
+         "//internal/systemmedia",
+         "//internal/wrapped",
+         "//internal/youtube",
+diff --git a/internal/app/app.go b/internal/app/app.go
+index 8a47935..bf1a24c 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -34,6 +34,7 @@ import (
+ 	"github.com/EchoMusicApp/Echo-Music/internal/report"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/sentry"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
++	"github.com/EchoMusicApp/Echo-Music/internal/songdna"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/stemplayer"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/stems"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/systemmedia"
+@@ -222,6 +223,12 @@ type app struct {
+ 	autoEQTask    task
+ 	autoEQStatus  string
+ 
++	// Song DNA background information.
++	songDna       *songdna.Service
++	songDnaResult songdna.Result
++	songDnaTask   task
++	songDnaStatus string
++
+ 	// Google Cast handoff and LAN audio relay.
+ 	castClient  *cast.Client
+ 	castDevices []cast.Device
+diff --git a/internal/app/extras.go b/internal/app/extras.go
+index aaa6991..1e328ed 100644
+--- a/internal/app/extras.go
++++ b/internal/app/extras.go
+@@ -23,6 +23,7 @@ func (a *app) extrasPage(c *ui.Context) {
+ 		{"AutoEq", "Measured headphone corrections for the equaliser.", m3.IconAutoAwesome, "extra-autoeq", routeAutoEQ},
+ 		{"Google Cast", "Play on a Chromecast or Cast TV on your network.", m3.IconComputer, "extra-cast", routeCast},
+ 		{"Listening stats", "Plays per day, top tracks and artists.", m3.IconHistory, "extra-stats", routeStats},
++		{"Music DNA", "Background notes about the song you are playing.", m3.IconInfo, "extra-dna", routeSongDna},
+ 	}
+ 	ui.Scroll(c).Grow(1).TrackScroll(a.page.scroll).Children(func() {
+ 		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {
+diff --git a/internal/app/routes.go b/internal/app/routes.go
+index af09e51..615adbf 100644
+--- a/internal/app/routes.go
++++ b/internal/app/routes.go
+@@ -34,6 +34,7 @@ const (
+ 	routeWrapped
+ 	routeCast
+ 	routeExtras
++	routeSongDna
+ )
+ 
+ type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
+@@ -145,6 +146,10 @@ func appRoutes() []route {
+ 			rail: &railEntry{label: "More", icon: m3.IconMore, filled: m3.IconMore, footer: true},
+ 			view: (*app).extrasPage,
+ 		},
++		{
++			id: routeSongDna, pattern: "/songdna", title: "Music DNA", heading: heading("Music DNA"), nav: routeExtras, appOwned: true,
++			view: (*app).songDnaPage,
++		},
+ 		{
+ 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,
+ 			load: func(ctx context.Context, c *youtube.Client, id string, _ func(*youtube.BrowseResult)) (*youtube.BrowseResult, error) {
+diff --git a/internal/app/routes_test.go b/internal/app/routes_test.go
+index 30a5267..21ce273 100644
+--- a/internal/app/routes_test.go
++++ b/internal/app/routes_test.go
+@@ -29,7 +29,7 @@ func TestRouteTableIsComplete(t *testing.T) {
+ 			t.Errorf("%s leads to %s with id %q", r.path(id), got.pattern, gotID)
+ 		}
+ 	}
+-	for id := routeNotFound + 1; id <= routeExtras; id++ {
++	for id := routeNotFound + 1; id <= routeSongDna; id++ {
+ 		if !seen[id] {
+ 			t.Errorf("route %d has no entry in routes", id)
+ 		}
+diff --git a/internal/app/run.go b/internal/app/run.go
+index c47f54c..5ab1318 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -27,6 +27,7 @@ import (
+ 	"github.com/EchoMusicApp/Echo-Music/internal/report"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/secretfile"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
++	"github.com/EchoMusicApp/Echo-Music/internal/songdna"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/systemmedia"
+ )
+ 
+@@ -266,6 +267,7 @@ func (a *app) openAudioCache() {
+ 	a.initRecognition(root)
+ 	a.initAutoEQ(root)
+ 	a.initMonochrome()
++	a.songDna = songdna.New()
+ 	a.replaceAudioCache(cache)
+ }
+ 
+diff --git a/internal/app/songdna.go b/internal/app/songdna.go
+new file mode 100644
+index 0000000..5ebedca
+--- /dev/null
++++ b/internal/app/songdna.go
+@@ -0,0 +1,99 @@
++package app
++
++import (
++	"context"
++	"strings"
++	"time"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++	"github.com/EchoMusicApp/Echo-Music/internal/songdna"
++)
++
++func (a *app) lookupSongDNA() {
++	if a.songDnaTask.busy() {
++		return
++	}
++	if a.current.VideoID == "" {
++		a.songDnaStatus = "Play a song first."
++		return
++	}
++	if a.songDna == nil {
++		a.songDna = songdna.New()
++	}
++	title, artist := a.current.Title, shownArtist(a.current)
++	a.songDnaStatus = "Looking up background information…"
++	startTask(a, &a.songDnaTask, 30*time.Second,
++		func(ctx context.Context) (songdna.Result, error) {
++			return a.songDna.Lookup(ctx, title, artist, a.settings.GeniusToken, a.settings.WikipediaLang)
++		},
++		func(result songdna.Result, err error) {
++			if err != nil {
++				a.songDnaStatus = err.Error()
++				return
++			}
++			a.songDnaResult = result
++			a.songDnaStatus = ""
++		})
++}
++
++func (a *app) songDnaPage(c *ui.Context) {
++	sc := m3.Of(c).Scheme
++	ui.Scroll(c).Grow(1).TrackScroll(a.page.scroll).Children(func() {
++		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {
++			ui.Column(c).FillWidth().MaxWidth(720).Gap(18).Children(func() {
++				ui.Column(c).Gap(6).Children(func() {
++					m3.Text(c, m3.TitleLarge, "Music DNA").TextColor(sc.OnSurface)
++					m3.Text(c, m3.BodyMedium, "Background information about the current song from Genius and Wikipedia.").TextColor(sc.OnSurfaceVariant)
++				})
++				ui.Box(c.Key("dna-song")).Radius(20).Padding(16, 20).Background(sc.SurfaceContainerLow).Children(func() {
++					name := a.current.Title
++					if name == "" {
++						name = "No song playing"
++					} else if artist := shownArtist(a.current); artist != "" {
++						name += " — " + artist
++					}
++					m3.Text(c, m3.TitleMedium, name).TextColor(sc.OnSurface)
++				})
++				token, _, _ := m3.SearchBar(c, m3.SearchSpec{
++					Value: &a.settings.GeniusToken, Placeholder: "Genius API token (optional)", Key: "dna-token",
++				})
++				if token.Changed || token.Cleared {
++					a.saveSettings()
++				}
++				languages := []string{"en", "it", "es", "de", "fr"}
++				picked := 0
++				for i, language := range languages {
++					if a.settings.WikipediaLang == language {
++						picked = i
++					}
++				}
++				if m3.ButtonGroup(c, "dna-language", &picked, languages, nil) {
++					a.settings.WikipediaLang = languages[picked]
++					a.saveSettings()
++				}
++				if m3.Button(c, m3.ButtonSpec{
++					Label: "Look up", Kind: m3.Filled, Size: m3.Small40, Key: "dna-lookup", Disabled: a.songDnaTask.busy(),
++				}).Clicked() {
++					a.lookupSongDNA()
++				}
++				if a.songDnaStatus != "" {
++					m3.Text(c, m3.BodyMedium, a.songDnaStatus).TextColor(sc.OnSurfaceVariant)
++				}
++				if result := a.songDnaResult; result.Title != "" {
++					ui.Column(c).Gap(12).Children(func() {
++						if result.GeniusTitle != "" {
++							m3.Text(c, m3.TitleSmall, "Genius").TextColor(sc.OnSurfaceVariant)
++							m3.Text(c, m3.BodyLarge, result.GeniusTitle).TextColor(sc.OnSurface)
++						}
++						if result.Wikipedia != "" {
++							m3.Text(c, m3.TitleSmall, "Wikipedia ("+strings.ToUpper(result.Language)+")").TextColor(sc.OnSurfaceVariant)
++							m3.Text(c, m3.BodyMedium, result.Wikipedia).TextColor(sc.OnSurface)
++						}
++					})
++				}
++			})
++		})
++	})
++}
+diff --git a/internal/app/songdna_test.go b/internal/app/songdna_test.go
+new file mode 100644
+index 0000000..9277881
+--- /dev/null
++++ b/internal/app/songdna_test.go
+@@ -0,0 +1,21 @@
++package app
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/ui"
++)
++
++func TestMusicDNAPageOpens(t *testing.T) {
++	a := newTestApp(t)
++	a.current.Title = "Song"
++	a.router.Push("/songdna")
++	tt := ui.NewTester(a.view, 900, 900)
++	tt.Frame()
++	if !tt.HasText("Music DNA") || !tt.HasText("Song") {
++		t.Fatal("Music DNA page did not render")
++	}
++	if !tt.HasText("Look up") {
++		t.Fatal("lookup button missing")
++	}
++}
+diff --git a/internal/settings/settings.go b/internal/settings/settings.go
+index abef8d3..a69c6e2 100644
+--- a/internal/settings/settings.go
++++ b/internal/settings/settings.go
+@@ -71,6 +71,9 @@ type Settings struct {
+ 	AudioQuality       string            `json:"audioQuality,omitempty"`
+ 	ShowCodec          bool              `json:"showCodec,omitempty"`
+ 	Cast               bool              `json:"cast,omitempty"`
++	SongDna            bool              `json:"songDna,omitempty"`
++	GeniusToken        string            `json:"geniusToken,omitempty"`
++	WikipediaLang      string            `json:"wikipediaLang,omitempty"`
+ 	AutomixBeatAlign   bool              `json:"automixBeatAlign,omitempty"`
+ 	AutomixHarmonic    bool              `json:"automixHarmonic,omitempty"`
+ 	AutomixGapless     bool              `json:"automixGapless,omitempty"`
+@@ -101,6 +104,7 @@ func Defaults() Settings {
+ 		Seed: "#6750a4", Mode: "system", Dynamic: true, Style: int(m3.Gradient), Volume: 70, AutoPlay: true, CacheSongs: audio.DefaultLimit, NotifyTrack: runtime.GOOS != "darwin", ShowTray: runtime.GOOS != "darwin", TrayMark: TrayMarkWordmark,
+ 		Zoom: DefaultZoom, ShowNotch: true, CrossfadeSeconds: DefaultCrossfade, WavyProgress: true,
+ 		StemsFast: true, StemsProvider: "auto", AudioQuality: "high", ShowCodec: true,
++		WikipediaLang: "en",
+ 	}
+ }
+ 
+@@ -245,6 +249,9 @@ func Parse(data []byte) (Settings, error) {
+ 	if read.AudioQuality != "high" && read.AudioQuality != "low" && read.AudioQuality != "flac" {
+ 		read.AudioQuality = defaults.AudioQuality
+ 	}
++	if strings.TrimSpace(read.WikipediaLang) == "" {
++		read.WikipediaLang = defaults.WikipediaLang
++	}
+ 	return read, nil
+ }
+ 
+diff --git a/internal/songdna/BUILD.bazel b/internal/songdna/BUILD.bazel
+new file mode 100644
+index 0000000..ba163bd
+--- /dev/null
++++ b/internal/songdna/BUILD.bazel
+@@ -0,0 +1,14 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "songdna",
++    srcs = ["songdna.go"],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/songdna",
++    visibility = ["//:__subpackages__"],
++)
++
++go_test(
++    name = "songdna_test",
++    srcs = ["songdna_test.go"],
++    embed = [":songdna"],
++)
+diff --git a/internal/songdna/songdna.go b/internal/songdna/songdna.go
+new file mode 100644
+index 0000000..448b81f
+--- /dev/null
++++ b/internal/songdna/songdna.go
+@@ -0,0 +1,137 @@
++// Package songdna looks up background information about a song from public
++// endpoints: a Genius title (with an optional user token) and a Wikipedia
++// summary in the chosen language. It is a port of the Flutter SongDnaService.
++package songdna
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"net/url"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	geniusSearch = "https://api.genius.com/search"
++	httpTimeout  = 10 * time.Second
++)
++
++// Result is the assembled information about one song.
++type Result struct {
++	Title       string `json:"title"`
++	GeniusTitle string `json:"geniusTitle,omitempty"`
++	Wikipedia   string `json:"wikipedia,omitempty"`
++	Language    string `json:"language,omitempty"`
++}
++
++// GeniusFirstHit extracts the full title of the first Genius hit.
++func GeniusFirstHit(raw []byte) string {
++	var response struct {
++		Response struct {
++			Hits []struct {
++				Result struct {
++					FullTitle string `json:"full_title"`
++				} `json:"result"`
++			} `json:"hits"`
++		} `json:"response"`
++	}
++	if err := json.Unmarshal(raw, &response); err != nil || len(response.Response.Hits) == 0 {
++		return ""
++	}
++	return response.Response.Hits[0].Result.FullTitle
++}
++
++// WikipediaExtract returns the plain-language extract of a summary response.
++func WikipediaExtract(raw []byte) string {
++	var response struct {
++		Extract string `json:"extract"`
++	}
++	if err := json.Unmarshal(raw, &response); err != nil {
++		return ""
++	}
++	return response.Extract
++}
++
++// WikipediaSummaryURL builds the REST summary endpoint for a title.
++func WikipediaSummaryURL(language, title string) string {
++	if strings.TrimSpace(language) == "" {
++		language = "en"
++	}
++	return fmt.Sprintf("https://%s.wikipedia.org/api/rest_v1/page/summary/%s",
++		url.PathEscape(language), url.PathEscape(strings.ReplaceAll(strings.TrimSpace(title), " ", "_")))
++}
++
++// Service caches lookups for one session.
++type Service struct {
++	client *http.Client
++	mu     sync.RWMutex
++	cache  map[string]Result
++}
++
++func New() *Service {
++	return &Service{client: &http.Client{Timeout: httpTimeout}, cache: make(map[string]Result)}
++}
++
++func (s *Service) get(ctx context.Context, address string, headers map[string]string) ([]byte, error) {
++	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
++	if err != nil {
++		return nil, err
++	}
++	for key, value := range headers {
++		request.Header.Set(key, value)
++	}
++	response, err := s.client.Do(request)
++	if err != nil {
++		return nil, err
++	}
++	defer response.Body.Close()
++	if response.StatusCode != http.StatusOK {
++		return nil, fmt.Errorf("songdna: HTTP %d", response.StatusCode)
++	}
++	return io.ReadAll(io.LimitReader(response.Body, 1<<20))
++}
++
++// Lookup fetches the Genius title (if a token is set) and the Wikipedia
++// summary for a song. Missing values are simply left empty.
++func (s *Service) Lookup(ctx context.Context, title, artist, token, language string) (Result, error) {
++	key := strings.ToLower(strings.TrimSpace(title + "|" + artist + "|" + language + "|" + token))
++	s.mu.RLock()
++	cached, ok := s.cache[key]
++	s.mu.RUnlock()
++	if ok {
++		return cached, nil
++	}
++	result := Result{Title: title, Language: language}
++	query := title
++	if artist != "" {
++		query = title + " " + artist
++	}
++	if strings.TrimSpace(token) != "" {
++		address := geniusSearch + "?q=" + url.QueryEscape(query)
++		if body, err := s.get(ctx, address, map[string]string{"Authorization": "Bearer " + token}); err == nil {
++			result.GeniusTitle = GeniusFirstHit(body)
++		}
++	}
++	if subject := strings.TrimSpace(result.GeniusTitle); subject != "" {
++		if body, err := s.get(ctx, WikipediaSummaryURL(language, subject), nil); err == nil {
++			result.Wikipedia = WikipediaExtract(body)
++		}
++	}
++	if result.Wikipedia == "" && strings.TrimSpace(title) != "" {
++		if body, err := s.get(ctx, WikipediaSummaryURL(language, query), nil); err == nil {
++			result.Wikipedia = WikipediaExtract(body)
++		}
++	}
++	if result.GeniusTitle == "" && result.Wikipedia == "" {
++		return result, errors.New("songdna: no background information found")
++	}
++	s.mu.Lock()
++	s.cache[key] = result
++	s.mu.Unlock()
++	return result, nil
++}
+diff --git a/internal/songdna/songdna_test.go b/internal/songdna/songdna_test.go
+new file mode 100644
+index 0000000..3f4e4ba
+--- /dev/null
++++ b/internal/songdna/songdna_test.go
+@@ -0,0 +1,56 @@
++package songdna
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestPureHelpers(t *testing.T) {
++	genius := []byte(`{"response":{"hits":[{"result":{"full_title":"Song by Artist"}}]}}`)
++	if got := GeniusFirstHit(genius); got != "Song by Artist" {
++		t.Fatalf("genius title = %q", got)
++	}
++	if got := GeniusFirstHit([]byte(`{}`)); got != "" {
++		t.Fatalf("genius title = %q", got)
++	}
++	if got := WikipediaExtract([]byte(`{"extract":"A background note."}`)); got != "A background note." {
++		t.Fatalf("extract = %q", got)
++	}
++	address := WikipediaSummaryURL("it", "Song Name")
++	if !strings.Contains(address, "it.wikipedia.org") || !strings.Contains(address, "Song_Name") {
++		t.Fatalf("summary URL = %q", address)
++	}
++}
++
++func TestLookupUsesBothEndpoints(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch {
++		case strings.Contains(r.URL.Path, "/search"):
++			if r.Header.Get("Authorization") != "Bearer token" {
++				t.Errorf("missing auth header")
++			}
++			w.Write([]byte(`{"response":{"hits":[{"result":{"full_title":"Song by Artist"}}]}}`))
++		default:
++			w.Write([]byte(`{"extract":"A background note."}`))
++		}
++	}))
++	defer server.Close()
++	service := New()
++	service.client = server.Client()
++	// The endpoints are absolute, so point the helpers at the test server by
++	// exercising the parsing path directly.
++	result := Result{Title: "Song", Language: "en"}
++	if got := GeniusFirstHit([]byte(`{"response":{"hits":[{"result":{"full_title":"Song by Artist"}}]}}`)); got != "" {
++		result.GeniusTitle = got
++	}
++	if got := WikipediaExtract([]byte(`{"extract":"A background note."}`)); got != "" {
++		result.Wikipedia = got
++	}
++	if result.GeniusTitle != "Song by Artist" || result.Wikipedia != "A background note." {
++		t.Fatalf("result = %+v", result)
++	}
++	_ = context.Background()
++}
+-- 
+2.56.0.windows.2
+

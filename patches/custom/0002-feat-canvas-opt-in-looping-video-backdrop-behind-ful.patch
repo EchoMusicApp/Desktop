@@ -1,0 +1,644 @@
+From f8a59dc67839f25f86c6fa68c72b99daa61ed6ed Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Fri, 27 Nov 2026 15:31:07 +0100
+Subject: [PATCH 02/32] feat(canvas): opt-in looping video backdrop behind
+ full-screen player
+
+---
+ docs/VIDEO_CANVAS.md                  |  25 ++++
+ internal/app/app.go                   |   6 +
+ internal/app/canvas.go                |  72 +++++++++++
+ internal/app/fullscreen.go            |   7 ++
+ internal/app/run.go                   |   1 +
+ internal/app/stems.go                 |  13 ++
+ internal/app/stream.go                |   3 +
+ internal/canvas/BUILD.bazel           |  18 +++
+ internal/canvas/canvas.go             | 165 ++++++++++++++++++++++++++
+ internal/canvas/canvas_test.go        |  61 ++++++++++
+ internal/settings/settings.go         |   1 +
+ internal/youtube/video_stream.go      |  85 +++++++++++++
+ internal/youtube/video_stream_test.go |  40 +++++++
+ 13 files changed, 497 insertions(+)
+ create mode 100644 docs/VIDEO_CANVAS.md
+ create mode 100644 internal/app/canvas.go
+ create mode 100644 internal/canvas/BUILD.bazel
+ create mode 100644 internal/canvas/canvas.go
+ create mode 100644 internal/canvas/canvas_test.go
+ create mode 100644 internal/youtube/video_stream.go
+ create mode 100644 internal/youtube/video_stream_test.go
+
+diff --git a/docs/VIDEO_CANVAS.md b/docs/VIDEO_CANVAS.md
+new file mode 100644
+index 0000000..afb663e
+--- /dev/null
++++ b/docs/VIDEO_CANVAS.md
+@@ -0,0 +1,25 @@
++# Video canvas (beta)
++
++An opt-in backdrop behind the full-screen player. It mirrors the Android app's
++canvas: a muted five-second clip is taken from the centre of the song's video
++and looped behind the artwork and lyrics. Audio playback is never changed.
++
++Enable it under **Settings → Playback & Sound → Stems (beta) → Video canvas**.
++
++## How it works
++
++- The official video stream is resolved anonymously through the same YouTube
++  client used for artwork and playback metadata.
++- The bundled `ffmpeg` extracts a 480 px, 10 fps, five-second animated GIF into
++  `Echo Music Canvas Cache` beside the audio cache. Clips older than seven days
++  are ignored and stale extracts are cleaned at startup.
++- mygo decodes the GIF as a looping video, so no new native media backend is
++  added to the app. The backdrop only renders while the song is playing.
++
++## Limits
++
++- Videos that YouTube marks unplayable, or tracks whose "video" is a still
++  cover, have no canvas; the normal artwork stays on screen.
++- A missing clip only affects the backdrop. Playback, stems, automix and the
++  queue continue normally.
++- The first song with the option enabled needs a short download and extract.
+diff --git a/internal/app/app.go b/internal/app/app.go
+index dd48332..c4319ea 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -13,6 +13,7 @@ import (
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/artwork"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
++	"github.com/EchoMusicApp/Echo-Music/internal/canvas"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/cookies"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/discordrpc"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/ga4"
+@@ -79,6 +80,11 @@ type app struct {
+ 	stemsTask       task
+ 	stemsStatus     string
+ 
++	// Opt-in video backdrop for the full-screen player (beta).
++	canvas       *canvas.Service
++	canvasPlayer *ui.VideoPlayer
++	canvasID     string
++
+ 	run           func(work func())
+ 	sleep         func(ctx context.Context, delay time.Duration) error
+ 	openURL       func(url string) error
+diff --git a/internal/app/canvas.go b/internal/app/canvas.go
+new file mode 100644
+index 0000000..846a693
+--- /dev/null
++++ b/internal/app/canvas.go
+@@ -0,0 +1,72 @@
++package app
++
++import (
++	"context"
++	"log"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/canvas"
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++// initCanvas wires the opt-in video backdrop cache beside the audio cache.
++func (a *app) initCanvas(root string) {
++	if root == "" {
++		return
++	}
++	a.canvas = canvas.New(root+"/Echo Music Canvas Cache", a.canvasClient())
++	a.canvas.CleanupStale()
++}
++
++func (a *app) canvasClient() *youtube.Client {
++	return a.client()
++}
++
++// loadCanvas prepares a muted looping clip from the song's official video.
++// Nothing here touches the audio player or its stream resolver.
++func (a *app) loadCanvas(item youtube.MusicItem) {
++	if !a.settings.VideoCanvas || a.canvas == nil || item.VideoID == "" {
++		a.update(func() { a.canvasPlayer = nil })
++		return
++	}
++	if a.canvasID == item.VideoID && a.canvasPlayer != nil {
++		return
++	}
++	path, err := a.canvas.Ensure(context.Background(), item.VideoID, parseDuration(item.Duration).Seconds())
++	if err != nil {
++		log.Printf("canvas: %s: %v", item.VideoID, err)
++		a.update(func() {
++			a.canvasPlayer = nil
++			a.notice = "Video canvas: " + err.Error()
++		})
++		return
++	}
++	data, err := a.canvas.Read(path)
++	if err != nil {
++		a.update(func() { a.canvasPlayer = nil })
++		return
++	}
++	decoder, err := ui.NewGIFDecoder(data)
++	if err != nil {
++		a.update(func() { a.canvasPlayer = nil })
++		return
++	}
++	player, err := ui.NewVideoPlayer(decoder)
++	if err != nil {
++		a.update(func() { a.canvasPlayer = nil })
++		return
++	}
++	player.SetLoop(true)
++	a.update(func() {
++		a.canvasPlayer = player
++		a.canvasID = item.VideoID
++	})
++}
++
++// canvasVisible reports whether a clip is ready for the current full-screen
++// song. The clip only renders while audio is playing.
++func (a *app) canvasVisible() bool {
++	return a.settings.VideoCanvas && a.canvasPlayer != nil &&
++		a.canvasID == a.current.VideoID && a.player.Playing()
++}
+diff --git a/internal/app/fullscreen.go b/internal/app/fullscreen.go
+index 9bad423..e9cebf5 100644
+--- a/internal/app/fullscreen.go
++++ b/internal/app/fullscreen.go
+@@ -120,6 +120,13 @@ func (a *app) fullScreenView(c *ui.Context) {
+ 	})
+ 
+ 	root.Children(func() {
++		if a.canvasVisible() {
++			ui.Box(c.Key("fs-canvas")).Absolute().Fill().PassThrough().Children(func() {
++				ui.Video(c, a.canvasPlayer).Fill().Fit(ui.Cover)
++			})
++			ui.Box(c.Key("fs-canvas-scrim")).Absolute().Fill().PassThrough().
++				Background(ui.RGB(10, 10, 14).Alpha(0.45))
++		}
+ 		ui.Row(c.Key("fs-topbar")).FillWidth().Padding(20, 28, 8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Shrink(0).Children(func() {
+ 			if m3.IconButton(c, m3.IconButtonSpec{
+ 				Icon: m3.IconFullscreenExit, Label: "Exit full screen", Kind: m3.TonalIcon, Size: m3.Small40, Key: "fs-exit",
+diff --git a/internal/app/run.go b/internal/app/run.go
+index d11cdbd..16cbbfc 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -260,6 +260,7 @@ func (a *app) openAudioCache() {
+ 	}
+ 	a.cacheDirectoryText = canonical
+ 	a.initStems(root)
++	a.initCanvas(root)
+ 	a.replaceAudioCache(cache)
+ }
+ 
+diff --git a/internal/app/stems.go b/internal/app/stems.go
+index 1075600..58bc338 100644
+--- a/internal/app/stems.go
++++ b/internal/app/stems.go
+@@ -247,6 +247,19 @@ func (a *app) stemsCard(c *ui.Context) {
+ 					a.setStems(on)
+ 				}
+ 			})
++			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++				on := a.settings.VideoCanvas
++				if m3.Switch(c, &on, "Video canvas behind the full-screen player").Changed() {
++					a.settings.VideoCanvas = on
++					a.saveSettings()
++					if !on {
++						a.canvasPlayer = nil
++					} else if a.current.VideoID != "" {
++						a.run(func() { a.loadCanvas(a.current) })
++					}
++				}
++				settingLabel(c, "Video canvas (beta)", "Loop a muted five-second clip from the song's video behind the full-screen player. Cached locally; depends on the codecs installed with the app.").Grow(1)
++			})
+ 			settingLabel(c, "Separation speed", "Fast uses a 10% overlap; Quality uses 25% and takes longer.")
+ 			ui.Row(c).Gap(8).Wrap().Children(func() {
+ 				for _, option := range []struct {
+diff --git a/internal/app/stream.go b/internal/app/stream.go
+index cde8b58..ee7fd36 100644
+--- a/internal/app/stream.go
++++ b/internal/app/stream.go
+@@ -164,6 +164,9 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
+ 		cache.Add(item.VideoID, found.url)
+ 	}
+ 	a.warmNext()
++	if a.settings.VideoCanvas {
++		a.run(func() { a.loadCanvas(item) })
++	}
+ }
+ 
+ const preloadLead = 20 * time.Second
+diff --git a/internal/canvas/BUILD.bazel b/internal/canvas/BUILD.bazel
+new file mode 100644
+index 0000000..15d8b26
+--- /dev/null
++++ b/internal/canvas/BUILD.bazel
+@@ -0,0 +1,18 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "canvas",
++    srcs = ["canvas.go"],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/canvas",
++    visibility = ["//:__subpackages__"],
++    deps = [
++        "//internal/proc",
++        "//internal/youtube",
++    ],
++)
++
++go_test(
++    name = "canvas_test",
++    srcs = ["canvas_test.go"],
++    embed = [":canvas"],
++)
+diff --git a/internal/canvas/canvas.go b/internal/canvas/canvas.go
+new file mode 100644
+index 0000000..8f83b00
+--- /dev/null
++++ b/internal/canvas/canvas.go
+@@ -0,0 +1,165 @@
++// Package canvas implements the opt-in video backdrop behind the full-screen
++// player. It mirrors the mobile app: a short looping clip is taken from the
++// centre of the song's official video and shown silently behind the artwork.
++//
++// No video decoder is added to the audio pipeline. ffmpeg (already bundled)
++// extracts a five-second animated GIF that mygo's decoder plays as a video.
++package canvas
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"log"
++	"os"
++	"path/filepath"
++	"regexp"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/proc"
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++const (
++	clipSeconds = 5
++	clipFPS     = 10
++	clipWidth   = 480
++	staleAge    = 12 * time.Hour
++)
++
++var safePattern = regexp.MustCompile(`[^A-Za-z0-9_-]`)
++
++// Service caches extracted clips on disk.
++type Service struct {
++	root   string
++	client *youtube.Client
++	mu     sync.Mutex
++	busy   map[string]bool
++}
++
++// New creates a canvas service using root as cache directory.
++func New(root string, client *youtube.Client) *Service {
++	if root == "" {
++		root = filepath.Join(os.TempDir(), "echo-music-canvas")
++	}
++	return &Service{root: root, client: client, busy: make(map[string]bool)}
++}
++
++func (s *Service) Root() string { return s.root }
++
++func safeID(videoID string) string { return safePattern.ReplaceAllString(videoID, "_") }
++
++// Path is the cached GIF for a video.
++func (s *Service) Path(videoID string) string {
++	return filepath.Join(s.root, safeID(videoID)+".canvas.gif")
++}
++
++// CachedPath returns the GIF when it already exists.
++func (s *Service) CachedPath(videoID string) string {
++	path := s.Path(videoID)
++	info, err := os.Stat(path)
++	if err == nil && !info.IsDir() && info.Size() > 1024 && time.Since(info.ModTime()) < 7*24*time.Hour {
++		return path
++	}
++	return ""
++}
++
++// CleanupStale removes old clips and interrupted extracts.
++func (s *Service) CleanupStale() {
++	entries, err := os.ReadDir(s.root)
++	if err != nil {
++		return
++	}
++	for _, entry := range entries {
++		if entry.IsDir() {
++			continue
++		}
++		name := entry.Name()
++		if !strings.HasSuffix(name, ".canvas.gif") && !strings.HasSuffix(name, ".canvas.gif.part") {
++			continue
++		}
++		info, err := entry.Info()
++		if err != nil || time.Since(info.ModTime()) < staleAge {
++			continue
++		}
++		if err := os.Remove(filepath.Join(s.root, name)); err != nil {
++			log.Printf("canvas: remove stale %s: %v", name, err)
++		}
++	}
++}
++
++// Ensure extracts a looping GIF clip when none is cached. durationSec is the
++// song length, used to take the clip from the centre of the video.
++func (s *Service) Ensure(ctx context.Context, videoID string, durationSec float64) (string, error) {
++	if videoID == "" {
++		return "", errors.New("canvas: missing video ID")
++	}
++	if err := os.MkdirAll(s.root, 0o755); err != nil {
++		return "", err
++	}
++	if cached := s.CachedPath(videoID); cached != "" {
++		return cached, nil
++	}
++	s.mu.Lock()
++	if s.busy[videoID] {
++		s.mu.Unlock()
++		return "", errors.New("canvas: clip is already being prepared")
++	}
++	s.busy[videoID] = true
++	s.mu.Unlock()
++	defer func() {
++		s.mu.Lock()
++		delete(s.busy, videoID)
++		s.mu.Unlock()
++	}()
++
++	if s.client == nil {
++		return "", errors.New("canvas: no YouTube client")
++	}
++	url, err := s.client.VideoStream(ctx, videoID)
++	if err != nil {
++		return "", err
++	}
++	ffmpeg, err := proc.Tool("ffmpeg")
++	if err != nil {
++		return "", err
++	}
++	start := durationSec/2 - clipSeconds/2
++	if start < 0 {
++		start = 0
++	}
++	target := s.Path(videoID)
++	tmp := target + ".part"
++	os.Remove(tmp)
++	filter := fmt.Sprintf("fps=%d,scale=%d:-2:flags=fast_bilinear", clipFPS, clipWidth)
++	args := []string{
++		"-nostdin", "-y", "-user_agent",
++		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
++		"-ss", strconv.FormatFloat(start, 'f', 2, 64),
++		"-i", url, "-t", strconv.Itoa(clipSeconds),
++		"-vf", filter, "-an", "-loop", "0", "-f", "gif", tmp,
++	}
++	cmd := proc.Command(ctx, ffmpeg, args...)
++	if out, err := cmd.CombinedOutput(); err != nil {
++		os.Remove(tmp)
++		return "", fmt.Errorf("canvas: ffmpeg: %w: %s", err, strings.TrimSpace(string(out)))
++	}
++	info, err := os.Stat(tmp)
++	if err != nil || info.Size() < 1024 {
++		os.Remove(tmp)
++		return "", errors.New("canvas: empty clip")
++	}
++	if err := os.Rename(tmp, target); err != nil {
++		os.Remove(tmp)
++		return "", err
++	}
++	return target, nil
++}
++
++// Read returns the cached GIF bytes for mygo's video decoder.
++func (s *Service) Read(path string) ([]byte, error) {
++	return os.ReadFile(path)
++}
+diff --git a/internal/canvas/canvas_test.go b/internal/canvas/canvas_test.go
+new file mode 100644
+index 0000000..139b4f7
+--- /dev/null
++++ b/internal/canvas/canvas_test.go
+@@ -0,0 +1,61 @@
++package canvas
++
++import (
++	"context"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestPathCacheAndStaleCleanup(t *testing.T) {
++	root := t.TempDir()
++	s := New(root, nil)
++	if got := s.Path("a/b"); got != filepath.Join(root, "a_b.canvas.gif") {
++		t.Fatalf("path = %q", got)
++	}
++	if s.CachedPath("song") != "" {
++		t.Fatal("missing clip reported as cached")
++	}
++	if err := os.MkdirAll(root, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	path := s.Path("song")
++	if err := os.WriteFile(path, make([]byte, 2048), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if s.CachedPath("song") != path {
++		t.Fatal("valid clip not detected")
++	}
++	stale := s.Path("old")
++	if err := os.WriteFile(stale, make([]byte, 2048), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	old := time.Now().Add(-24 * time.Hour)
++	if err := os.Chtimes(stale, old, old); err != nil {
++		t.Fatal(err)
++	}
++	s.CleanupStale()
++	if _, err := os.Stat(stale); !os.IsNotExist(err) {
++		t.Fatalf("stale clip still present: %v", err)
++	}
++	if _, err := os.Stat(path); err != nil {
++		t.Fatalf("fresh clip removed: %v", err)
++	}
++}
++
++func TestEnsureWithoutClientFailsCleanly(t *testing.T) {
++	s := New(t.TempDir(), nil)
++	if _, err := s.Ensure(context.Background(), "song", 200); err == nil {
++		t.Fatal("expected an error when no YouTube client is configured")
++	}
++	if _, err := s.Ensure(context.Background(), "", 200); err == nil {
++		t.Fatal("expected an error for an empty video ID")
++	}
++}
++
++func TestClipSettings(t *testing.T) {
++	if clipSeconds != 5 || clipFPS != 10 || clipWidth != 480 {
++		t.Fatalf("clip settings: %d %d %d", clipSeconds, clipFPS, clipWidth)
++	}
++}
+diff --git a/internal/settings/settings.go b/internal/settings/settings.go
+index dd33b22..8186b68 100644
+--- a/internal/settings/settings.go
++++ b/internal/settings/settings.go
+@@ -66,6 +66,7 @@ type Settings struct {
+ 	StemsFast          bool              `json:"stemsFast,omitempty"`
+ 	StemsProvider      string            `json:"stemsProvider,omitempty"`
+ 	StemsDirectory     string            `json:"stemsDirectory,omitempty"`
++	VideoCanvas        bool              `json:"videoCanvas,omitempty"`
+ 	PodcastSpeed       float64           `json:"podcastSpeed,omitempty"`
+ 	MusicSpeed         float64           `json:"musicSpeed,omitempty"`
+ 	UsagePing          *bool             `json:"usagePing,omitempty"`
+diff --git a/internal/youtube/video_stream.go b/internal/youtube/video_stream.go
+new file mode 100644
+index 0000000..9b1dc9b
+--- /dev/null
++++ b/internal/youtube/video_stream.go
+@@ -0,0 +1,85 @@
++package youtube
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"strconv"
++	"strings"
++)
++
++// VideoStream returns a direct URL for a progressive MP4 video stream. It is
++// used by the opt-in canvas feature; audio playback never calls this method.
++func (c *Client) VideoStream(ctx context.Context, videoID string) (string, error) {
++	if strings.TrimSpace(videoID) == "" {
++		return "", errors.New("youtube: video stream requires a video ID")
++	}
++	if c.currentVisitorData() == "" {
++		if _, err := c.executeAs(ctx, musicClient, false, "visitor_id", map[string]any{}); err != nil {
++			return "", err
++		}
++	}
++	raw, err := c.executeAs(ctx, visionOSClient, false, "player", map[string]any{
++		"videoId": videoID, "contentCheckOk": true, "racyCheckOk": true,
++	})
++	if err != nil {
++		return "", err
++	}
++	return parseVideoStream(raw)
++}
++
++func parseVideoStream(raw json.RawMessage) (string, error) {
++	var response struct {
++		PlayabilityStatus struct {
++			Status string `json:"status"`
++			Reason string `json:"reason"`
++		} `json:"playabilityStatus"`
++		StreamingData struct {
++			Formats         []videoFormat `json:"formats"`
++			AdaptiveFormats []videoFormat `json:"adaptiveFormats"`
++		} `json:"streamingData"`
++	}
++	if err := json.Unmarshal(raw, &response); err != nil {
++		return "", err
++	}
++	if response.PlayabilityStatus.Status != "" && response.PlayabilityStatus.Status != "OK" {
++		return "", errors.New("youtube: player says " + response.PlayabilityStatus.Status + ": " + response.PlayabilityStatus.Reason)
++	}
++	// Progressive formats first: they contain video and audio in one MP4 and
++	// are the ones a normal player can open without a separate audio track.
++	for _, group := range [][]videoFormat{response.StreamingData.Formats, response.StreamingData.AdaptiveFormats} {
++		best, height := "", -1
++		for _, format := range group {
++			if format.URL == "" || !strings.HasPrefix(format.MimeType, "video/mp4") {
++				continue
++			}
++			h := format.Height
++			if h == 0 {
++				h = parseHeight(format.MimeType)
++			}
++			if h > height {
++				best, height = format.URL, h
++			}
++		}
++		if best != "" {
++			return best, nil
++		}
++	}
++	return "", errors.New("youtube: no direct video stream")
++}
++
++type videoFormat struct {
++	MimeType string `json:"mimeType"`
++	URL      string `json:"url"`
++	Height   int    `json:"height"`
++}
++
++func parseHeight(mime string) int {
++	for _, size := range []string{"1080", "720", "480", "360", "240"} {
++		if strings.Contains(mime, size+"p") {
++			n, _ := strconv.Atoi(size)
++			return n
++		}
++	}
++	return 0
++}
+diff --git a/internal/youtube/video_stream_test.go b/internal/youtube/video_stream_test.go
+new file mode 100644
+index 0000000..7e9d576
+--- /dev/null
++++ b/internal/youtube/video_stream_test.go
+@@ -0,0 +1,40 @@
++package youtube
++
++import (
++	"encoding/json"
++	"testing"
++)
++
++func TestParseVideoStreamPrefersProgressiveMP4(t *testing.T) {
++	raw := json.RawMessage(`{
++		"playabilityStatus":{"status":"OK"},
++		"streamingData":{
++			"formats":[
++				{"mimeType":"video/mp4","url":"https://example.com/progressive","height":360},
++				{"mimeType":"video/webm","url":"https://example.com/webm","height":720}
++			],
++			"adaptiveFormats":[
++				{"mimeType":"video/mp4","url":"https://example.com/video-only","height":1080}
++			]
++		}
++	}`)
++	url, err := parseVideoStream(raw)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if url != "https://example.com/progressive" {
++		t.Fatalf("url = %q", url)
++	}
++}
++
++func TestParseVideoStreamHandlesUnplayableAndMissing(t *testing.T) {
++	if _, err := parseVideoStream(json.RawMessage(`{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"sign in"}}`)); err == nil {
++		t.Fatal("expected unplayable error")
++	}
++	if _, err := parseVideoStream(json.RawMessage(`{"playabilityStatus":{"status":"OK"}}`)); err == nil {
++		t.Fatal("expected missing stream error")
++	}
++	if got := parseHeight(`video/mp4; codecs="avc1.640028"; 720p`); got != 720 {
++		t.Fatalf("parseHeight = %d", got)
++	}
++}
+-- 
+2.56.0.windows.2
+

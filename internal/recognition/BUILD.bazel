@@ -1,0 +1,20 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "recognition",
+    srcs = [
+        "fft.go",
+        "recognition.go",
+    ],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/recognition",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/proc",
+    ],
+)
+
+go_test(
+    name = "recognition_test",
+    srcs = ["recognition_test.go"],
+    embed = [":recognition"],
+)

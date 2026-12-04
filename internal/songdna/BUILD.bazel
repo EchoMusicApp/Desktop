@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "songdna",
+    srcs = ["songdna.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/songdna",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "songdna_test",
+    srcs = ["songdna_test.go"],
+    embed = [":songdna"],
+)

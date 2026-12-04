@@ -10,9 +10,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 	"github.com/EchoMusicApp/Echo-Music/internal/player"
+	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 )
 
 type resolveTrace struct {
@@ -92,6 +92,9 @@ func (a *app) playbackDetails() []detailRow {
 		}
 	}
 	add("Track", a.current.Title+" ("+a.current.VideoID+")")
+	if a.settings.ShowCodec {
+		add("Audio source", a.audioLabel())
+	}
 	trace, traced := a.traces.get(a.current.VideoID)
 	stream := a.streamAddress()
 	if a.playing.videoID == a.current.VideoID && a.playing.file {

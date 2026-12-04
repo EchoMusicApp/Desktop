@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+
+	"github.com/EchoMusicApp/Echo-Music/internal/proc"
 	"strings"
 	"sync"
 	"time"

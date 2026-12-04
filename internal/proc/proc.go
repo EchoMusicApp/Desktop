@@ -25,10 +25,20 @@ func Tool(name string) (string, error) {
 	if bundled, ok := bundledPath(name); ok {
 		return bundled, nil
 	}
+	// Tools downloaded by autotools live in a private app directory. Look
+	// there explicitly: PATH changes made by a previous launch are not
+	// inherited by the next one, and setup may still be finishing.
+	fileName := name
 	if runtime.GOOS == "windows" {
-		name += ".exe"
+		fileName += ".exe"
 	}
-	return exec.LookPath(name)
+	if cache, err := mygo.App.Path(mygo.PathCache); err == nil {
+		path := filepath.Join(cache, "Echo Music Tools", fileName)
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path, nil
+		}
+	}
+	return exec.LookPath(fileName)
 }
 
 func Bundled(name string) bool {

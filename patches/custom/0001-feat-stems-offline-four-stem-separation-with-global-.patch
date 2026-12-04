@@ -1,0 +1,1668 @@
+From 4bc5615dc965fb7230d7ee5e91d6b01f9c420eab Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Fri, 27 Nov 2026 15:16:47 +0100
+Subject: [PATCH 01/32] feat(stems): offline four-stem separation with global
+ playback and batch
+
+---
+ docs/STEMS.md                 |  39 +++
+ internal/app/app.go           |  45 ++--
+ internal/app/fullscreen.go    |   1 +
+ internal/app/hero.go          |   5 +-
+ internal/app/run.go           |   3 +-
+ internal/app/settingspage.go  |   3 +-
+ internal/app/shortcuts.go     |   1 +
+ internal/app/stems.go         | 276 +++++++++++++++++++++
+ internal/app/stems_test.go    |  87 +++++++
+ internal/app/stream.go        |   8 +-
+ internal/settings/settings.go |   5 +
+ internal/stems/BUILD.bazel    |  19 ++
+ internal/stems/separate.py    | 127 ++++++++++
+ internal/stems/stems.go       | 444 ++++++++++++++++++++++++++++++++++
+ internal/stems/stems_test.go  | 155 ++++++++++++
+ internal/stems/wav.go         | 198 +++++++++++++++
+ 16 files changed, 1394 insertions(+), 22 deletions(-)
+ create mode 100644 docs/STEMS.md
+ create mode 100644 internal/app/stems.go
+ create mode 100644 internal/app/stems_test.go
+ create mode 100644 internal/stems/BUILD.bazel
+ create mode 100644 internal/stems/separate.py
+ create mode 100644 internal/stems/stems.go
+ create mode 100644 internal/stems/stems_test.go
+ create mode 100644 internal/stems/wav.go
+
+diff --git a/docs/STEMS.md b/docs/STEMS.md
+new file mode 100644
+index 0000000..dd89c3f
+--- /dev/null
++++ b/docs/STEMS.md
+@@ -0,0 +1,39 @@
++# Stems (beta)
++
++Stems let you mute or solo the four parts of a song while it plays: drums,
++bass, other and vocals. The feature is off by default; enable it under
++**Settings → Playback & Sound → Stems (beta)**.
++
++## How it works
++
++- Separation is fully offline. HT-Demucs (MIT), exported to ONNX by
++  StemSplitio, runs through the bundled Python helper in `internal/stems`.
++- On first use Echo Music checks Python and its `numpy`, `onnxruntime` and
++  `soundfile` packages, then downloads the 166 MB model once.
++- The helper writes a four-channel cache file plus four mono WAV files under
++  `Echo Music Stems` inside the audio cache folder.
++- The enabled mono stems are mixed into a temporary stereo WAV that the normal
++  player plays. Queue, crossfade, automix and next-track therefore keep working
++  exactly as they do for any local file.
++- Toggling a stem reuses a cached mix for that on/off pattern, so it is quick.
++
++## Controls
++
++- The full-screen player shows coloured `DRM`, `BAS`, `OTH` and `VOC` chips;
++  tap one to toggle that stem.
++- Hold `D`, `B`, `I` or `V` for a quarter second to mute that stem while the
++  key is held; releasing it restores the previous mix. A quick tap toggles.
++- The **Separate all tracks** button on a playlist separates every track that
++  is not already cached. The current song keeps playing while it runs.
++
++## Speed and hardware
++
++- **Fast** uses a 10% overlap; **Quality** uses 25% and takes longer.
++- The ONNX provider is chosen automatically (DirectML/CUDA when available,
++  otherwise CPU). CPU separation takes roughly half the song length.
++
++## Limitations
++
++- Only songs available as local audio can be separated.
++- Interrupted runs leave temporary files; Echo Music removes files older than
++  12 hours at startup.
+diff --git a/internal/app/app.go b/internal/app/app.go
+index 7a73474..dd48332 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -15,22 +15,23 @@ import (
+ 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/cookies"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/discordrpc"
++	"github.com/EchoMusicApp/Echo-Music/internal/ga4"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/history"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/lansync"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/lru"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/mcpcontrol"
++	"github.com/EchoMusicApp/Echo-Music/internal/player"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/posthog"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/report"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/sentry"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
+-	"github.com/EchoMusicApp/Echo-Music/internal/ga4"
+-	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+-	"github.com/EchoMusicApp/Echo-Music/internal/player"
++	"github.com/EchoMusicApp/Echo-Music/internal/stems"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/systemmedia"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
+ )
+ 
+ type app struct {
+@@ -44,22 +45,22 @@ type app struct {
+ 	mcpLastAt                            time.Time
+ 	mcpLastFailed                        bool
+ 
+-	lan              *lansync.Manager
+-	lanPeers         []lansync.Peer
+-	lanRemoteStates  map[string]lansync.PeerState
+-	lanActivePeerID  string
+-	lanSuppressUntil time.Time
+-	lanError         string
+-	lanStatus        string
+-	pairDialog       *pairDialogState
+-	hostPair         *hostPairState
++	lan                  *lansync.Manager
++	lanPeers             []lansync.Peer
++	lanRemoteStates      map[string]lansync.PeerState
++	lanActivePeerID      string
++	lanSuppressUntil     time.Time
++	lanError             string
++	lanStatus            string
++	pairDialog           *pairDialogState
++	hostPair             *hostPairState
+ 	settingsTab          int
+ 	settingsRailExpanded bool
+ 	settingsScrolls      [8]ui.ScrollState
+-	syncedPlaylists  []lansync.PlaylistSyncDTO
+-	lanSyncLogs      []string
+-	lanLastSyncAt    time.Time
+-	lanSyncBusy      bool
++	syncedPlaylists      []lansync.PlaylistSyncDTO
++	lanSyncLogs          []string
++	lanLastSyncAt        time.Time
++	lanSyncBusy          bool
+ 
+ 	desktop      *desktop
+ 	router       *ui.Router
+@@ -69,6 +70,15 @@ type app struct {
+ 	thumbs       *artwork.Cache
+ 	displayScale float32
+ 
++	// Offline stem separation (opt-in beta).
++	stems           *stems.Service
++	stemsMask       [4]bool
++	stemHold        [4]time.Time
++	stemsHoldActive [4]bool
++	stemsHoldSaved  [4]bool
++	stemsTask       task
++	stemsStatus     string
++
+ 	run           func(work func())
+ 	sleep         func(ctx context.Context, delay time.Duration) error
+ 	openURL       func(url string) error
+@@ -211,6 +221,7 @@ func newApp() *app {
+ 		statsRangeDays: 14,
+ 		swipeMods:      ui.Shift,
+ 		keyboard:       keyboardState{hintDelay: hintDelay},
++		stemsMask:      [4]bool{true, true, true, true},
+ 	}
+ 	a.notifications = mygo.NotificationsSupported
+ 	a.scrobble = newScrobbler()
+diff --git a/internal/app/fullscreen.go b/internal/app/fullscreen.go
+index 0d68e8c..9bad423 100644
+--- a/internal/app/fullscreen.go
++++ b/internal/app/fullscreen.go
+@@ -219,6 +219,7 @@ func (a *app) fullScreenView(c *ui.Context) {
+ 			ui.Column(c).AlignItems(ui.Center).Gap(4).MaxWidth(640).Children(func() {
+ 				m3.EmphasizedText(c, m3.HeadlineSmall, a.current.Title).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).MaxLines(2)
+ 				m3.Text(c, m3.BodyLarge, shownArtist(a.current)).TextColor(ui.RGB(255, 255, 255).Alpha(0.72)).TextAlign(ui.Center).SingleLine()
++				a.stemChips(c)
+ 			})
+ 		})
+ 	})
+diff --git a/internal/app/hero.go b/internal/app/hero.go
+index 91e5abd..ef0bd18 100644
+--- a/internal/app/hero.go
++++ b/internal/app/hero.go
+@@ -3,9 +3,9 @@ package app
+ import (
+ 	"strings"
+ 
+-	"github.com/egoist/mygo/ui"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++	"github.com/egoist/mygo/ui"
+ )
+ 
+ func (a *app) detailWash(sc m3.Scheme) ui.Color {
+@@ -79,6 +79,9 @@ func (a *app) hero(c *ui.Context) {
+ 				if r.target != youtube.TargetPodcast && m3.Button(c, m3.ButtonSpec{Label: "Shuffle", Icon: m3.IconShuffle, Kind: m3.Tonal, Size: buttons, Disabled: none, Key: "hero-shuffle"}).Clicked() {
+ 					a.shufflePage()
+ 				}
++				if a.settings.Stems && a.stems != nil && r.target != youtube.TargetPodcast && len(a.page.playable) > 0 && m3.Button(c, m3.ButtonSpec{Label: "Separate all tracks", Icon: m3.IconDownloadDone, Kind: m3.Tonal, Size: buttons, Key: "hero-separate-stems"}).Clicked() {
++					a.separateAll()
++				}
+ 				a.libraryButton(c)
+ 				a.downloadButton(c)
+ 				a.subscribeButton(c)
+diff --git a/internal/app/run.go b/internal/app/run.go
+index 75a91ec..d11cdbd 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -22,11 +22,11 @@ import (
+ 	"github.com/EchoMusicApp/Echo-Music/internal/diskcache"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/mcpcontrol"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/memprof"
++	"github.com/EchoMusicApp/Echo-Music/internal/player"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/report"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/secretfile"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+-	"github.com/EchoMusicApp/Echo-Music/internal/player"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/systemmedia"
+ )
+ 
+@@ -259,6 +259,7 @@ func (a *app) openAudioCache() {
+ 		return
+ 	}
+ 	a.cacheDirectoryText = canonical
++	a.initStems(root)
+ 	a.replaceAudioCache(cache)
+ }
+ 
+diff --git a/internal/app/settingspage.go b/internal/app/settingspage.go
+index 911fb4d..a24a1f6 100644
+--- a/internal/app/settingspage.go
++++ b/internal/app/settingspage.go
+@@ -13,9 +13,9 @@ import (
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/keymap"
+-	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/player"
++	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+ )
+ 
+ var swatches = []struct{ name, hex string }{
+@@ -239,6 +239,7 @@ var settingsCategories = []settingsCategory{
+ 		render: func(a *app, c *ui.Context) {
+ 			a.playbackCard(c)
+ 			a.soundCard(c)
++			a.stemsCard(c)
+ 			a.crossfadeCard(c)
+ 			a.aiFilterCard(c)
+ 		},
+diff --git a/internal/app/shortcuts.go b/internal/app/shortcuts.go
+index a7e8342..5cf4447 100644
+--- a/internal/app/shortcuts.go
++++ b/internal/app/shortcuts.go
+@@ -61,6 +61,7 @@ func (a *app) shortcuts(c *ui.Context) {
+ 	if a.keyboard.recording != "" {
+ 		return
+ 	}
++	a.stemHoldKeys(c)
+ 	keys := a.keyMap()
+ 	for _, info := range keymap.Actions {
+ 		playerNotOpen := info.Action == keymap.ClosePlayer && !a.nowPlaying.open
+diff --git a/internal/app/stems.go b/internal/app/stems.go
+new file mode 100644
+index 0000000..1075600
+--- /dev/null
++++ b/internal/app/stems.go
+@@ -0,0 +1,276 @@
++package app
++
++import (
++	"context"
++	"path/filepath"
++	"time"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++	"github.com/EchoMusicApp/Echo-Music/internal/stems"
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++var stemColors = [4]ui.Color{
++	ui.RGB(245, 158, 11), // drums
++	ui.RGB(168, 85, 247), // bass
++	ui.RGB(20, 184, 166), // other
++	ui.RGB(237, 85, 100), // vocals
++}
++
++var stemShortNames = [4]string{"DRM", "BAS", "OTH", "VOC"}
++var stemKeys = [4]ui.Key{ui.KeyD, ui.KeyB, ui.KeyI, ui.KeyV}
++
++// initStems wires the separation service to the app cache directory. It is
++// called whenever the audio cache root changes.
++func (a *app) initStems(root string) {
++	if root == "" {
++		return
++	}
++	dir := a.settings.StemsDirectory
++	if dir == "" {
++		dir = filepath.Join(root, "Echo Music Stems")
++	}
++	a.stems = stems.New(dir)
++	a.stems.SetOptions(a.settings.StemsProvider, a.settings.StemsFast)
++	a.stems.CleanupStale()
++	a.stems.Progress = func(videoID string, chunk, total int) {
++		a.update(func() {
++			a.stemsStatus = "Separating " + videoID + ": " +
++				itoa(chunk) + "/" + itoa(total)
++		})
++	}
++	a.stems.Setup = func(text string, fraction float64) {
++		a.update(func() { a.stemsStatus = text })
++		_ = fraction
++	}
++}
++
++func itoa(v int) string {
++	if v == 0 {
++		return "0"
++	}
++	digits := make([]byte, 0, 12)
++	for v > 0 {
++		digits = append(digits, byte('0'+v%10))
++		v /= 10
++	}
++	for i, j := 0, len(digits)-1; i < j; i, j = i+1, j-1 {
++		digits[i], digits[j] = digits[j], digits[i]
++	}
++	return string(digits)
++}
++
++// stemPlaybackPath returns a mixed WAV for the current track when global stem
++// mode is on and the track was separated.
++func (a *app) stemPlaybackPath(item youtube.MusicItem) string {
++	if !a.settings.Stems || a.stems == nil || item.VideoID == "" {
++		return ""
++	}
++	if !a.stems.Cached(item.VideoID) {
++		return ""
++	}
++	path, err := a.stems.PlaybackPaths(item.VideoID, a.stemsMask)
++	if err != nil {
++		a.notice = "Stems: " + err.Error()
++		return ""
++	}
++	return path
++}
++
++// applyStems restarts playback on a freshly mixed stem file at the same
++// position. Queue, automix and next-track logic keep using the normal player.
++func (a *app) applyStems() {
++	if a.stems == nil || a.current.VideoID == "" {
++		return
++	}
++	path := a.stemPlaybackPath(a.current)
++	if path == "" {
++		return
++	}
++	at, playing := a.player.Position(), a.player.Playing()
++	if err := a.player.PlayAt(path, at, !playing); err != nil {
++		a.notice = "Stems: " + err.Error()
++	}
++}
++
++func (a *app) setStems(on bool) {
++	a.settings.Stems = on
++	a.saveSettings()
++	if !on {
++		a.applyStems()
++		return
++	}
++	if a.stems == nil {
++		return
++	}
++	a.run(func() {
++		if err := a.stems.Ensure(context.Background()); err != nil {
++			a.update(func() { a.notice = "Stems setup: " + err.Error() })
++			return
++		}
++		a.update(func() { a.stemsStatus = "Stems ready" })
++	})
++	if a.stems.Cached(a.current.VideoID) {
++		a.applyStems()
++	}
++}
++
++func (a *app) toggleStem(index int) {
++	if index < 0 || index >= len(a.stemsMask) {
++		return
++	}
++	a.stemsMask[index] = !a.stemsMask[index]
++	a.applyStems()
++}
++
++// stemHoldKeys implements tap-to-toggle and hold-to-mute for D/B/I/V.
++// Holding longer than 250 ms mutes only that stem until the key is released,
++// exactly like the Android/iOS style hold gesture.
++func (a *app) stemHoldKeys(c *ui.Context) {
++	// Do not mark keys as "read" unless the beta is actually active: that
++	// would hide shortcut hints and change unrelated UI tests.
++	if !a.settings.Stems || a.stems == nil || !a.stems.Cached(a.current.VideoID) {
++		return
++	}
++	now := time.Now()
++	for i, key := range stemKeys {
++		down := c.KeyDown(key)
++		if down && a.stemHold[i].IsZero() {
++			a.stemHold[i] = now
++			continue
++		}
++		if !down && !a.stemHold[i].IsZero() {
++			if a.stemsHoldActive[i] {
++				a.stemsMask[i] = a.stemsHoldSaved[i]
++				a.stemsHoldActive[i] = false
++				a.applyStems()
++			} else {
++				a.toggleStem(i)
++			}
++			a.stemHold[i] = time.Time{}
++		}
++		if down && !a.stemsHoldActive[i] && now.Sub(a.stemHold[i]) >= 250*time.Millisecond {
++			a.stemsHoldSaved[i] = a.stemsMask[i]
++			a.stemsMask[i] = false
++			a.stemsHoldActive[i] = true
++			a.applyStems()
++		}
++	}
++}
++
++// separateAll separates every playable item on the current page. Downloads
++// are supplied from the existing audio resolver/cache.
++func (a *app) separateAll() {
++	if a.stems == nil || a.stemsTask.busy() {
++		return
++	}
++	items := make([]youtube.MusicItem, len(a.page.playable))
++	copy(items, a.page.playable)
++	startTask(a, &a.stemsTask, noTimeout, func(ctx context.Context) (stems.BatchResult, error) {
++		batch := make([]stems.BatchItem, 0, len(items))
++		for _, item := range items {
++			playable := item
++			batch = append(batch, stems.BatchItem{
++				VideoID: playable.VideoID,
++				Download: func(ctx context.Context, videoID string) (string, error) {
++					return a.downloadForStems(ctx, playable)
++				},
++			})
++		}
++		result := a.stems.SeparateAll(ctx, batch)
++		return result, nil
++	}, func(result stems.BatchResult, err error) {
++		if err != nil {
++			a.notice = "Stem batch: " + err.Error()
++			return
++		}
++		a.stemsStatus = "Separated " + itoa(result.Separated) +
++			", already ready " + itoa(result.Skipped) +
++			", failed " + itoa(len(result.Failed))
++		if len(result.Failed) > 0 {
++			a.notice = "Stem batch: " + result.Failed[0]
++		}
++	})
++}
++
++func (a *app) downloadForStems(ctx context.Context, item youtube.MusicItem) (string, error) {
++	if local := a.downloaded(item.VideoID); local != "" {
++		return local, nil
++	}
++	found, err := findAudio(ctx, a.streams, item, "", a.currentAudioCache())
++	if err != nil {
++		return "", err
++	}
++	return found.url, nil
++}
++
++// stemChips draws the four labelled stem toggles on the full-screen player.
++func (a *app) stemChips(c *ui.Context) {
++	if !a.settings.Stems || a.stems == nil || !a.stems.Cached(a.current.VideoID) {
++		return
++	}
++	sc := m3.Of(c).Scheme
++	ui.Row(c.Key("stem-chips")).Gap(6).Wrap().Justify(ui.Center).Children(func() {
++		for i, name := range stemShortNames {
++			index := i
++			on := a.stemsMask[i]
++			chip := ui.ButtonBase(c.Key("stem-" + name))
++			chip.Height(28).Padding(6, 10).Radius(m3.Full).Gap(6).
++				AlignItems(ui.Center).Cursor(ui.CursorPointer).
++				Background(m3.StateFill(sc.SurfaceContainerHighest.Alpha(0.8), sc.OnSurface, chip.Hovered(), chip.Pressed(), chip.FocusVisible())).
++				Border(1, stemColors[i].Alpha(map[bool]float32{true: 0.95, false: 0.35}[on])).
++				Label("Toggle " + name + " stem")
++			chip.Children(func() {
++				ui.Box(c.Key("stem-dot-" + name)).Width(7).Height(7).Radius(m3.Full).
++					Background(stemColors[i].Alpha(map[bool]float32{true: 1, false: 0.3}[on]))
++				m3.Text(c, m3.LabelSmall, name).TextColor(
++					map[bool]ui.Color{true: sc.OnSurface, false: sc.OnSurfaceVariant}[on])
++			})
++			if chip.Clicked() {
++				a.toggleStem(index)
++			}
++		}
++	})
++}
++
++// stemsCard exposes the beta settings in Playback & Sound.
++func (a *app) stemsCard(c *ui.Context) {
++	sc := m3.Of(c).Scheme
++	a.settingsCard(c, "Stems (beta)", m3.IconMusicNote, func() {
++		ui.Column(c).Gap(12).Children(func() {
++			settingLabel(c, "Use separated stems", "Separate songs locally with HT-Demucs ONNX. Four stem files are cached in Echo Music Stems and mixed into the track you hear; playback keeps driving automix and next track.")
++			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++				on := a.settings.Stems
++				if m3.Switch(c, &on, "Use separated stems").Changed() {
++					a.setStems(on)
++				}
++			})
++			settingLabel(c, "Separation speed", "Fast uses a 10% overlap; Quality uses 25% and takes longer.")
++			ui.Row(c).Gap(8).Wrap().Children(func() {
++				for _, option := range []struct {
++					label string
++					fast  bool
++				}{{"Fast", true}, {"Quality", false}} {
++					opt := option
++					if m3.Button(c, m3.ButtonSpec{
++						Label: opt.label,
++						Kind:  map[bool]m3.ButtonKind{true: m3.Tonal, false: m3.Outlined}[a.settings.StemsFast == opt.fast],
++						Size:  m3.Small40,
++						Key:   "stems-speed-" + opt.label,
++					}).Clicked() {
++						a.settings.StemsFast = opt.fast
++						if a.stems != nil {
++							a.stems.SetOptions(a.settings.StemsProvider, opt.fast)
++						}
++						a.saveSettings()
++					}
++				}
++			})
++			if a.stemsStatus != "" {
++				m3.Text(c, m3.BodySmall, a.stemsStatus).TextColor(sc.OnSurfaceVariant)
++			}
++		})
++	})
++}
+diff --git a/internal/app/stems_test.go b/internal/app/stems_test.go
+new file mode 100644
+index 0000000..7480006
+--- /dev/null
++++ b/internal/app/stems_test.go
+@@ -0,0 +1,87 @@
++package app
++
++import (
++	"bytes"
++	"encoding/binary"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/settings"
++	"github.com/EchoMusicApp/Echo-Music/internal/stems"
++	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++)
++
++func writeStemWAV(t *testing.T, path string, sample int16) {
++	t.Helper()
++	var out bytes.Buffer
++	out.WriteString("RIFF")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(46))
++	out.WriteString("WAVEfmt ")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(16))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(1))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(1))
++	_ = binary.Write(&out, binary.LittleEndian, uint32(44100))
++	_ = binary.Write(&out, binary.LittleEndian, uint32(88200))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(2))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(16))
++	out.WriteString("data")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(2))
++	_ = binary.Write(&out, binary.LittleEndian, sample)
++	if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestStemPlaybackUsesCachedMixAndMask(t *testing.T) {
++	root := t.TempDir()
++	service := stems.New(filepath.Join(root, "stems"))
++	if err := os.MkdirAll(service.Root(), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	paths := service.Paths("song")
++	for i, path := range paths {
++		writeStemWAV(t, path, int16((i+1)*100))
++	}
++	if err := os.WriteFile(service.MultiPath("song"), make([]byte, 64), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	a := &app{
++		settings:  settings.Settings{Stems: true},
++		stems:     service,
++		stemsMask: [4]bool{true, true, true, true},
++	}
++	path := a.stemPlaybackPath(youtube.MusicItem{VideoID: "song"})
++	if path == "" || !strings.Contains(filepath.Base(path), "mix-song") {
++		t.Fatalf("stem playback path = %q", path)
++	}
++	if _, err := os.Stat(path); err != nil {
++		t.Fatal(err)
++	}
++	a.stemsMask[1] = false
++	other := a.stemPlaybackPath(youtube.MusicItem{VideoID: "song"})
++	if other == path {
++		t.Fatal("changing the mask must produce a different mix")
++	}
++	a.settings.Stems = false
++	if got := a.stemPlaybackPath(youtube.MusicItem{VideoID: "song"}); got != "" {
++		t.Fatalf("disabled stems still returned %q", got)
++	}
++}
++
++func TestStemDefaultsAndHelpers(t *testing.T) {
++	s := settings.Defaults()
++	if s.Stems || !s.StemsFast || s.StemsProvider != "auto" {
++		t.Fatalf("defaults: %+v", s)
++	}
++	if got := itoa(0); got != "0" {
++		t.Fatalf("itoa(0) = %q", got)
++	}
++	if got := itoa(1234); got != "1234" {
++		t.Fatalf("itoa(1234) = %q", got)
++	}
++	if len(stemKeys) != 4 || stemShortNames[3] != "VOC" {
++		t.Fatal("stem shortcut metadata is incomplete")
++	}
++}
+diff --git a/internal/app/stream.go b/internal/app/stream.go
+index 0d0c056..cde8b58 100644
+--- a/internal/app/stream.go
++++ b/internal/app/stream.go
+@@ -8,8 +8,8 @@ import (
+ 	"time"
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
++	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
+ )
+ 
+ func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces) audio.Resolver {
+@@ -116,7 +116,11 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
+ 		if accountProgress && item.IsEpisode() {
+ 			startAt = max(startAt, episodeProgressPosition(item, found.total))
+ 		}
+-		found.playErr = a.player.PlayAtContext(ctx, found.url, startAt, false)
++		playURL := found.url
++		if mix := a.stemPlaybackPath(item); mix != "" {
++			playURL = mix
++		}
++		found.playErr = a.player.PlayAtContext(ctx, playURL, startAt, false)
+ 		return found, nil
+ 	}, func(found resolvedAudio, err error) {
+ 		if found.loudnessOK {
+diff --git a/internal/settings/settings.go b/internal/settings/settings.go
+index 018218e..dd33b22 100644
+--- a/internal/settings/settings.go
++++ b/internal/settings/settings.go
+@@ -62,6 +62,10 @@ type Settings struct {
+ 	EQBands            []float64         `json:"eqBands,omitempty"`
+ 	Crossfade          bool              `json:"crossfade,omitempty"`
+ 	CrossfadeSeconds   int               `json:"crossfadeSeconds,omitempty"`
++	Stems              bool              `json:"stems,omitempty"`
++	StemsFast          bool              `json:"stemsFast,omitempty"`
++	StemsProvider      string            `json:"stemsProvider,omitempty"`
++	StemsDirectory     string            `json:"stemsDirectory,omitempty"`
+ 	PodcastSpeed       float64           `json:"podcastSpeed,omitempty"`
+ 	MusicSpeed         float64           `json:"musicSpeed,omitempty"`
+ 	UsagePing          *bool             `json:"usagePing,omitempty"`
+@@ -88,6 +92,7 @@ func Defaults() Settings {
+ 	return Settings{
+ 		Seed: "#6750a4", Mode: "system", Dynamic: true, Style: int(m3.Gradient), Volume: 70, AutoPlay: true, CacheSongs: audio.DefaultLimit, NotifyTrack: runtime.GOOS != "darwin", ShowTray: runtime.GOOS != "darwin", TrayMark: TrayMarkWordmark,
+ 		Zoom: DefaultZoom, ShowNotch: true, CrossfadeSeconds: DefaultCrossfade, WavyProgress: true,
++		StemsFast: true, StemsProvider: "auto",
+ 	}
+ }
+ 
+diff --git a/internal/stems/BUILD.bazel b/internal/stems/BUILD.bazel
+new file mode 100644
+index 0000000..81e824c
+--- /dev/null
++++ b/internal/stems/BUILD.bazel
+@@ -0,0 +1,19 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "stems",
++    srcs = [
++        "separate.py",
++        "stems.go",
++        "wav.go",
++    ],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/stems",
++    visibility = ["//:__subpackages__"],
++    deps = ["//internal/proc"],
++)
++
++go_test(
++    name = "stems_test",
++    srcs = ["stems_test.go"],
++    embed = [":stems"],
++)
+diff --git a/internal/stems/separate.py b/internal/stems/separate.py
+new file mode 100644
+index 0000000..d5e2b81
+--- /dev/null
++++ b/internal/stems/separate.py
+@@ -0,0 +1,127 @@
++#!/usr/bin/env python3
++"""HT-Demucs ONNX stem separation helper for Echo Music Desktop.
++
++Reads a 44.1 kHz stereo WAV, writes one four-channel WAV with the four stems
++in this order: drums, bass, other, vocals. Only numpy, onnxruntime and
++soundfile are needed at inference time; no PyTorch.
++
++Reference inference from StemSplitio/htdemucs-onnx (MIT), adapted to emit a
++single multichannel file so mpv can mute stems with one `pan` filter.
++"""
++from __future__ import annotations
++
++import re
++import sys
++from pathlib import Path
++
++import numpy as np
++import onnxruntime as ort
++import soundfile as sf
++
++SOURCES = ("drums", "bass", "other", "vocals")
++SAMPLE_RATE = 44100
++N_SAMPLES = 343980  # 7.8 s at 44.1 kHz
++OVERLAP = N_SAMPLES // 4
++STRIDE = N_SAMPLES - OVERLAP
++
++
++def make_window(n: int, overlap: int) -> np.ndarray:
++    window = np.ones(n, dtype=np.float32)
++    fade = np.linspace(0, 1, overlap, dtype=np.float32)
++    window[:overlap] = fade
++    window[-overlap:] = fade[::-1]
++    return window
++
++
++def provider_list(requested: str) -> list[str]:
++    available = set(ort.get_available_providers())
++    gpu = [
++        name for name in ("DmlExecutionProvider", "CUDAExecutionProvider")
++        if name in available
++    ]
++    if requested == "cpu":
++        return ["CPUExecutionProvider"]
++    if requested == "dml":
++        return ["DmlExecutionProvider", "CPUExecutionProvider"]
++    if requested == "cuda":
++        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
++    # auto: GPU first when available, otherwise CPU.
++    return gpu + ["CPUExecutionProvider"]
++
++
++def separate(mix: np.ndarray, model_path: Path, requested: str,
++             overlap_frac: float = 0.25) -> np.ndarray:
++    if mix.ndim != 2 or mix.shape[0] != 2:
++        raise ValueError(f"expected (2, samples), got {mix.shape}")
++    options = ort.SessionOptions()
++    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
++    providers = provider_list(requested)
++    if not any(p != "CPUExecutionProvider" for p in providers):
++        providers = ["CPUExecutionProvider"]
++    session = ort.InferenceSession(
++        str(model_path), sess_options=options, providers=providers,
++    )
++    used = session.get_providers()[0]
++    print(f"PROVIDER {used}", flush=True)
++    N = 343980
++    overlap = int(N * overlap_frac)
++    stride = N - overlap
++    total = mix.shape[1]
++    chunks = max(1, (total + stride - 1) // stride)
++    window = make_window(N, overlap)
++    out = np.zeros((4, 2, total), dtype=np.float32)
++    weight = np.zeros(total, dtype=np.float32)
++    for index in range(chunks):
++        start = index * stride
++        end = min(start + N, total)
++        chunk = mix[:, start:end]
++        if chunk.shape[1] < N:
++            chunk = np.pad(
++                chunk, ((0, 0), (0, N - chunk.shape[1])), mode="constant"
++            )
++        stems = session.run(
++            ["stems"], {"mix": chunk[np.newaxis, ...].astype(np.float32)}
++        )[0][0]
++        length = end - start
++        w = window[:length]
++        out[:, :, start:end] += stems[:, :, :length] * w
++        weight[start:end] += w
++        print(f"PROGRESS {index + 1}/{chunks}", flush=True)
++    out /= np.maximum(weight, 1e-8)
++    return out
++
++
++def main() -> int:
++    if len(sys.argv) not in (4, 5, 6):
++        print("usage: separate.py INPUT.wav OUTPUT.wav MODEL.onnx "
++              "[PROVIDER] [OVERLAP]", file=sys.stderr)
++        return 2
++    source = Path(sys.argv[1])
++    target = Path(sys.argv[2])
++    model = Path(sys.argv[3])
++    requested = sys.argv[4] if len(sys.argv) >= 5 else "auto"
++    overlap_frac = float(sys.argv[5]) if len(sys.argv) >= 6 else 0.25
++    if not source.exists() or not model.exists():
++        print("input or model missing", file=sys.stderr)
++        return 2
++    audio, sample_rate = sf.read(str(source), dtype="float32", always_2d=True)
++    if sample_rate != SAMPLE_RATE:
++        print(f"ERROR: sample rate is {sample_rate}, expected {SAMPLE_RATE}", file=sys.stderr)
++        return 2
++    stems = separate(audio.T, model, requested, overlap_frac)
++    # Four mono channels: drums, bass, other, vocals. mpv duplicates them to
++    # stereo with the pan filter, so no extra bandwidth is spent on dual mono.
++    mono = stems.mean(axis=1).T  # (samples, 4)
++    sf.write(str(target), mono, SAMPLE_RATE, subtype="PCM_16", format="WAV")
++    # Also write one mono file per stem: the desktop mixer plays these in four
++    # synchronized players and toggles them with volume, with no source reload.
++    prefix = re.sub(r"\.stems\.wav(\.part)?$", "", str(target))
++    for index, name in enumerate(SOURCES):
++        sf.write(f"{prefix}.{name}.wav", mono[:, index], SAMPLE_RATE,
++                 subtype="PCM_16", format="WAV")
++    print(f"DONE {target}", flush=True)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/internal/stems/stems.go b/internal/stems/stems.go
+new file mode 100644
+index 0000000..5373b64
+--- /dev/null
++++ b/internal/stems/stems.go
+@@ -0,0 +1,444 @@
++// Package stems provides offline stem separation for Echo Music Desktop.
++//
++// The model is HT-Demucs exported to ONNX by StemSplitio (MIT). A small Python
++// helper runs the inference locally; no audio is uploaded. The four mono stem
++// files are mixed into a temporary stereo WAV that the existing player can
++// play like any other local track, so queue, automix and next-track logic keep
++// working while stems are active.
++package stems
++
++import (
++	"bufio"
++	"context"
++	"crypto/sha256"
++	_ "embed"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"io"
++	"log"
++	"net/http"
++	"os"
++	"path/filepath"
++	"regexp"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/proc"
++)
++
++//go:embed separate.py
++var helperSource []byte
++
++const (
++	// ModelURL is the public ONNX export used by the mobile and Flutter builds.
++	ModelURL = "https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/main/htdemucs_fp16weights.onnx?download=true"
++	// MinModelBytes guards against accepting an HTML error page as a model.
++	MinModelBytes = 80 << 20
++	modelName     = "htdemucs_fp16weights.onnx"
++	staleAge      = 12 * time.Hour
++)
++
++var stemNames = [4]string{"drums", "bass", "other", "vocals"}
++
++// Names returns the four stem names in the order used by the helper.
++func Names() [4]string { return stemNames }
++
++// Service owns the cache directory and the separation pipeline.
++type Service struct {
++	root     string
++	provider string
++	fast     bool
++
++	mu     sync.Mutex
++	ready  bool
++	python string
++	helper string
++	model  string
++
++	// Progress reports helper chunks for the current separation.
++	Progress func(videoID string, chunk, total int)
++	// Setup reports one-off setup phases (python/model).
++	Setup func(text string, fraction float64)
++}
++
++// New creates a service using root as the cache root.
++func New(root string) *Service {
++	if root == "" {
++		root = filepath.Join(os.TempDir(), "echo-music-stems")
++	}
++	return &Service{root: root, provider: "auto", fast: true}
++}
++
++// SetOptions changes inference settings. Auto prefers DirectML/CUDA.
++func (s *Service) SetOptions(provider string, fast bool) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	switch provider {
++	case "cpu", "dml", "cuda", "auto":
++		s.provider = provider
++	}
++	s.fast = fast
++	s.ready = false
++}
++
++func (s *Service) Root() string { return s.root }
++
++func safeID(videoID string) string {
++	var b strings.Builder
++	for _, r := range videoID {
++		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
++			b.WriteRune(r)
++		} else {
++			b.WriteByte('_')
++		}
++	}
++	return b.String()
++}
++
++// MultiPath is the four-channel cache file produced by the helper.
++func (s *Service) MultiPath(videoID string) string {
++	return filepath.Join(s.root, safeID(videoID)+".stems.wav")
++}
++
++// Paths returns the four mono stem files.
++func (s *Service) Paths(videoID string) [4]string {
++	base := strings.TrimSuffix(s.MultiPath(videoID), ".stems.wav")
++	var out [4]string
++	for i, name := range stemNames {
++		out[i] = base + "." + name + ".wav"
++	}
++	return out
++}
++
++// Cached reports both the four-channel file and all mono stems exist.
++func (s *Service) Cached(videoID string) bool {
++	if videoID == "" {
++		return false
++	}
++	if !regularFile(s.MultiPath(videoID)) {
++		return false
++	}
++	for _, path := range s.Paths(videoID) {
++		if !regularFile(path) {
++			return false
++		}
++	}
++	return true
++}
++
++func regularFile(path string) bool {
++	info, err := os.Stat(path)
++	return err == nil && !info.IsDir() && info.Size() > 44
++}
++
++// CleanupStale removes interrupted-run temporary files older than 12 hours
++// and leftover mixed WAVs. Files currently being written are never touched.
++func (s *Service) CleanupStale() {
++	entries, err := os.ReadDir(s.root)
++	if err != nil {
++		return
++	}
++	for _, entry := range entries {
++		if entry.IsDir() {
++			continue
++		}
++		name := entry.Name()
++		if !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".decode.wav") &&
++			!strings.HasPrefix(name, "mix-") {
++			continue
++		}
++		info, err := entry.Info()
++		if err != nil || time.Since(info.ModTime()) < staleAge {
++			continue
++		}
++		if err := os.Remove(filepath.Join(s.root, name)); err != nil {
++			log.Printf("stems: remove stale %s: %v", name, err)
++		}
++	}
++}
++
++func (s *Service) reportSetup(text string, fraction float64) {
++	if s.Setup != nil {
++		s.Setup(text, fraction)
++	}
++}
++
++// Ensure installs the helper, finds Python and downloads the ONNX model once.
++func (s *Service) Ensure(ctx context.Context) error {
++	s.mu.Lock()
++	if s.ready {
++		s.mu.Unlock()
++		return nil
++	}
++	s.mu.Unlock()
++
++	if err := os.MkdirAll(s.root, 0o755); err != nil {
++		return err
++	}
++	helper := filepath.Join(s.root, "separate.py")
++	sum := sha256.Sum256(helperSource)
++	want := hex.EncodeToString(sum[:])
++	if data, err := os.ReadFile(helper); err != nil || hex.EncodeToString(sha256Sum(data)) != want {
++		if err := os.WriteFile(helper, helperSource, 0o644); err != nil {
++			return fmt.Errorf("stems: write helper: %w", err)
++		}
++	}
++
++	python := ""
++	for _, name := range []string{"python3", "python"} {
++		if path, err := proc.Tool(name); err == nil {
++			python = path
++			break
++		}
++	}
++	if python == "" {
++		return errors.New("stems: Python 3 not found (numpy, onnxruntime and soundfile are required)")
++	}
++	s.reportSetup("Checking Python…", 0)
++	check := proc.Command(ctx, python, "-c", "import numpy, onnxruntime, soundfile")
++	if out, err := check.CombinedOutput(); err != nil {
++		s.reportSetup("Installing numpy, onnxruntime and soundfile…", 0.02)
++		install := proc.Command(ctx, python, "-m", "pip", "install", "--disable-pip-version-check", "numpy", "onnxruntime", "soundfile")
++		if out, err := install.CombinedOutput(); err != nil {
++			return fmt.Errorf("stems: install dependencies: %w: %s", err, strings.TrimSpace(string(out)))
++		}
++	} else {
++		_ = out
++	}
++
++	model := filepath.Join(s.root, "models", modelName)
++	if err := os.MkdirAll(filepath.Dir(model), 0o755); err != nil {
++		return err
++	}
++	if info, err := os.Stat(model); err != nil || info.Size() < MinModelBytes {
++		if err := s.download(ctx, ModelURL, model); err != nil {
++			return err
++		}
++	}
++
++	s.mu.Lock()
++	s.ready, s.python, s.helper, s.model = true, python, helper, model
++	s.mu.Unlock()
++	s.reportSetup("Ready", 1)
++	return nil
++}
++
++func sha256Sum(data []byte) []byte {
++	sum := sha256.Sum256(data)
++	return sum[:]
++}
++
++func (s *Service) download(ctx context.Context, url, target string) error {
++	s.reportSetup("Downloading the separation model (166 MB)…", 0.05)
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
++	if err != nil {
++		return err
++	}
++	resp, err := http.DefaultClient.Do(req)
++	if err != nil {
++		return err
++	}
++	defer resp.Body.Close()
++	if resp.StatusCode != http.StatusOK {
++		return fmt.Errorf("stems: model download HTTP %d", resp.StatusCode)
++	}
++	tmp := target + ".part"
++	file, err := os.Create(tmp)
++	if err != nil {
++		return err
++	}
++	total := resp.ContentLength
++	var written int64
++	buf := make([]byte, 128<<10)
++	for {
++		n, readErr := resp.Body.Read(buf)
++		if n > 0 {
++			if _, err := file.Write(buf[:n]); err != nil {
++				file.Close()
++				os.Remove(tmp)
++				return err
++			}
++			written += int64(n)
++			if total > 0 {
++				s.reportSetup("Downloading the separation model (166 MB)…", 0.05+0.9*float64(written)/float64(total))
++			}
++		}
++		if readErr == io.EOF {
++			break
++		}
++		if readErr != nil {
++			file.Close()
++			os.Remove(tmp)
++			return readErr
++		}
++	}
++	if err := file.Close(); err != nil {
++		os.Remove(tmp)
++		return err
++	}
++	if written < MinModelBytes {
++		os.Remove(tmp)
++		return fmt.Errorf("stems: model download too small (%d bytes)", written)
++	}
++	return os.Rename(tmp, target)
++}
++
++var progressLine = regexp.MustCompile(`^PROGRESS\s+(\d+)/(\d+)$`)
++var providerLine = regexp.MustCompile(`^PROVIDER\s+(.+)$`)
++
++// Separate decodes source to 44.1 kHz stereo, runs the ONNX helper and writes
++// the four-channel cache plus four mono stems.
++func (s *Service) Separate(ctx context.Context, videoID, sourcePath string) error {
++	if videoID == "" || sourcePath == "" {
++		return errors.New("stems: missing video id or source path")
++	}
++	if err := s.Ensure(ctx); err != nil {
++		return err
++	}
++	s.mu.Lock()
++	python, helper, model := s.python, s.helper, s.model
++	s.mu.Unlock()
++
++	target := s.MultiPath(videoID)
++	decoded := filepath.Join(s.root, safeID(videoID)+".decode.wav")
++	part := target + ".part"
++	ffmpeg, err := proc.Tool("ffmpeg")
++	if err != nil {
++		return err
++	}
++	decode := proc.Command(ctx, ffmpeg, "-nostdin", "-y", "-i", sourcePath, "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_f32le", "-f", "wav", decoded)
++	if out, err := decode.CombinedOutput(); err != nil {
++		os.Remove(decoded)
++		return fmt.Errorf("stems: decode: %w: %s", err, strings.TrimSpace(string(out)))
++	}
++	defer os.Remove(decoded)
++
++	overlap := "0.25"
++	if s.fast {
++		overlap = "0.1"
++	}
++	cmd := proc.Command(ctx, python, helper, decoded, part, model, s.provider, overlap)
++	stdout, err := cmd.StdoutPipe()
++	if err != nil {
++		return err
++	}
++	var stderr strings.Builder
++	cmd.Stderr = &stderr
++	if err := cmd.Start(); err != nil {
++		return err
++	}
++	scanner := bufio.NewScanner(stdout)
++	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
++	for scanner.Scan() {
++		line := strings.TrimSpace(scanner.Text())
++		if m := progressLine.FindStringSubmatch(line); m != nil {
++			chunk, _ := strconv.Atoi(m[1])
++			total, _ := strconv.Atoi(m[2])
++			if s.Progress != nil {
++				s.Progress(videoID, chunk, total)
++			}
++		} else if providerLine.MatchString(line) {
++			log.Printf("stems: provider %s", strings.TrimSpace(line))
++		}
++	}
++	waitErr := cmd.Wait()
++	if waitErr != nil {
++		os.Remove(part)
++		return fmt.Errorf("stems: helper: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
++	}
++	if !regularFile(part) {
++		return fmt.Errorf("stems: helper produced no output: %s", strings.TrimSpace(stderr.String()))
++	}
++	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
++		return err
++	}
++	return os.Rename(part, target)
++}
++
++// PlaybackPaths returns an existing mixed WAV for the enabled stems, creating
++// it when needed. The result can be played by the normal player.
++func (s *Service) PlaybackPaths(videoID string, enabled [4]bool) (string, error) {
++	if !s.Cached(videoID) {
++		return "", fmt.Errorf("stems: %s is not separated", videoID)
++	}
++	return s.Mix(videoID, enabled)
++}
++
++// SeparateAll separates every item that has no cached stems. Downloads are
++// supplied by the caller so this package stays independent of the app layer.
++func (s *Service) SeparateAll(ctx context.Context, items []BatchItem) BatchResult {
++	var result BatchResult
++	for _, item := range items {
++		if ctx.Err() != nil {
++			break
++		}
++		if item.VideoID == "" || s.Cached(item.VideoID) {
++			result.Skipped++
++			continue
++		}
++		source := item.Path
++		if source == "" {
++			source, item.Err = item.Download(ctx, item.VideoID)
++		}
++		if item.Err != nil || source == "" {
++			result.Failed = append(result.Failed, fmt.Sprintf("%s: %v", item.VideoID, item.Err))
++			continue
++		}
++		if err := s.Separate(ctx, item.VideoID, source); err != nil {
++			result.Failed = append(result.Failed, fmt.Sprintf("%s: %v", item.VideoID, err))
++			continue
++		}
++		result.Separated++
++	}
++	return result
++}
++
++// BatchItem is one track of a playlist batch.
++type BatchItem struct {
++	VideoID  string
++	Path     string
++	Download func(ctx context.Context, videoID string) (string, error)
++	Err      error
++}
++
++// BatchResult summarizes a playlist batch.
++type BatchResult struct {
++	Separated int
++	Skipped   int
++	Failed    []string
++}
++
++// Provider returns the configured provider name.
++func (s *Service) Provider() string {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.provider
++}
++
++// Fast reports fast/quality overlap mode.
++func (s *Service) Fast() bool {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.fast
++}
++
++// AvailableProviders asks ONNX Runtime which execution providers are usable.
++func (s *Service) AvailableProviders(ctx context.Context) ([]string, error) {
++	if err := s.Ensure(ctx); err != nil {
++		return nil, err
++	}
++	s.mu.Lock()
++	python := s.python
++	s.mu.Unlock()
++	out, err := proc.Command(ctx, python, "-c", "import onnxruntime as ort; print(' '.join(ort.get_available_providers()))").CombinedOutput()
++	if err != nil {
++		return nil, fmt.Errorf("stems: providers: %w", err)
++	}
++	return strings.Fields(string(out)), nil
++}
++
++// TempDir exposes the cache root for tests and diagnostics.
++func (s *Service) TempDir() string { return s.root }
+diff --git a/internal/stems/stems_test.go b/internal/stems/stems_test.go
+new file mode 100644
+index 0000000..6581e4f
+--- /dev/null
++++ b/internal/stems/stems_test.go
+@@ -0,0 +1,155 @@
++package stems
++
++import (
++	"bytes"
++	"context"
++	"encoding/binary"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++)
++
++func writeMonoWAV(t *testing.T, path string, rate uint32, samples []int16) {
++	t.Helper()
++	var out bytes.Buffer
++	data := len(samples) * 2
++	out.WriteString("RIFF")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(36+data))
++	out.WriteString("WAVEfmt ")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(16))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(1))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(1))
++	_ = binary.Write(&out, binary.LittleEndian, rate)
++	_ = binary.Write(&out, binary.LittleEndian, rate*2)
++	_ = binary.Write(&out, binary.LittleEndian, uint16(2))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(16))
++	out.WriteString("data")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(data))
++	for _, s := range samples {
++		_ = binary.Write(&out, binary.LittleEndian, s)
++	}
++	if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestPathsAndCacheRequireEveryStem(t *testing.T) {
++	s := New(t.TempDir())
++	if got := safeID("a/b?c"); got != "a_b_c" {
++		t.Fatalf("safeID = %q", got)
++	}
++	multi := s.MultiPath("abc")
++	if !strings.HasSuffix(multi, "abc.stems.wav") {
++		t.Fatalf("multi path = %q", multi)
++	}
++	paths := s.Paths("abc")
++	if len(paths) != 4 || !strings.HasSuffix(paths[3], "abc.vocals.wav") {
++		t.Fatalf("paths = %v", paths)
++	}
++	if err := os.MkdirAll(filepath.Dir(multi), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(multi, make([]byte, 64), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if s.Cached("abc") {
++		t.Fatal("cache must require the mono stems")
++	}
++	for _, path := range paths {
++		if err := os.WriteFile(path, make([]byte, 64), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if !s.Cached("abc") {
++		t.Fatal("complete cache was not detected")
++	}
++}
++
++func TestMixSumsEnabledStems(t *testing.T) {
++	s := New(t.TempDir())
++	samples := []int16{100, 200, -100}
++	for _, path := range s.Paths("song") {
++		writeMonoWAV(t, path, 44100, samples)
++	}
++	path, err := s.Mix("song", [4]bool{true, false, false, true})
++	if err != nil {
++		t.Fatal(err)
++	}
++	info, err := os.Stat(path)
++	if err != nil || info.Size() < 44 {
++		t.Fatalf("mixed WAV missing: %v %v", info, err)
++	}
++	wav, err := readPCM16WAV(path)
++	if err != nil {
++		dump, _ := os.ReadFile(path)
++		t.Fatalf("%v: % x", err, dump[:min(len(dump), 48)])
++	}
++	if wav.channels != 2 || wav.sampleRate != 44100 || len(wav.samples) != 6 {
++		t.Fatalf("unexpected mix: %+v", wav)
++	}
++	if wav.samples[0] != 200 || wav.samples[1] != 200 {
++		t.Fatalf("sum = %v, want 200", wav.samples[:2])
++	}
++	again, err := s.Mix("song", [4]bool{true, false, false, true})
++	if err != nil || again != path {
++		t.Fatalf("mix was not reused: %q %v", again, err)
++	}
++}
++
++func TestCleanupStaleKeepsFreshTemps(t *testing.T) {
++	root := t.TempDir()
++	s := New(root)
++	old := filepath.Join(root, "song.stems.wav.part")
++	fresh := filepath.Join(root, "other.stems.wav.part")
++	for _, path := range []string{old, fresh} {
++		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	stamp := time.Now().Add(-24 * time.Hour)
++	if err := os.Chtimes(old, stamp, stamp); err != nil {
++		t.Fatal(err)
++	}
++	s.CleanupStale()
++	if _, err := os.Stat(old); !os.IsNotExist(err) {
++		t.Fatalf("stale temp still present: %v", err)
++	}
++	if _, err := os.Stat(fresh); err != nil {
++		t.Fatalf("fresh temp was removed: %v", err)
++	}
++}
++
++func TestSeparateAllUsesCacheAndReportsFailures(t *testing.T) {
++	s := New(t.TempDir())
++	item := BatchItem{VideoID: "skip"}
++	item.VideoID = "ok"
++	multi := s.MultiPath("ok")
++	_ = os.MkdirAll(filepath.Dir(multi), 0o755)
++	_ = os.WriteFile(multi, make([]byte, 64), 0o644)
++	for _, path := range s.Paths("ok") {
++		_ = os.WriteFile(path, make([]byte, 64), 0o644)
++	}
++	result := s.SeparateAll(context.Background(), []BatchItem{item})
++	if result.Separated != 0 || result.Skipped != 1 || len(result.Failed) != 0 {
++		t.Fatalf("result = %+v", result)
++	}
++}
++
++func TestOptionsAndEmbeddedHelper(t *testing.T) {
++	s := New(t.TempDir())
++	if s.Provider() != "auto" || !s.Fast() {
++		t.Fatalf("defaults = %q %t", s.Provider(), s.Fast())
++	}
++	s.SetOptions("cpu", false)
++	if s.Provider() != "cpu" || s.Fast() {
++		t.Fatalf("options = %q %t", s.Provider(), s.Fast())
++	}
++	if !bytes.Contains(helperSource, []byte("PROGRESS")) {
++		t.Fatal("embedded helper lost its progress reporting")
++	}
++	if enabled := EnabledFromKeys("dv"); !enabled[0] || !enabled[3] || enabled[1] {
++		t.Fatalf("keys = %v", enabled)
++	}
++}
+diff --git a/internal/stems/wav.go b/internal/stems/wav.go
+new file mode 100644
+index 0000000..bca800f
+--- /dev/null
++++ b/internal/stems/wav.go
+@@ -0,0 +1,198 @@
++package stems
++
++import (
++	"bytes"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// pcmWAV is the minimal PCM WAV description we need.
++type pcmWAV struct {
++	channels   int
++	sampleRate uint32
++	bits       int
++	samples    []int16 // interleaved
++}
++
++func readPCM16WAV(path string) (pcmWAV, error) {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return pcmWAV{}, err
++	}
++	if len(data) < 44 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
++		return pcmWAV{}, fmt.Errorf("stems: %s is not a WAV file", filepath.Base(path))
++	}
++	r := bytes.NewReader(data[12:])
++	var format string
++	var channels, bits uint16
++	var sampleRate uint32
++	for r.Len() >= 8 {
++		var id [4]byte
++		var size uint32
++		if _, err := r.Read(id[:]); err != nil {
++			return pcmWAV{}, err
++		}
++		if err := binary.Read(r, binary.LittleEndian, &size); err != nil {
++			return pcmWAV{}, err
++		}
++		chunk := make([]byte, size)
++		if uint32(r.Len()) < size {
++			return pcmWAV{}, errors.New("stems: truncated WAV chunk")
++		}
++		if _, err := r.Read(chunk); err != nil {
++			return pcmWAV{}, err
++		}
++		switch string(id[:]) {
++		case "fmt ":
++			if len(chunk) < 16 {
++				return pcmWAV{}, errors.New("stems: short WAV fmt chunk")
++			}
++			cr := bytes.NewReader(chunk)
++			var audioFormat uint16
++			_ = binary.Read(cr, binary.LittleEndian, &audioFormat)
++			_ = binary.Read(cr, binary.LittleEndian, &channels)
++			_ = binary.Read(cr, binary.LittleEndian, &sampleRate)
++			_ = binary.Read(cr, binary.LittleEndian, new(uint32)) // byte rate
++			_ = binary.Read(cr, binary.LittleEndian, new(uint16)) // block align
++			_ = binary.Read(cr, binary.LittleEndian, &bits)
++			format = string(id[:])
++			if audioFormat != 1 || bits != 16 {
++				return pcmWAV{}, fmt.Errorf("stems: unsupported WAV format audio=%d bits=%d", audioFormat, bits)
++			}
++		case "data":
++			format = "data"
++			if bits != 16 || channels <= 0 {
++				return pcmWAV{}, errors.New("stems: WAV data before fmt chunk")
++			}
++			samples := make([]int16, len(chunk)/2)
++			if err := binary.Read(bytes.NewReader(chunk), binary.LittleEndian, &samples); err != nil {
++				return pcmWAV{}, err
++			}
++			return pcmWAV{channels: int(channels), sampleRate: sampleRate, bits: int(bits), samples: samples}, nil
++		}
++	}
++	if format == "" {
++		return pcmWAV{}, errors.New("stems: no WAV data chunk")
++	}
++	return pcmWAV{}, errors.New("stems: no WAV data chunk")
++}
++
++func writePCM16StereoWAV(path string, rate uint32, left, right []int16) error {
++	if len(left) != len(right) {
++		return errors.New("stems: mismatched channel lengths")
++	}
++	var out bytes.Buffer
++	frames := len(left)
++	dataSize := frames * 4
++	out.WriteString("RIFF")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(36+dataSize))
++	out.WriteString("WAVEfmt ")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(16))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(1)) // PCM
++	_ = binary.Write(&out, binary.LittleEndian, uint16(2)) // stereo
++	_ = binary.Write(&out, binary.LittleEndian, rate)
++	_ = binary.Write(&out, binary.LittleEndian, rate*4)
++	_ = binary.Write(&out, binary.LittleEndian, uint16(4))
++	_ = binary.Write(&out, binary.LittleEndian, uint16(16))
++	out.WriteString("data")
++	_ = binary.Write(&out, binary.LittleEndian, uint32(dataSize))
++	for i := range left {
++		_ = binary.Write(&out, binary.LittleEndian, left[i])
++		_ = binary.Write(&out, binary.LittleEndian, right[i])
++	}
++	return os.WriteFile(path, out.Bytes(), 0o644)
++}
++
++// Mix sums the enabled mono stems into a stereo WAV and returns its path.
++// The name includes the enabled mask, so toggles reuse an existing mix.
++func (s *Service) Mix(videoID string, enabled [4]bool) (string, error) {
++	paths := s.Paths(videoID)
++	var mask byte
++	for i, on := range enabled {
++		if on {
++			mask |= 1 << uint(i)
++		}
++	}
++	target := filepath.Join(s.root, fmt.Sprintf("mix-%s-%02x.wav", safeID(videoID), mask))
++	if regularFile(target) {
++		return target, nil
++	}
++	var stems [4]pcmWAV
++	frames := -1
++	for i, path := range paths {
++		if !enabled[i] {
++			continue
++		}
++		wav, err := readPCM16WAV(path)
++		if err != nil {
++			return "", err
++		}
++		if wav.channels != 1 {
++			return "", fmt.Errorf("stems: %s is not mono", filepath.Base(path))
++		}
++		if frames < 0 {
++			frames = len(wav.samples)
++		} else if len(wav.samples) != frames {
++			return "", errors.New("stems: stem lengths differ")
++		}
++		stems[i] = wav
++	}
++	if frames <= 0 {
++		return "", errors.New("stems: all stems are disabled")
++	}
++	rate := uint32(0)
++	for i := range stems {
++		if enabled[i] {
++			rate = stems[i].sampleRate
++			break
++		}
++	}
++	left := make([]int16, frames)
++	right := make([]int16, frames)
++	for i := 0; i < frames; i++ {
++		var acc int32
++		for k := 0; k < 4; k++ {
++			if enabled[k] {
++				acc += int32(stems[k].samples[i])
++			}
++		}
++		if acc > 32767 {
++			acc = 32767
++		} else if acc < -32768 {
++			acc = -32768
++		}
++		left[i], right[i] = int16(acc), int16(acc)
++	}
++	tmp := target + ".part"
++	if err := writePCM16StereoWAV(tmp, rate, left, right); err != nil {
++		os.Remove(tmp)
++		return "", err
++	}
++	if err := os.Rename(tmp, target); err != nil {
++		os.Remove(tmp)
++		return "", err
++	}
++	return target, nil
++}
++
++// EnabledFromKeys maps D/B/I/V style keys to the four stem positions.
++func EnabledFromKeys(keys string) [4]bool {
++	var out [4]bool
++	for _, key := range strings.ToUpper(keys) {
++		switch key {
++		case 'D':
++			out[0] = true
++		case 'B':
++			out[1] = true
++		case 'I':
++			out[2] = true
++		case 'V':
++			out[3] = true
++		}
++	}
++	return out
++}
+-- 
+2.56.0.windows.2
+

@@ -1,0 +1,103 @@
+From b95c59606d6eebdd1579c89cb42c6c99e48be4be Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Fri, 27 Nov 2026 22:30:04 +0100
+Subject: [PATCH 05/32] fix(stems): separate current track from the full-screen
+ player
+
+---
+ docs/STEMS.md              |  8 ++++++--
+ internal/app/fullscreen.go | 15 +++++++++++++++
+ internal/app/stems.go      | 32 ++++++++++++++++++++++++++++++++
+ 3 files changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/docs/STEMS.md b/docs/STEMS.md
+index adb8518..f963eb8 100644
+--- a/docs/STEMS.md
++++ b/docs/STEMS.md
+@@ -19,8 +19,12 @@ bass, other and vocals. The feature is off by default; enable it under
+ 
+ ## Controls
+ 
+-- The full-screen player shows coloured `DRM`, `BAS`, `OTH` and `VOC` chips;
+-  tap one to toggle that stem.
++- Open the player in full screen. If stems are off, press **Enable stems**; if
++  the current track has not been separated yet, press **Separate this track**
++  (model setup happens on first use). Once it completes, the coloured `DRM`,
++  `BAS`, `OTH` and `VOC` chips appear and the song plays from its stems.
++  Playlists also offer **Separate all tracks**.
++- Tap a chip to toggle that stem.
+ - Hold `D`, `B`, `I` or `V` for a quarter second to mute that stem while the
+   key is held; releasing it restores the previous mix. A quick tap toggles.
+ - The **Separate all tracks** button on a playlist separates every track that
+diff --git a/internal/app/fullscreen.go b/internal/app/fullscreen.go
+index e9cebf5..7073ee9 100644
+--- a/internal/app/fullscreen.go
++++ b/internal/app/fullscreen.go
+@@ -226,6 +226,21 @@ func (a *app) fullScreenView(c *ui.Context) {
+ 			ui.Column(c).AlignItems(ui.Center).Gap(4).MaxWidth(640).Children(func() {
+ 				m3.EmphasizedText(c, m3.HeadlineSmall, a.current.Title).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).MaxLines(2)
+ 				m3.Text(c, m3.BodyLarge, shownArtist(a.current)).TextColor(ui.RGB(255, 255, 255).Alpha(0.72)).TextAlign(ui.Center).SingleLine()
++				if !a.settings.Stems {
++					if m3.Button(c, m3.ButtonSpec{
++						Label: "Enable stems", Icon: m3.IconMusicNote,
++						Kind: m3.Tonal, Size: m3.Small40, Key: "fs-enable-stems",
++					}).Clicked() {
++						a.setStems(true)
++					}
++				} else if a.stems != nil && !a.stems.Cached(a.current.VideoID) {
++					if m3.Button(c, m3.ButtonSpec{
++						Label: "Separate this track", Icon: m3.IconDownloadDone,
++						Kind: m3.Tonal, Size: m3.Small40, Key: "fs-separate-stems",
++					}).Clicked() {
++						a.separateCurrent()
++					}
++				}
+ 				a.stemChips(c)
+ 			})
+ 		})
+diff --git a/internal/app/stems.go b/internal/app/stems.go
+index 98183f6..ffbb33c 100644
+--- a/internal/app/stems.go
++++ b/internal/app/stems.go
+@@ -206,6 +206,38 @@ func (a *app) separateAll() {
+ 	})
+ }
+ 
++// separateCurrent separates the song currently playing, so stems become
++// available without having to open a playlist first.
++func (a *app) separateCurrent() {
++	if a.stems == nil || a.stemsTask.busy() || a.current.VideoID == "" {
++		return
++	}
++	item := a.current
++	a.notice = "Separating stems for " + item.Title + "…"
++	a.stemsStatus = a.notice
++	startTask(a, &a.stemsTask, noTimeout, func(ctx context.Context) (stems.BatchResult, error) {
++		source, err := a.downloadForStems(ctx, item)
++		if err != nil {
++			return stems.BatchResult{}, err
++		}
++		if err := a.stems.Separate(ctx, item.VideoID, source); err != nil {
++			return stems.BatchResult{}, err
++		}
++		return stems.BatchResult{Separated: 1}, nil
++	}, func(result stems.BatchResult, err error) {
++		if err != nil {
++			a.stemsStatus = "Stem separation failed: " + err.Error()
++			a.notice = a.stemsStatus
++			a.noticeHelp = true
++			return
++		}
++		a.stemsStatus = "Stems ready for " + item.Title
++		a.notice = a.stemsStatus
++		a.noticeHelp = false
++		a.applyStems()
++	})
++}
++
+ func (a *app) downloadForStems(ctx context.Context, item youtube.MusicItem) (string, error) {
+ 	if local := a.downloaded(item.VideoID); local != "" {
+ 		return local, nil
+-- 
+2.56.0.windows.2
+

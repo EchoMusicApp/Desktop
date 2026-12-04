@@ -1,0 +1,72 @@
+From 50a1c474a49a3fa44d6c08d2be911e8d822b2605 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Fri, 27 Nov 2026 20:07:30 +0100
+Subject: [PATCH 04/32] build(installer): Inno Setup wizard for the Windows
+ port
+
+---
+ .gitignore                     | Bin 0 -> 100 bytes
+ installer/EchoMusicDesktop.iss |  39 +++++++++++++++++++++++++++++++++
+ 2 files changed, 39 insertions(+)
+ create mode 100644 .gitignore
+ create mode 100644 installer/EchoMusicDesktop.iss
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000000000000000000000000000000000000..dea121471b0b941dc855b385d2db42deec990067
+GIT binary patch
+literal 100
+zcmezWFOwmUp_rkBA(0^m2vZq~81xxj8Il<?81fl>8A^e2nLwTkP^Oq68>lXyp@2aT
+X$g2QiUIs3pET;YxpeV>peXt4ua&i;X
+
+literal 0
+HcmV?d00001
+
+diff --git a/installer/EchoMusicDesktop.iss b/installer/EchoMusicDesktop.iss
+new file mode 100644
+index 0000000..3c6df19
+--- /dev/null
++++ b/installer/EchoMusicDesktop.iss
+@@ -0,0 +1,39 @@
++#define MyAppName "Echo Music Desktop"
++#define MyAppVersion "1.0.2"
++#define MyAppPublisher "Echo Music App (community port)"
++#define MyAppExeName "EchoMusicDesktop.exe"
++
++[Setup]
++AppId={{8B6E2C1A-4F55-4A2E-B3C4-1D5E7A9F0C22}
++AppName={#MyAppName}
++AppVersion={#MyAppVersion}
++AppPublisher={#MyAppPublisher}
++DefaultDirName={autopf}\{#MyAppName}
++DefaultGroupName={#MyAppName}
++LicenseFile=..\LICENSE
++OutputDir=dist
++OutputBaseFilename=EchoMusicDesktopSetup-{#MyAppVersion}
++Compression=lzma2
++SolidCompression=yes
++WizardStyle=modern
++ArchitecturesAllowed=x64compatible
++ArchitecturesInstallIn64BitMode=x64compatible
++UninstallDisplayIcon={app}\{#MyAppExeName}
++UninstallDisplayName={#MyAppName} {#MyAppVersion}
++
++[Languages]
++Name: "en"; MessagesFile: "compiler:Default.isl"
++Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
++
++[Tasks]
++Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
++
++[Files]
++Source: "EchoMusicDesktop.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
++
++[Icons]
++Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
++Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
++
++[Run]
++Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+-- 
+2.56.0.windows.2
+

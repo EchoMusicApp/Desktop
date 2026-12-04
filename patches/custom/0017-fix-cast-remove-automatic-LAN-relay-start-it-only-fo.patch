@@ -1,0 +1,91 @@
+From 771ba9a89c053baa2967713fb17657fcc5a553ad Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sun, 29 Nov 2026 17:21:11 +0100
+Subject: [PATCH 17/32] fix(cast): remove automatic LAN relay, start it only
+ for an active session
+
+---
+ docs/CAST.md         | 7 +++++--
+ internal/app/cast.go | 8 +++++---
+ internal/app/run.go  | 6 +++++-
+ 3 files changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/docs/CAST.md b/docs/CAST.md
+index 100a669..441cf4a 100644
+--- a/docs/CAST.md
++++ b/docs/CAST.md
+@@ -14,7 +14,9 @@ then open **Settings → Google Cast → Open** to scan and connect.
+   port 8443.
+ - A local HTTP relay exposes the already-resolved audio URL to the receiver
+   with Range passthrough. YouTube identity stays on the desktop; the receiver
+-  only receives a plain LAN URL.
++  only receives a plain LAN URL. The relay is created only when a receiver is
++  connected and is closed on disconnect, on shutdown or when the setting is
++  turned off — no LAN listener runs while Cast is idle.
+ - Connecting pauses local playback so there is no double audio. The receiver
+   gets the track title, artist, artwork URL and duration.
+ 
+@@ -24,7 +26,8 @@ then open **Settings → Google Cast → Open** to scan and connect.
+   Flutter implementation. This is required by some receivers but weakens
+   verification on the local network.
+ - The LAN relay has no authentication: any host that can reach the port can
+-  request the current audio URL. It binds only while the Cast setting is on.
++  request the current audio URL. There is no automatic always-on relay; its
++  lifetime is limited to the active Cast session.
+ 
+ ## Limits
+ 
+diff --git a/internal/app/cast.go b/internal/app/cast.go
+index b93c2e0..43e6243 100644
+--- a/internal/app/cast.go
++++ b/internal/app/cast.go
+@@ -125,10 +125,11 @@ func (a *app) stopCastRelay() {
+ 	a.castRelay = nil
+ }
+ 
++// syncCast only tears Cast down. The LAN audio relay is never started
++// automatically: it is created when a receiver is connected and closed as
++// soon as the session ends, so no LAN listener runs while Cast is unused.
+ func (a *app) syncCast() {
+-	if a.settings.Cast {
+-		a.startCastRelay()
+-	} else {
++	if !a.settings.Cast {
+ 		if a.castClient != nil {
+ 			a.castClient.Close()
+ 			a.castClient = nil
+@@ -220,6 +221,7 @@ func (a *app) castPage(c *ui.Context) {
+ 						if m3.Button(c, m3.ButtonSpec{Label: "Disconnect", Kind: m3.Outlined, Size: m3.Small40, Key: "cast-disconnect"}).Clicked() {
+ 							a.castClient.Close()
+ 							a.castClient = nil
++							a.stopCastRelay()
+ 							a.castStatus = "Disconnected"
+ 						}
+ 					}
+diff --git a/internal/app/run.go b/internal/app/run.go
+index 5a9e6a3..c47f54c 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -266,7 +266,6 @@ func (a *app) openAudioCache() {
+ 	a.initRecognition(root)
+ 	a.initAutoEQ(root)
+ 	a.initMonochrome()
+-	a.syncCast()
+ 	a.replaceAudioCache(cache)
+ }
+ 
+@@ -275,6 +274,11 @@ func (a *app) shutdown() {
+ 		a.stopTicking()
+ 		a.closeMCP()
+ 		a.closeLANSync()
++		if a.castClient != nil {
++			a.castClient.Close()
++			a.castClient = nil
++		}
++		a.stopCastRelay()
+ 		a.aiCheck.stop()
+ 		a.notificationArtwork.stop()
+ 		a.finishEpisodeProgress(true)
+-- 
+2.56.0.windows.2
+

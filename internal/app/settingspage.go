@@ -13,9 +13,9 @@ import (
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
 	"github.com/EchoMusicApp/Echo-Music/internal/keymap"
-	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 	"github.com/EchoMusicApp/Echo-Music/internal/player"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 )
 
 var swatches = []struct{ name, hex string }{
@@ -53,10 +53,10 @@ var settingsRows = []settingsRow{
 
 	{key: "h-look", heading: "Appearance and sound"},
 	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar", card: (*app).appearanceCard},
-	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume", card: (*app).soundCard},
+	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume autoeq measured headphone correction", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
-	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
+	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated flac monochrome google cast chromecast", card: (*app).playbackCard},
 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
 
@@ -68,7 +68,7 @@ var settingsRows = []settingsRow{
 	{key: "h-data", heading: "Storage and privacy"},
 	{key: "cache", search: "storage cache playback downloads", card: (*app).playbackCacheCard},
 	{key: "privacy", search: "privacy telemetry analytics ping anonymous crash reports data sentry posthog", card: (*app).privacyCard},
-	{key: "history", search: "privacy history listening plays", card: (*app).historyCard},
+	{key: "history", search: "privacy history listening plays wrapped stats echo find recognition offline songs library", card: (*app).historyCard},
 
 	{key: "h-about", heading: "About and support"},
 	{key: "updates", search: "about updates version", card: (*app).updatesCard},
@@ -239,6 +239,7 @@ var settingsCategories = []settingsCategory{
 		render: func(a *app, c *ui.Context) {
 			a.playbackCard(c)
 			a.soundCard(c)
+			a.stemsCard(c)
 			a.crossfadeCard(c)
 			a.aiFilterCard(c)
 		},
@@ -594,6 +595,12 @@ func (a *app) soundCard(c *ui.Context) {
 				a.applyEQ()
 			}
 		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "AutoEq", "Apply a measured headphone correction profile.").Grow(1)
+			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-autoeq"}).Clicked() {
+				a.navigate(routeAutoEQ)
+			}
+		})
 		a.normalizeEQBands()
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			for _, preset := range eqPresets {
@@ -646,6 +653,22 @@ func (a *app) playbackCard(c *ui.Context) {
 				a.saveSettings()
 			}
 		})
+		a.audioQualityRow(c)
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Google Cast", "Hand the current song to a Chromecast or Cast TV on your network.").Grow(1)
+			on := a.settings.Cast
+			if m3.Switch(c, &on, "Google Cast").Changed() {
+				a.settings.Cast = on
+				a.syncCast()
+				a.saveSettings()
+			}
+		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Cast devices", "Scan and connect to nearby receivers.").Grow(1)
+			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-cast"}).Clicked() {
+				a.navigate(routeCast)
+			}
+		})
 	})
 }
 
@@ -675,6 +698,30 @@ func (a *app) crossfadeCard(c *ui.Context) {
 			m3.EmphasizedText(c, m3.TitleMedium, strconv.Itoa(settings.ClampCrossfade(a.settings.CrossfadeSeconds))+" s").
 				Width(48).Shrink(0).TextAlign(ui.End).TextColor(sc.OnSurface)
 		})
+		for _, option := range []struct {
+			label string
+			desc  string
+			value *bool
+			key   string
+		}{
+			{"Beat alignment", "Align the blend and the incoming track to their beat grids (16 beats of the outgoing song).", &a.settings.AutomixBeatAlign, "automix-beat"},
+			{"Harmonic mixing", "Prefer the next track that fits the current Camelot key.", &a.settings.AutomixHarmonic, "automix-harmonic"},
+			{"Gapless", "Play consecutive tracks without an overlap.", &a.settings.AutomixGapless, "automix-gapless"},
+		} {
+			opt := option
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+				settingLabel(c, opt.label, opt.desc).Grow(1)
+				on := *opt.value
+				if m3.Switch(c, &on, opt.label).Changed() {
+					*opt.value = on
+					a.applyCrossfade()
+					a.saveSettings()
+				}
+			})
+		}
+		if a.automixStatus != "" {
+			m3.Text(c, m3.BodySmall, a.automixStatus).TextColor(sc.OnSurfaceVariant)
+		}
 	})
 }
 

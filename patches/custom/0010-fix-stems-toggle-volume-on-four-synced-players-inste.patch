@@ -1,0 +1,482 @@
+From 47f5e7e808658444e380b5d34000a23d841cf415 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sat, 28 Nov 2026 13:49:31 +0100
+Subject: [PATCH 10/32] fix(stems): toggle volume on four synced players
+ instead of reloading the mix
+
+---
+ docs/STEMS.md                          |   9 +-
+ internal/app/app.go                    |   3 +
+ internal/app/playback.go               |   8 +
+ internal/app/stems.go                  |  63 ++++++--
+ internal/app/stream.go                 |  10 +-
+ internal/stemplayer/BUILD.bazel        |  15 ++
+ internal/stemplayer/stemplayer.go      | 196 +++++++++++++++++++++++++
+ internal/stemplayer/stemplayer_test.go |  28 ++++
+ 8 files changed, 312 insertions(+), 20 deletions(-)
+ create mode 100644 internal/stemplayer/BUILD.bazel
+ create mode 100644 internal/stemplayer/stemplayer.go
+ create mode 100644 internal/stemplayer/stemplayer_test.go
+
+diff --git a/docs/STEMS.md b/docs/STEMS.md
+index f963eb8..d938d1c 100644
+--- a/docs/STEMS.md
++++ b/docs/STEMS.md
+@@ -12,10 +12,11 @@ bass, other and vocals. The feature is off by default; enable it under
+   `soundfile` packages, then downloads the 166 MB model once.
+ - The helper writes a four-channel cache file plus four mono WAV files under
+   `Echo Music Stems` inside the audio cache folder.
+-- The enabled mono stems are mixed into a temporary stereo WAV that the normal
+-  player plays. Queue, crossfade, automix and next-track therefore keep working
+-  exactly as they do for any local file.
+-- Toggling a stem reuses a cached mix for that on/off pattern, so it is quick.
++- The four mono stems play through four synchronized players. Toggling a stem
++  only changes that player's volume: no render, no source reload and no click
++  or gap.
++- The main player keeps running muted as the timeline for queue, crossfade,
++  automix and next-track, so those features are unchanged.
+ 
+ ## Controls
+ 
+diff --git a/internal/app/app.go b/internal/app/app.go
+index 07eb567..9e36d8b 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -30,6 +30,7 @@ import (
+ 	"github.com/EchoMusicApp/Echo-Music/internal/report"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/sentry"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
++	"github.com/EchoMusicApp/Echo-Music/internal/stemplayer"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/stems"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/systemmedia"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+@@ -81,6 +82,8 @@ type app struct {
+ 	stemsTask       task
+ 	stemsStatus     string
+ 	stemsDirError   string
++	stemMixer       *stemplayer.Mixer
++	stemMainVolume  float64
+ 
+ 	// Opt-in video backdrop for the full-screen player (beta).
+ 	canvas       *canvas.Service
+diff --git a/internal/app/playback.go b/internal/app/playback.go
+index 513155d..f9715e6 100644
+--- a/internal/app/playback.go
++++ b/internal/app/playback.go
+@@ -406,6 +406,14 @@ const pollInterval = 250 * time.Millisecond
+ func (a *app) startTicker() {
+ 	failure := ""
+ 	a.every(pollInterval, func() {
++		if a.stemMixer != nil && a.stemMixer.Active() {
++			// The main player is only a muted timeline for automix; keep it
++			// silent and pull the four stem players back into sync.
++			if a.player.Volume() != 0 {
++				a.player.SetVolume(0)
++			}
++			a.stemMixer.Sync(a.player.Position(), a.player.Playing())
++		}
+ 		now := a.player.Failure()
+ 		if a.player.Playing() || a.player.Ended() || now != failure {
+ 			failure = now
+diff --git a/internal/app/stems.go b/internal/app/stems.go
+index 5a37fef..1fda063 100644
+--- a/internal/app/stems.go
++++ b/internal/app/stems.go
+@@ -10,6 +10,7 @@ import (
+ 	"github.com/egoist/mygo/ui"
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++	"github.com/EchoMusicApp/Echo-Music/internal/stemplayer"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/stems"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+ )
+@@ -81,27 +82,57 @@ func (a *app) stemPlaybackPath(item youtube.MusicItem) string {
+ 	return path
+ }
+ 
+-// applyStems restarts playback on a freshly mixed stem file at the same
+-// position. Queue, automix and next-track logic keep using the normal player.
+-func (a *app) applyStems() {
+-	if a.stems == nil || a.current.VideoID == "" {
++// startStemMixer starts four synchronized players for the separated song.
++// The main player keeps running (muted) so queue, automix and next-track work.
++func (a *app) startStemMixer(item youtube.MusicItem, at time.Duration, playing bool) error {
++	if !a.settings.Stems || a.stems == nil || !a.stems.Cached(item.VideoID) {
++		return nil
++	}
++	if a.stemMixer == nil {
++		a.stemMixer = stemplayer.New()
++	}
++	master := a.player.Volume()
++	if master <= 0 {
++		master = 1
++	}
++	if err := a.stemMixer.Start(item.VideoID, a.stems.Paths(item.VideoID), at, playing, master); err != nil {
++		a.notice = "Stems: " + err.Error()
++		return err
++	}
++	a.stemMainVolume = master
++	a.player.SetVolume(0)
++	return nil
++}
++
++// stopStemMixer releases the four players and optionally restores main audio.
++func (a *app) stopStemMixer(restoreMain bool) {
++	if a.stemMixer == nil || !a.stemMixer.Active() {
+ 		return
+ 	}
+-	path := a.stemPlaybackPath(a.current)
+-	if path == "" {
++	a.stemMixer.Stop()
++	if restoreMain {
++		a.player.SetVolume(a.stemMainVolume)
++	}
++}
++
++// applyStems re-syncs existing stem players. It never reloads a source, so
++// toggling a stem is silent apart from that stem's volume change.
++func (a *app) applyStems() {
++	if a.stemMixer != nil && a.stemMixer.Active() {
++		a.stemMixer.Sync(a.player.Position(), a.player.Playing())
+ 		return
+ 	}
+-	at, playing := a.player.Position(), a.player.Playing()
+-	if err := a.player.PlayAt(path, at, !playing); err != nil {
+-		a.notice = "Stems: " + err.Error()
++	if a.stems == nil || a.current.VideoID == "" {
++		return
+ 	}
++	_ = a.startStemMixer(a.current, a.player.Position(), a.player.Playing())
+ }
+ 
+ func (a *app) setStems(on bool) {
+ 	a.settings.Stems = on
+ 	a.saveSettings()
+ 	if !on {
+-		a.applyStems()
++		a.stopStemMixer(true)
+ 		return
+ 	}
+ 	if a.stems == nil {
+@@ -124,6 +155,10 @@ func (a *app) toggleStem(index int) {
+ 		return
+ 	}
+ 	a.stemsMask[index] = !a.stemsMask[index]
++	if a.stemMixer != nil && a.stemMixer.Active() {
++		a.stemMixer.SetEnabled(index, a.stemsMask[index])
++		return
++	}
+ 	a.applyStems()
+ }
+ 
+@@ -147,7 +182,9 @@ func (a *app) stemHoldKeys(c *ui.Context) {
+ 			if a.stemsHoldActive[i] {
+ 				a.stemsMask[i] = a.stemsHoldSaved[i]
+ 				a.stemsHoldActive[i] = false
+-				a.applyStems()
++				if a.stemMixer != nil && a.stemMixer.Active() {
++					a.stemMixer.SetEnabled(i, a.stemsMask[i])
++				}
+ 			} else {
+ 				a.toggleStem(i)
+ 			}
+@@ -157,7 +194,9 @@ func (a *app) stemHoldKeys(c *ui.Context) {
+ 			a.stemsHoldSaved[i] = a.stemsMask[i]
+ 			a.stemsMask[i] = false
+ 			a.stemsHoldActive[i] = true
+-			a.applyStems()
++			if a.stemMixer != nil && a.stemMixer.Active() {
++				a.stemMixer.SetEnabled(i, false)
++			}
+ 		}
+ 	}
+ }
+diff --git a/internal/app/stream.go b/internal/app/stream.go
+index cb3d97f..6659d45 100644
+--- a/internal/app/stream.go
++++ b/internal/app/stream.go
+@@ -90,6 +90,7 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
+ 	local := a.downloaded(item.VideoID)
+ 	log.Printf("playback: resolving video_id=%s", item.VideoID)
+ 	startTask(a, &a.stream, audio.ResolveTimeout, func(ctx context.Context) (resolvedAudio, error) {
++		a.stopStemMixer(false)
+ 		a.player.Stop()
+ 		if err := a.player.SetSpeed(ctx, speed); err != nil {
+ 			return resolvedAudio{}, err
+@@ -116,11 +117,12 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
+ 		if accountProgress && item.IsEpisode() {
+ 			startAt = max(startAt, episodeProgressPosition(item, found.total))
+ 		}
+-		playURL := found.url
+-		if mix := a.stemPlaybackPath(item); mix != "" {
+-			playURL = mix
++		found.playErr = a.player.PlayAtContext(ctx, found.url, startAt, false)
++		if found.playErr == nil {
++			if err := a.startStemMixer(item, startAt, true); err != nil {
++				log.Printf("stems: could not start mixer for %s: %v", item.VideoID, err)
++			}
+ 		}
+-		found.playErr = a.player.PlayAtContext(ctx, playURL, startAt, false)
+ 		return found, nil
+ 	}, func(found resolvedAudio, err error) {
+ 		if found.loudnessOK {
+diff --git a/internal/stemplayer/BUILD.bazel b/internal/stemplayer/BUILD.bazel
+new file mode 100644
+index 0000000..40a601b
+--- /dev/null
++++ b/internal/stemplayer/BUILD.bazel
+@@ -0,0 +1,15 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "stemplayer",
++    srcs = ["stemplayer.go"],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/stemplayer",
++    visibility = ["//:__subpackages__"],
++    deps = ["//internal/player"],
++)
++
++go_test(
++    name = "stemplayer_test",
++    srcs = ["stemplayer_test.go"],
++    embed = [":stemplayer"],
++)
+diff --git a/internal/stemplayer/stemplayer.go b/internal/stemplayer/stemplayer.go
+new file mode 100644
+index 0000000..75cea86
+--- /dev/null
++++ b/internal/stemplayer/stemplayer.go
+@@ -0,0 +1,196 @@
++// Package stemplayer plays the four separated stems through four synchronized
++// players. Toggling a stem only changes that player's volume: no file render,
++// no source reload and no audible gap.
++package stemplayer
++
++import (
++	"errors"
++	"sync"
++	"time"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/player"
++)
++
++const StemCount = 4
++
++// Mixer owns the four stem players.
++type Mixer struct {
++	mu      sync.Mutex
++	players [StemCount]*player.Player
++	enabled [StemCount]bool
++	master  float64
++	active  bool
++	videoID string
++}
++
++// New creates an empty mixer; players are created when a track starts.
++func New() *Mixer {
++	m := &Mixer{}
++	for i := range m.enabled {
++		m.enabled[i] = true
++	}
++	return m
++}
++
++// Start loads the four files at the same position. All sources are started
++// before the mixer becomes active, so a failure never leaves half a mix.
++func (m *Mixer) Start(videoID string, paths [StemCount]string, at time.Duration, playing bool, master float64) error {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	m.stopLocked()
++	created := [StemCount]*player.Player{}
++	for i, path := range paths {
++		if path == "" {
++			return errors.New("stemplayer: missing stem path")
++		}
++		p := player.New()
++		created[i] = p
++		if err := p.PlayAt(path, at, !playing); err != nil {
++			for _, other := range created {
++				if other != nil {
++					other.Stop()
++				}
++			}
++			return err
++		}
++	}
++	for i, p := range created {
++		m.players[i] = p
++	}
++	m.enabled = [StemCount]bool{true, true, true, true}
++	m.master = master
++	m.videoID = videoID
++	m.active = true
++	m.applyVolumesLocked()
++	return nil
++}
++
++func (m *Mixer) applyVolumesLocked() {
++	for i, p := range m.players {
++		if p == nil {
++			continue
++		}
++		gain := 0.0
++		if m.enabled[i] {
++			gain = m.master
++		}
++		p.SetVolume(gain)
++	}
++}
++
++// SetEnabled changes only that player's volume.
++func (m *Mixer) SetEnabled(index int, on bool) {
++	if index < 0 || index >= StemCount {
++		return
++	}
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if !m.active {
++		return
++	}
++	m.enabled[index] = on
++	m.applyVolumesLocked()
++}
++
++func (m *Mixer) Enabled() [StemCount]bool {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	return m.enabled
++}
++
++// SetPlaying pauses or resumes all four players together.
++func (m *Mixer) SetPlaying(playing bool) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if !m.active {
++		return
++	}
++	for _, p := range m.players {
++		if p == nil {
++			continue
++		}
++		if playing && !p.Playing() {
++			p.Resume()
++		} else if !playing && p.Playing() {
++			p.Pause()
++		}
++	}
++}
++
++func (m *Mixer) Seek(at time.Duration) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if !m.active {
++		return
++	}
++	for _, p := range m.players {
++		if p != nil {
++			p.Seek(at)
++		}
++	}
++}
++
++func (m *Mixer) Sync(at time.Duration, playing bool) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if !m.active {
++		return
++	}
++	for _, p := range m.players {
++		if p == nil {
++			continue
++		}
++		if playing && !p.Playing() {
++			p.Resume()
++		} else if !playing && p.Playing() {
++			p.Pause()
++		}
++		diff := p.Position() - at
++		if diff < 0 {
++			diff = -diff
++		}
++		if diff > 250*time.Millisecond {
++			p.Seek(at)
++		}
++	}
++}
++
++func (m *Mixer) IsPlaying() bool {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	for _, p := range m.players {
++		if p != nil && p.Playing() {
++			return true
++		}
++	}
++	return false
++}
++
++func (m *Mixer) Active() bool {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	return m.active
++}
++
++func (m *Mixer) VideoID() string {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	return m.videoID
++}
++
++func (m *Mixer) stopLocked() {
++	for i, p := range m.players {
++		if p != nil {
++			p.Stop()
++		}
++		m.players[i] = nil
++	}
++	m.active = false
++	m.videoID = ""
++}
++
++func (m *Mixer) Stop() {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	m.stopLocked()
++}
+diff --git a/internal/stemplayer/stemplayer_test.go b/internal/stemplayer/stemplayer_test.go
+new file mode 100644
+index 0000000..fff6efa
+--- /dev/null
++++ b/internal/stemplayer/stemplayer_test.go
+@@ -0,0 +1,28 @@
++package stemplayer
++
++import "testing"
++
++func TestMixerStateWithoutPlayers(t *testing.T) {
++	m := New()
++	if m.Active() || m.VideoID() != "" || m.IsPlaying() {
++		t.Fatal("a fresh mixer must be inactive")
++	}
++	if enabled := m.Enabled(); enabled != [StemCount]bool{true, true, true, true} {
++		t.Fatalf("enabled = %v", enabled)
++	}
++	m.SetEnabled(3, false) // ignored while inactive
++	if enabled := m.Enabled(); !enabled[3] {
++		t.Fatalf("inactive mixer changed: %v", enabled)
++	}
++	m.SetEnabled(-1, true)
++	m.SetEnabled(StemCount, true)
++	m.Seek(0)
++	m.SetPlaying(true)
++	m.Stop()
++}
++
++func TestStemCount(t *testing.T) {
++	if StemCount != 4 {
++		t.Fatalf("StemCount = %d", StemCount)
++	}
++}
+-- 
+2.56.0.windows.2
+

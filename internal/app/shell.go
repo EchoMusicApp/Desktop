@@ -73,6 +73,7 @@ func (a *app) view(c *ui.Context) {
 	a.addToPlaylistDialog(c)
 	a.toolHelpDialog(c)
 	a.nerdDialog(c)
+	a.commentsDialog(c)
 	a.privacyDialog(c)
 	if a.desktop != nil && a.autoCheckUpdatesOn() && !a.updates.checkedOnce {
 		a.checkForUpdates(false)

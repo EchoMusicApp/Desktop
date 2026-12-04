@@ -8,16 +8,46 @@ import (
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
+	"github.com/EchoMusicApp/Echo-Music/internal/monochrome"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 )
 
-func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces) audio.Resolver {
+func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces, source *audioSourceState, mono *monochrome.Service) audio.Resolver {
 	return func(ctx context.Context, videoID string) (string, time.Duration, error) {
 		trace := resolveTrace{VideoID: videoID, Signed: false}
 		started := time.Now()
 		defer func() { trace.Elapsed = time.Since(started); traces.put(trace) }()
+		if source != nil {
+			source.setLabel("")
+		}
+		if source != nil && mono != nil && source.flacEnabled() {
+			if item, ok := source.lookup(videoID); ok {
+				track, err := mono.FindSong(ctx, item.Title, shownArtist(item), "")
+				if err == nil && track != nil {
+					info, err := mono.Probe(ctx, *track)
+					if err == nil {
+						source.setLabel(info.Label())
+						trace.Source, trace.URL = "Monochrome FLAC", track.StreamURL(mono.Base())
+						return trace.URL, track.Duration, nil
+					}
+					log.Printf("playback: Monochrome probe failed video_id=%s: %v", videoID, err)
+				} else if err != nil {
+					log.Printf("playback: Monochrome search failed video_id=%s: %v", videoID, err)
+				}
+			}
+		}
 		if cookie := auth.get(); cookie != "" {
+			// Try the anonymous player request first: it resolves most public
+			// tracks in about a second. Only songs that need the signed-in
+			// account go through yt-dlp, which takes several seconds to start.
+			fast, cancel := context.WithTimeout(ctx, 4*time.Second)
+			url, total, err := client.AudioStream(fast, videoID)
+			cancel()
+			if err == nil {
+				trace.Source, trace.URL = "YouTube player request", url
+				return url, total, nil
+			}
 			trace.Source, trace.Signed = "yt-dlp", true
 			url, total, run, err := ytdlp.Resolve(ctx, videoID, cookie)
 			trace.Run, trace.URL = run, url
@@ -90,26 +120,31 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 	local := a.downloaded(item.VideoID)
 	log.Printf("playback: resolving video_id=%s", item.VideoID)
 	startTask(a, &a.stream, audio.ResolveTimeout, func(ctx context.Context) (resolvedAudio, error) {
+		if err := a.waitForTools(ctx); err != nil {
+			return resolvedAudio{}, err
+		}
+		a.stopStemMixer(false)
 		a.player.Stop()
 		if err := a.player.SetSpeed(ctx, speed); err != nil {
 			return resolvedAudio{}, err
 		}
-		var fresh youtube.Loudness
-		var freshOK bool
-		if loudnessClient != nil {
-			wait, cancel := context.WithTimeout(ctx, loudnessWait)
-			value, err := loudnessClient.Loudness(wait, item.VideoID)
-			cancel()
-			if err != nil {
-				log.Printf("playback: loudness unavailable video_id=%s: %v", item.VideoID, err)
-			} else {
-				known, knownOK = value, true
-				fresh, freshOK = value, true
-			}
+		// Loudness must never hold playback back: use what is already cached
+		// and fetch a missing value in the background, then re-apply it.
+		if loudnessClient != nil && !knownOK {
+			go func() {
+				wait, cancel := context.WithTimeout(context.Background(), loudnessWait)
+				defer cancel()
+				value, err := loudnessClient.Loudness(wait, item.VideoID)
+				if err != nil {
+					log.Printf("playback: loudness unavailable video_id=%s: %v", item.VideoID, err)
+					return
+				}
+				a.loudnessMap.Put(item.VideoID, value)
+				a.update(a.applyLoudness)
+			}()
 		}
 		a.player.SetVolume(playbackVolume(volume, known.LoudnessDB, knownOK && normalize, logarithmic))
 		found, err := findAudio(ctx, streams, item, local, cache)
-		found.loudness, found.loudnessOK = fresh, freshOK
 		if err != nil || ctx.Err() != nil {
 			return found, err
 		}
@@ -117,6 +152,11 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 			startAt = max(startAt, episodeProgressPosition(item, found.total))
 		}
 		found.playErr = a.player.PlayAtContext(ctx, found.url, startAt, false)
+		if found.playErr == nil {
+			if err := a.startStemMixer(item, startAt, true); err != nil {
+				log.Printf("stems: could not start mixer for %s: %v", item.VideoID, err)
+			}
+		}
 		return found, nil
 	}, func(found resolvedAudio, err error) {
 		if found.loudnessOK {
@@ -145,6 +185,7 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 }
 
 func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position time.Duration, changed bool, cache *audio.Cache) {
+	a.rememberAudioItem(item)
 	a.skipped = 0
 	a.aiRefills = 0
 	if changed {
@@ -160,6 +201,10 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 		cache.Add(item.VideoID, found.url)
 	}
 	a.warmNext()
+	if a.settings.VideoCanvas {
+		a.run(func() { a.loadCanvas(item) })
+	}
+	a.analyzeCurrent(item, found.url)
 }
 
 const preloadLead = 20 * time.Second
@@ -179,11 +224,21 @@ func (a *app) following() (int, youtube.MusicItem, bool) {
 	if !ok {
 		return 0, youtube.MusicItem{}, false
 	}
+	if a.settings.AutomixHarmonic && len(a.queue.items) > 1 {
+		candidates := make([]int, 0, 3)
+		for j := i + 1; j < len(a.queue.items) && len(candidates) < 3; j++ {
+			candidates = append(candidates, j)
+		}
+		i = a.harmonicallyNext(i, candidates)
+	}
 	return i, a.queue.at(i), true
 }
 
 func (a *app) syncPreload() {
 	_, next, ok := a.following()
+	if ok {
+		a.analyzeAhead(next)
+	}
 	if ok && a.settings.ExcludeAIGenerated && isMusicTrack(next) && a.aiDisclosure(next) != youtube.AINone {
 		ok = false
 	}

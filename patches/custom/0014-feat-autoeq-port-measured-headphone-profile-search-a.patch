@@ -1,0 +1,749 @@
+From fe9eb0a8ffb3f6b7c4a99c948837bcb2928f0028 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sun, 29 Nov 2026 15:48:09 +0100
+Subject: [PATCH 14/32] feat(autoeq): port measured headphone profile search
+ and apply
+
+---
+ docs/AUTOEQ.md                 |  27 ++++
+ internal/app/BUILD.bazel       |   4 +
+ internal/app/app.go            |   8 ++
+ internal/app/autoeq.go         | 138 ++++++++++++++++++
+ internal/app/autoeq_test.go    |  30 ++++
+ internal/app/routes.go         |   5 +
+ internal/app/routes_test.go    |   2 +-
+ internal/app/run.go            |   1 +
+ internal/app/settingspage.go   |   8 +-
+ internal/autoeq/BUILD.bazel    |  14 ++
+ internal/autoeq/autoeq.go      | 249 +++++++++++++++++++++++++++++++++
+ internal/autoeq/autoeq_test.go |  76 ++++++++++
+ internal/settings/settings.go  |   1 +
+ 13 files changed, 561 insertions(+), 2 deletions(-)
+ create mode 100644 docs/AUTOEQ.md
+ create mode 100644 internal/app/autoeq.go
+ create mode 100644 internal/app/autoeq_test.go
+ create mode 100644 internal/autoeq/BUILD.bazel
+ create mode 100644 internal/autoeq/autoeq.go
+ create mode 100644 internal/autoeq/autoeq_test.go
+
+diff --git a/docs/AUTOEQ.md b/docs/AUTOEQ.md
+new file mode 100644
+index 0000000..332fc9f
+--- /dev/null
++++ b/docs/AUTOEQ.md
+@@ -0,0 +1,27 @@
++# AutoEq
++
++AutoEq lets you search the public [AutoEq](https://github.com/jaakkopasanen/AutoEq)
++measurement index and apply a headphone correction to the ten-band equaliser.
++
++Open it from **Settings → Playback & Sound → AutoEq**.
++
++## How it works
++
++- The `INDEX.md` file is downloaded once and cached for seven days in
++  `Echo Music AutoEQ Cache`. Searching is local and instant over name, author
++  and measurement source.
++- Applying a profile downloads its `ParametricEQ.txt`. Each filter is mapped
++  to the nearest equaliser frequency (31 Hz … 16 kHz), clamped to ±12 dB and
++  applied immediately.
++- The five Android "Axion" presets are available without a network request.
++- The applied profile name is saved in settings alongside the bands, so the
++  correction survives a restart.
++
++## Limits
++
++- The index is fetched from GitHub raw content; offline use works only with a
++  previously cached index or the built-in presets.
++- The parametric-to-ten-band mapping uses linear distance, as in the Flutter
++  app, so very narrow filters are approximate.
++- No preview buffer is provided: applying a profile changes playback
++  immediately.
+diff --git a/internal/app/BUILD.bazel b/internal/app/BUILD.bazel
+index 9fb222d..9401b80 100644
+--- a/internal/app/BUILD.bazel
++++ b/internal/app/BUILD.bazel
+@@ -8,6 +8,7 @@ go_library(
+         "accountwrites.go",
+         "ai_filter.go",
+         "app.go",
++        "autoeq.go",
+         "browse.go",
+         "collections.go",
+         "comments.go",
+@@ -72,6 +73,7 @@ go_library(
+         "//internal/applog",
+         "//internal/artwork",
+         "//internal/audio",
++        "//internal/autoeq",
+         "//internal/cookies",
+         "//internal/credits",
+         "//internal/danklyrics",
+@@ -122,6 +124,7 @@ go_test(
+     srcs = [
+         "accountview_test.go",
+         "ai_filter_test.go",
++        "autoeq_test.go",
+         "crash_test.go",
+         "comments_test.go",
+         "downloads_test.go",
+@@ -154,6 +157,7 @@ go_test(
+     deps = [
+         "//internal/artwork",
+         "//internal/audio",
++        "//internal/autoeq",
+         "//internal/cookies",
+         "//internal/credits",
+         "//internal/fonts",
+diff --git a/internal/app/app.go b/internal/app/app.go
+index 6ab4c65..ec3a658 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -13,6 +13,7 @@ import (
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/artwork"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
++	"github.com/EchoMusicApp/Echo-Music/internal/autoeq"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/automix"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/canvas"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/cookies"
+@@ -211,6 +212,13 @@ type app struct {
+ 	eqApplied  [player.EQBandCount]float64
+ 	eqDebounce task
+ 
++	// AutoEq profile search and application.
++	autoEQ        *autoeq.Service
++	autoEQQuery   string
++	autoEQResults []autoeq.Profile
++	autoEQTask    task
++	autoEQStatus  string
++
+ 	// YouTube comments for the current song.
+ 	commentsOpen  bool
+ 	commentsPage  *youtube.CommentPage
+diff --git a/internal/app/autoeq.go b/internal/app/autoeq.go
+new file mode 100644
+index 0000000..bdd48d5
+--- /dev/null
++++ b/internal/app/autoeq.go
+@@ -0,0 +1,138 @@
++package app
++
++import (
++	"context"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/autoeq"
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++)
++
++func (a *app) initAutoEQ(root string) {
++	if root == "" {
++		return
++	}
++	a.autoEQ = autoeq.New(root + "/Echo Music AutoEQ Cache")
++}
++
++func (a *app) loadAutoEQ(force bool) {
++	if a.autoEQ == nil || a.autoEQTask.busy() {
++		return
++	}
++	a.autoEQStatus = "Loading the AutoEq index…"
++	startTask(a, &a.autoEQTask, noTimeout,
++		func(ctx context.Context) ([]autoeq.Profile, error) {
++			return a.autoEQ.Load(ctx, force)
++		},
++		func(profiles []autoeq.Profile, err error) {
++			if err != nil {
++				a.autoEQStatus = "AutoEq index unavailable: " + err.Error()
++				return
++			}
++			a.autoEQResults = a.autoEQ.Search(a.autoEQQuery, 60)
++			a.autoEQStatus = itoa(len(profiles)) + " profiles available."
++		})
++}
++
++func (a *app) searchAutoEQ() {
++	if a.autoEQ == nil {
++		return
++	}
++	a.autoEQResults = a.autoEQ.Search(a.autoEQQuery, 60)
++}
++
++func (a *app) applyAutoEQ(profile autoeq.Profile) {
++	if a.autoEQ == nil || a.autoEQTask.busy() {
++		return
++	}
++	a.autoEQStatus = "Fetching " + profile.Name + "…"
++	startTask(a, &a.autoEQTask, noTimeout,
++		func(ctx context.Context) ([]float64, error) {
++			return a.autoEQ.FetchGains(ctx, profile)
++		},
++		func(gains []float64, err error) {
++			if err != nil {
++				a.autoEQStatus = "Could not load " + profile.Name + ": " + err.Error()
++				return
++			}
++			a.normalizeEQBands()
++			copy(a.settings.EQBands, gains)
++			copy(a.eqApplied[:], a.settings.EQBands)
++			a.settings.EQOn = true
++			a.settings.AutoEQProfile = profile.Name
++			a.applyEQ()
++			a.autoEQStatus = "AutoEq applied: " + profile.Name
++		})
++}
++
++func (a *app) applyAutoEQGains(name string, gains []float64) {
++	a.normalizeEQBands()
++	copy(a.settings.EQBands, gains)
++	copy(a.eqApplied[:], a.settings.EQBands)
++	a.settings.EQOn = true
++	a.settings.AutoEQProfile = name
++	a.applyEQ()
++	a.autoEQStatus = "Preset applied: " + name
++}
++
++func (a *app) autoEQPage(c *ui.Context) {
++	sc := m3.Of(c).Scheme
++	ui.Scroll(c).Grow(1).TrackScroll(a.page.scroll).Children(func() {
++		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {
++			ui.Column(c).FillWidth().MaxWidth(760).Gap(16).Children(func() {
++				ui.Column(c).Gap(6).Children(func() {
++					m3.Text(c, m3.TitleLarge, "AutoEq").TextColor(sc.OnSurface)
++					m3.Text(c, m3.BodyMedium, "Search measured headphone corrections and apply them to the ten-band equaliser.").TextColor(sc.OnSurfaceVariant)
++				})
++				search, _, _ := m3.SearchBar(c, m3.SearchSpec{
++					Value: &a.autoEQQuery, Placeholder: "Search AutoEq profiles", Key: "autoeq-search",
++				})
++				if search.Changed || search.Submitted || search.Cleared {
++					a.searchAutoEQ()
++				}
++				if a.autoEQStatus != "" {
++					m3.Text(c, m3.BodyMedium, a.autoEQStatus).TextColor(sc.OnSurfaceVariant)
++				}
++				ui.Row(c).Gap(8).Wrap().Children(func() {
++					if m3.Button(c, m3.ButtonSpec{Label: "Refresh index", Kind: m3.Tonal, Size: m3.Small40, Key: "autoeq-refresh"}).Clicked() {
++						a.loadAutoEQ(true)
++					}
++					for _, preset := range autoeq.Presets() {
++						preset := preset
++						if m3.Button(c, m3.ButtonSpec{Label: preset.Name, Kind: m3.Outlined, Size: m3.Small40, Key: "autoeq-preset-" + preset.Name}).Clicked() {
++							a.applyAutoEQGains(preset.Name, preset.Gains)
++						}
++					}
++				})
++				if len(a.autoEQResults) == 0 {
++					if m3.Button(c, m3.ButtonSpec{Label: "Load profile index", Kind: m3.Filled, Size: m3.Small40, Key: "autoeq-load"}).Clicked() {
++						a.loadAutoEQ(false)
++					}
++					return
++				}
++				ui.Column(c).Gap(4).Children(func() {
++					for _, profile := range a.autoEQResults {
++						profile := profile
++						subtitle := profile.Author
++						if profile.Source != "" {
++							subtitle += " · " + profile.Source
++						}
++						if profile.Target != "" {
++							subtitle += " · " + profile.Target
++						}
++						ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
++							ui.Column(c).Gap(2).Grow(1).Children(func() {
++								m3.Text(c, m3.BodyLarge, profile.Name).TextColor(sc.OnSurface)
++								m3.Text(c, m3.BodySmall, subtitle).TextColor(sc.OnSurfaceVariant)
++							})
++							if m3.Button(c, m3.ButtonSpec{Label: "Apply", Kind: m3.Tonal, Size: m3.Small40, Key: "autoeq-apply-" + profile.Path}).Clicked() {
++								a.applyAutoEQ(profile)
++							}
++						})
++					}
++				})
++			})
++		})
++	})
++}
+diff --git a/internal/app/autoeq_test.go b/internal/app/autoeq_test.go
+new file mode 100644
+index 0000000..867dcf8
+--- /dev/null
++++ b/internal/app/autoeq_test.go
+@@ -0,0 +1,30 @@
++package app
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/autoeq"
++)
++
++func TestAutoEQPageAppliesPreset(t *testing.T) {
++	a := newTestApp(t)
++	a.autoEQ = autoeq.New(t.TempDir())
++	a.router.Push("/autoeq")
++	tt := ui.NewTester(a.view, 900, 900)
++	tt.Frame()
++	if !tt.HasText("AutoEq") {
++		t.Fatal("AutoEq page did not render")
++	}
++	if err := tt.Click("Bass Boost"); err != nil {
++		t.Fatal(err)
++	}
++	tt.Frame()
++	if !a.settings.EQOn {
++		t.Fatal("applying an AutoEq preset did not enable the equaliser")
++	}
++	if a.settings.EQBands[0] != 6 || a.settings.AutoEQProfile != "Bass Boost" {
++		t.Fatalf("bands = %v, profile = %q", a.settings.EQBands, a.settings.AutoEQProfile)
++	}
++}
+diff --git a/internal/app/routes.go b/internal/app/routes.go
+index 1830306..c93c39c 100644
+--- a/internal/app/routes.go
++++ b/internal/app/routes.go
+@@ -30,6 +30,7 @@ const (
+ 	routeArtist
+ 	routePodcast
+ 	routeRecognition
++	routeAutoEQ
+ )
+ 
+ type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
+@@ -124,6 +125,10 @@ func appRoutes() []route {
+ 			id: routeRecognition, pattern: "/recognition", title: "Echo Find", heading: heading("Echo Find"), nav: routeSettings, appOwned: true,
+ 			view: (*app).recognitionPage,
+ 		},
++		{
++			id: routeAutoEQ, pattern: "/autoeq", title: "AutoEq", heading: heading("AutoEq"), nav: routeSettings, appOwned: true,
++			view: (*app).autoEQPage,
++		},
+ 		{
+ 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,
+ 			load: func(ctx context.Context, c *youtube.Client, id string, _ func(*youtube.BrowseResult)) (*youtube.BrowseResult, error) {
+diff --git a/internal/app/routes_test.go b/internal/app/routes_test.go
+index ab81dea..7959e3d 100644
+--- a/internal/app/routes_test.go
++++ b/internal/app/routes_test.go
+@@ -29,7 +29,7 @@ func TestRouteTableIsComplete(t *testing.T) {
+ 			t.Errorf("%s leads to %s with id %q", r.path(id), got.pattern, gotID)
+ 		}
+ 	}
+-	for id := routeNotFound + 1; id <= routeRecognition; id++ {
++	for id := routeNotFound + 1; id <= routeAutoEQ; id++ {
+ 		if !seen[id] {
+ 			t.Errorf("route %d has no entry in routes", id)
+ 		}
+diff --git a/internal/app/run.go b/internal/app/run.go
+index de0e2ae..db260c0 100644
+--- a/internal/app/run.go
++++ b/internal/app/run.go
+@@ -264,6 +264,7 @@ func (a *app) openAudioCache() {
+ 	a.initCanvas(root)
+ 	a.initAutomix(root)
+ 	a.initRecognition(root)
++	a.initAutoEQ(root)
+ 	a.replaceAudioCache(cache)
+ }
+ 
+diff --git a/internal/app/settingspage.go b/internal/app/settingspage.go
+index 5c7ef43..17ced86 100644
+--- a/internal/app/settingspage.go
++++ b/internal/app/settingspage.go
+@@ -53,7 +53,7 @@ var settingsRows = []settingsRow{
+ 
+ 	{key: "h-look", heading: "Appearance and sound"},
+ 	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar", card: (*app).appearanceCard},
+-	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume", card: (*app).soundCard},
++	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume autoeq measured headphone correction", card: (*app).soundCard},
+ 
+ 	{key: "h-playback", heading: "Playback"},
+ 	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
+@@ -595,6 +595,12 @@ func (a *app) soundCard(c *ui.Context) {
+ 				a.applyEQ()
+ 			}
+ 		})
++		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
++			settingLabel(c, "AutoEq", "Apply a measured headphone correction profile.").Grow(1)
++			if m3.Button(c, m3.ButtonSpec{Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: "open-autoeq"}).Clicked() {
++				a.navigate(routeAutoEQ)
++			}
++		})
+ 		a.normalizeEQBands()
+ 		ui.Row(c).Gap(8).Wrap().Children(func() {
+ 			for _, preset := range eqPresets {
+diff --git a/internal/autoeq/BUILD.bazel b/internal/autoeq/BUILD.bazel
+new file mode 100644
+index 0000000..290e2ed
+--- /dev/null
++++ b/internal/autoeq/BUILD.bazel
+@@ -0,0 +1,14 @@
++load("@rules_go//go:def.bzl", "go_library", "go_test")
++
++go_library(
++    name = "autoeq",
++    srcs = ["autoeq.go"],
++    importpath = "github.com/EchoMusicApp/Echo-Music/internal/autoeq",
++    visibility = ["//:__subpackages__"],
++)
++
++go_test(
++    name = "autoeq_test",
++    srcs = ["autoeq_test.go"],
++    embed = [":autoeq"],
++)
+diff --git a/internal/autoeq/autoeq.go b/internal/autoeq/autoeq.go
+new file mode 100644
+index 0000000..8a3c165
+--- /dev/null
++++ b/internal/autoeq/autoeq.go
+@@ -0,0 +1,249 @@
++// Package autoeq loads the public AutoEq profile index, searches it locally
++// and converts a parametric EQ text file into the ten bands used by Echo's
++// equaliser. No account or API key is involved.
++package autoeq
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"math"
++	"net/http"
++	"os"
++	"path/filepath"
++	"regexp"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	indexURL    = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/INDEX.md"
++	rawBase     = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/"
++	cacheName   = "autoeq-index.json"
++	cacheTTL    = 7 * 24 * time.Hour
++	bandCount   = 10
++	maxGainDB   = 12.0
++	httpTimeout = 25 * time.Second
++)
++
++// EQFrequencies are the ten bands of the desktop equaliser.
++var EQFrequencies = []float64{31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000}
++
++var (
++	indexLine = regexp.MustCompile(`^- \[(.*?)\]\(\./(.+)\) by (.*?)(?: on (.*))?$`)
++	gainLine  = regexp.MustCompile(`(?i)Gain\s*([-+]?\d+(?:\.\d+)?)\s*dB`)
++	fcLine    = regexp.MustCompile(`(?i)Fc\s*(\d+(?:\.\d+)?)\s*Hz`)
++)
++
++// Profile is one AutoEq measurement in the index.
++type Profile struct {
++	Name   string `json:"name"`
++	Path   string `json:"path"`
++	Author string `json:"author"`
++	Target string `json:"target,omitempty"`
++	Source string `json:"source,omitempty"`
++	RawURL string `json:"rawUrl"`
++}
++
++type cache struct {
++	UpdatedAt time.Time `json:"updatedAt"`
++	Profiles  []Profile `json:"profiles"`
++}
++
++// Preset is a named set of ten gains in dB.
++type Preset struct {
++	Name  string    `json:"name"`
++	Gains []float64 `json:"gains"`
++}
++
++// Presets are the musically tuned Axion curves from the Android app.
++func Presets() []Preset {
++	return []Preset{
++		{"Flat", []float64{0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
++		{"Bass Boost", []float64{6, 5, 4, 2, 0, 0, 0, 0, 0, 0}},
++		{"Vocal", []float64{-2, -1, 0, 2, 4, 5, 4, 2, 0, -1}},
++		{"Electronic", []float64{4, 3, 0, -1, 0, 2, 3, 3, 2, 1}},
++		{"Acoustic", []float64{-1, 0, 1, 2, 2, 1, 1, 2, 2, 1}},
++	}
++}
++
++// ParseIndex turns AutoEq's markdown INDEX.md into profiles.
++func ParseIndex(markdown string) []Profile {
++	profiles := make([]Profile, 0, 512)
++	for _, line := range strings.Split(markdown, "\n") {
++		line = strings.TrimSpace(line)
++		match := indexLine.FindStringSubmatch(line)
++		if match == nil || match[1] == "" || match[2] == "" {
++			continue
++		}
++		name, path, author, target := match[1], match[2], match[3], match[4]
++		source := path
++		if slash := strings.IndexByte(path, '/'); slash >= 0 {
++			source = path[:slash]
++		}
++		source = strings.ReplaceAll(source, "%20", " ")
++		profiles = append(profiles, Profile{
++			Name: name, Path: path, Author: author, Target: target,
++			Source: source, RawURL: rawBase + path + "/ParametricEQ.txt",
++		})
++	}
++	return profiles
++}
++
++// ParseProfile converts a parametric EQ text file into ten clamped gains.
++func ParseProfile(text string) []float64 {
++	gains := make([]float64, bandCount)
++	for _, line := range strings.Split(text, "\n") {
++		gainMatch := gainLine.FindStringSubmatch(line)
++		frequencyMatch := fcLine.FindStringSubmatch(line)
++		if gainMatch == nil || frequencyMatch == nil {
++			continue
++		}
++		gain, err := strconv.ParseFloat(gainMatch[1], 64)
++		if err != nil {
++			continue
++		}
++		frequency, err := strconv.ParseFloat(frequencyMatch[1], 64)
++		if err != nil {
++			continue
++		}
++		best, distance := 0, math.Abs(EQFrequencies[0]-frequency)
++		for i := 1; i < bandCount; i++ {
++			if d := math.Abs(EQFrequencies[i] - frequency); d < distance {
++				best, distance = i, d
++			}
++		}
++		gain = math.Max(-maxGainDB, math.Min(maxGainDB, gain))
++		gains[best] = gain
++	}
++	return gains
++}
++
++// Service caches the index on disk for a week and searches it locally.
++type Service struct {
++	root     string
++	client   *http.Client
++	mu       sync.RWMutex
++	profiles []Profile
++}
++
++func New(root string) *Service {
++	return &Service{root: root, client: &http.Client{Timeout: httpTimeout}}
++}
++
++func (s *Service) cachePath() string { return filepath.Join(s.root, cacheName) }
++
++// Load reads a fresh cache or downloads the index. Older caches are replaced.
++func (s *Service) Load(ctx context.Context, force bool) ([]Profile, error) {
++	s.mu.RLock()
++	loaded := len(s.profiles) > 0
++	s.mu.RUnlock()
++	if loaded && !force {
++		return s.Search("", 0), nil
++	}
++	if !force {
++		if data, err := os.ReadFile(s.cachePath()); err == nil {
++			var cached cache
++			if json.Unmarshal(data, &cached) == nil && time.Since(cached.UpdatedAt) < cacheTTL && len(cached.Profiles) > 0 {
++				s.mu.Lock()
++				s.profiles = cached.Profiles
++				s.mu.Unlock()
++				return s.Search("", 0), nil
++			}
++		}
++	}
++	request, err := http.NewRequestWithContext(ctx, http.MethodGet, indexURL, nil)
++	if err != nil {
++		return nil, err
++	}
++	response, err := s.client.Do(request)
++	if err != nil {
++		return nil, err
++	}
++	defer response.Body.Close()
++	if response.StatusCode != http.StatusOK {
++		return nil, fmt.Errorf("autoeq: index HTTP %d", response.StatusCode)
++	}
++	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
++	if err != nil {
++		return nil, err
++	}
++	profiles := ParseIndex(string(body))
++	if len(profiles) == 0 {
++		return nil, errors.New("autoeq: index contains no profiles")
++	}
++	s.mu.Lock()
++	s.profiles = profiles
++	s.mu.Unlock()
++	if s.root != "" {
++		_ = os.MkdirAll(s.root, 0o755)
++		data, _ := json.Marshal(cache{UpdatedAt: time.Now(), Profiles: profiles})
++		tmp := s.cachePath() + ".part"
++		if os.WriteFile(tmp, data, 0o644) == nil {
++			_ = os.Rename(tmp, s.cachePath())
++		}
++	}
++	return s.Search("", 0), nil
++}
++
++// Search matches name, author and source case-insensitively. An empty query
++// returns the whole index. A non-positive limit means no limit.
++func (s *Service) Search(query string, limit int) []Profile {
++	query = strings.ToLower(strings.TrimSpace(query))
++	s.mu.RLock()
++	result := make([]Profile, 0, len(s.profiles))
++	for _, profile := range s.profiles {
++		if query != "" && !strings.Contains(strings.ToLower(profile.Name), query) &&
++			!strings.Contains(strings.ToLower(profile.Author), query) &&
++			!strings.Contains(strings.ToLower(profile.Source), query) {
++			continue
++		}
++		result = append(result, profile)
++	}
++	s.mu.RUnlock()
++	if limit > 0 && len(result) > limit {
++		result = result[:limit]
++	}
++	sort.SliceStable(result, func(i, j int) bool { return result[i].Name < result[j].Name })
++	return result
++}
++
++// FetchGains downloads and converts a profile. An all-zero result is an error.
++func (s *Service) FetchGains(ctx context.Context, profile Profile) ([]float64, error) {
++	if profile.RawURL == "" {
++		return nil, errors.New("autoeq: profile has no URL")
++	}
++	request, err := http.NewRequestWithContext(ctx, http.MethodGet, profile.RawURL, nil)
++	if err != nil {
++		return nil, err
++	}
++	response, err := s.client.Do(request)
++	if err != nil {
++		return nil, err
++	}
++	defer response.Body.Close()
++	if response.StatusCode != http.StatusOK {
++		return nil, fmt.Errorf("autoeq: profile HTTP %d", response.StatusCode)
++	}
++	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
++	if err != nil {
++		return nil, err
++	}
++	gains := ParseProfile(string(body))
++	nonZero := false
++	for _, gain := range gains {
++		if gain != 0 {
++			nonZero = true
++			break
++		}
++	}
++	if !nonZero {
++		return nil, errors.New("autoeq: profile has no gains")
++	}
++	return gains, nil
++}
+diff --git a/internal/autoeq/autoeq_test.go b/internal/autoeq/autoeq_test.go
+new file mode 100644
+index 0000000..7fdfc61
+--- /dev/null
++++ b/internal/autoeq/autoeq_test.go
+@@ -0,0 +1,76 @@
++package autoeq
++
++import (
++	"testing"
++)
++
++func TestParseIndex(t *testing.T) {
++	markdown := `# AutoEq
++- [AKG K420](./oratory1990/AKG%20K420/ParametricEQ.txt) by oratory1990 on over-ear
++- [Some Headphones (Special)](./Rtings/Some%20Headphones/ParametricEQ.txt) by Rtings
++not a profile
++`
++	profiles := ParseIndex(markdown)
++	if len(profiles) != 2 {
++		t.Fatalf("profiles = %+v", profiles)
++	}
++	if profiles[0].Name != "AKG K420" || profiles[0].Source != "oratory1990" ||
++		profiles[0].Target != "over-ear" {
++		t.Fatalf("first profile = %+v", profiles[0])
++	}
++	if profiles[1].Name != "Some Headphones (Special)" || profiles[1].Source != "Rtings" {
++		t.Fatalf("second profile = %+v", profiles[1])
++	}
++}
++
++func TestParseProfileBands(t *testing.T) {
++	text := `Preamp: -3.0 dB
++Filter 1: ON PK Fc 31 Hz Gain 4.5 dB Q 1.0
++Filter 2: ON PK Fc 60 Hz Gain -2 dB Q 1.0
++Filter 3: ON PK Fc 10000 Hz Gain -3 dB Q 1.0
++Filter 4: ON PK Fc 3000 Hz Gain 99 dB Q 1.0
++`
++	gains := ParseProfile(text)
++	if len(gains) != bandCount {
++		t.Fatalf("bands = %d", len(gains))
++	}
++	if gains[0] != 4.5 {
++		t.Fatalf("31 Hz band = %f", gains[0])
++	}
++	if gains[1] != -2 {
++		t.Fatalf("60 Hz band = %f", gains[1])
++	}
++	if gains[8] != -3 {
++		t.Fatalf("10 kHz band = %f", gains[8])
++	}
++	if gains[6] != maxGainDB {
++		t.Fatalf("3 kHz band = %f", gains[6])
++	}
++}
++
++func TestPresets(t *testing.T) {
++	for _, preset := range Presets() {
++		if len(preset.Gains) != bandCount {
++			t.Fatalf("%s has %d bands", preset.Name, len(preset.Gains))
++		}
++		for _, gain := range preset.Gains {
++			if gain < -maxGainDB || gain > maxGainDB {
++				t.Fatalf("%s has gain %f", preset.Name, gain)
++			}
++		}
++	}
++}
++
++func TestSearch(t *testing.T) {
++	s := New(t.TempDir())
++	s.profiles = []Profile{
++		{Name: "AKG K420", Author: "oratory1990", Source: "oratory1990"},
++		{Name: "HD 600", Author: "Rtings", Source: "Rtings"},
++	}
++	if got := len(s.Search("rtings", 0)); got != 1 {
++		t.Fatalf("search returned %d profiles", got)
++	}
++	if got := len(s.Search("", 1)); got != 1 {
++		t.Fatalf("limited search returned %d profiles", got)
++	}
++}
+diff --git a/internal/settings/settings.go b/internal/settings/settings.go
+index 2acdd96..87850e2 100644
+--- a/internal/settings/settings.go
++++ b/internal/settings/settings.go
+@@ -60,6 +60,7 @@ type Settings struct {
+ 	Shortcuts          map[string]string `json:"shortcuts,omitempty"`
+ 	EQOn               bool              `json:"eqOn"`
+ 	EQBands            []float64         `json:"eqBands,omitempty"`
++	AutoEQProfile      string            `json:"autoEqProfile,omitempty"`
+ 	Crossfade          bool              `json:"crossfade,omitempty"`
+ 	CrossfadeSeconds   int               `json:"crossfadeSeconds,omitempty"`
+ 	Stems              bool              `json:"stems,omitempty"`
+-- 
+2.56.0.windows.2
+

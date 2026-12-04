@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wrapped",
+    srcs = ["wrapped.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/wrapped",
+    visibility = ["//:__subpackages__"],
+    deps = ["//internal/history"],
+)
+
+go_test(
+    name = "wrapped_test",
+    srcs = ["wrapped_test.go"],
+    embed = [":wrapped"],
+    deps = ["//internal/history"],
+)

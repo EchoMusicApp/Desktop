@@ -1,0 +1,28 @@
+From 8138670c4bd6b6d5f29f4f7137d4027cfc9561a2 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Mon, 30 Nov 2026 15:46:51 +0100
+Subject: [PATCH 22/32] fix(installer): bundle mygo app and tray icons next to
+ the exe
+
+---
+ installer/EchoMusicDesktop.iss | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/installer/EchoMusicDesktop.iss b/installer/EchoMusicDesktop.iss
+index a9bacd3..9239b1c 100644
+--- a/installer/EchoMusicDesktop.iss
++++ b/installer/EchoMusicDesktop.iss
+@@ -32,6 +32,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
+ 
+ [Files]
+ Source: "EchoMusicDesktop.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
++; mygo keeps the app icon and tray icons next to the executable.
++Source: "icon.png"; DestDir: "{app}"; Flags: ignoreversion
++Source: "tray-o-mark.png"; DestDir: "{app}"; Flags: ignoreversion
++Source: "tray-wordmark.png"; DestDir: "{app}"; Flags: ignoreversion
+ 
+ [Icons]
+ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+-- 
+2.56.0.windows.2
+

@@ -261,6 +261,8 @@ func playlistContinuations(sections []youtube.MusicSection, pageToken string) (s
 func readPlaylistRest(ctx context.Context, token string, continueBrowse func(context.Context, string) (*youtube.BrowseResult, error)) (moreItems, error) {
 	var tracks []youtube.MusicItem
 	seen := make(map[string]struct{})
+	suggestionSections := []youtube.MusicSection{}
+	suggestionNext := ""
 	for token != "" {
 		if _, tokenRepeated := seen[token]; tokenRepeated {
 			break
@@ -273,7 +275,6 @@ func readPlaylistRest(ctx context.Context, token string, continueBrowse func(con
 
 		var playlistPage bool
 		var nextPlaylist string
-		var suggestions []youtube.MusicSection
 		for _, section := range result.Sections {
 			if isPlaylistContinuation(section.Kind) {
 				playlistPage = true
@@ -283,17 +284,23 @@ func readPlaylistRest(ctx context.Context, token string, continueBrowse func(con
 				}
 				continue
 			}
-			suggestions = append(suggestions, section)
+			suggestionSections = append(suggestionSections, section)
 		}
-		if len(suggestions) > 0 {
-			next := result.ContinuationToken
-			for _, section := range suggestions {
-				if section.ContinuationToken != "" {
-					next = section.ContinuationToken
-					break
+		if len(suggestionSections) > 0 {
+			for _, section := range suggestionSections {
+				if section.ContinuationToken != "" && suggestionNext == "" {
+					suggestionNext = section.ContinuationToken
 				}
 			}
-			return moreItems{items: tracks, sections: suggestions, next: next}, nil
+			if suggestionNext == "" {
+				suggestionNext = result.ContinuationToken
+			}
+			// A page can mix playlist songs with recommendations. Follow the
+			// playlist token when there is one; otherwise the songs are over
+			// and only suggestions remain, so stop here.
+			if !playlistPage {
+				break
+			}
 		}
 		if playlistPage {
 			token = nextPlaylist
@@ -305,7 +312,7 @@ func readPlaylistRest(ctx context.Context, token string, continueBrowse func(con
 		tracks = append(tracks, result.Items...)
 		token = result.ContinuationToken
 	}
-	return moreItems{items: tracks}, nil
+	return moreItems{items: tracks, sections: suggestionSections, next: suggestionNext}, nil
 }
 
 func isPlaylistContinuation(kind string) bool {

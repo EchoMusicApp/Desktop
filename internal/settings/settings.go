@@ -60,8 +60,23 @@ type Settings struct {
 	Shortcuts          map[string]string `json:"shortcuts,omitempty"`
 	EQOn               bool              `json:"eqOn"`
 	EQBands            []float64         `json:"eqBands,omitempty"`
+	AutoEQProfile      string            `json:"autoEqProfile,omitempty"`
 	Crossfade          bool              `json:"crossfade,omitempty"`
 	CrossfadeSeconds   int               `json:"crossfadeSeconds,omitempty"`
+	Stems              bool              `json:"stems,omitempty"`
+	StemsFast          bool              `json:"stemsFast,omitempty"`
+	StemsProvider      string            `json:"stemsProvider,omitempty"`
+	StemsDirectory     string            `json:"stemsDirectory,omitempty"`
+	VideoCanvas        bool              `json:"videoCanvas,omitempty"`
+	AudioQuality       string            `json:"audioQuality,omitempty"`
+	ShowCodec          bool              `json:"showCodec,omitempty"`
+	Cast               bool              `json:"cast,omitempty"`
+	SongDna            bool              `json:"songDna,omitempty"`
+	GeniusToken        string            `json:"geniusToken,omitempty"`
+	WikipediaLang      string            `json:"wikipediaLang,omitempty"`
+	AutomixBeatAlign   bool              `json:"automixBeatAlign,omitempty"`
+	AutomixHarmonic    bool              `json:"automixHarmonic,omitempty"`
+	AutomixGapless     bool              `json:"automixGapless,omitempty"`
 	PodcastSpeed       float64           `json:"podcastSpeed,omitempty"`
 	MusicSpeed         float64           `json:"musicSpeed,omitempty"`
 	UsagePing          *bool             `json:"usagePing,omitempty"`
@@ -88,6 +103,8 @@ func Defaults() Settings {
 	return Settings{
 		Seed: "#6750a4", Mode: "system", Dynamic: true, Style: int(m3.Gradient), Volume: 70, AutoPlay: true, CacheSongs: audio.DefaultLimit, NotifyTrack: runtime.GOOS != "darwin", ShowTray: runtime.GOOS != "darwin", TrayMark: TrayMarkWordmark,
 		Zoom: DefaultZoom, ShowNotch: true, CrossfadeSeconds: DefaultCrossfade, WavyProgress: true,
+		StemsFast: true, StemsProvider: "auto", AudioQuality: "high", ShowCodec: true,
+		WikipediaLang: "en",
 	}
 }
 
@@ -229,6 +246,12 @@ func Parse(data []byte) (Settings, error) {
 		read.NotifyTrack, read.ShowTray = false, false
 	}
 	read.CrossfadeSeconds = ClampCrossfade(read.CrossfadeSeconds)
+	if read.AudioQuality != "high" && read.AudioQuality != "low" && read.AudioQuality != "flac" {
+		read.AudioQuality = defaults.AudioQuality
+	}
+	if strings.TrimSpace(read.WikipediaLang) == "" {
+		read.WikipediaLang = defaults.WikipediaLang
+	}
 	return read, nil
 }
 
