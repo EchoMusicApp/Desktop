@@ -10,6 +10,7 @@ go_library(
     ],
     importpath = "github.com/EchoMusicApp/Echo-Music/internal/lansync",
     visibility = ["//:__subpackages__"],
+    deps = ["//internal/proc"],
 )
 
 go_test(

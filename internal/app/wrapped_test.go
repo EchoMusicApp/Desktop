@@ -15,6 +15,7 @@ func TestWrappedPageShowsStories(t *testing.T) {
 	a.history = []history.Entry{
 		{VideoID: "a", Title: "Song A", Artist: "Artist A", PlayedAt: time.Now(), Duration: 3 * time.Minute},
 	}
+	a.wrappedPaused = true
 	a.router.Push("/wrapped")
 	tt := ui.NewTester(a.view, 900, 900)
 	tt.Frame()

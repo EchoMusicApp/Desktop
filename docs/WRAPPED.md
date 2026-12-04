@@ -1,8 +1,8 @@
 # Wrapped
 
 Wrapped turns the listening history stored on this device into nine
-Spotify-style stories. Open it from **Settings → Storage and privacy →
-Wrapped**.
+Spotify-style stories. Open it from the **More** item in the side rail, or
+from **Settings → Storage and privacy → Wrapped**.
 
 The stories are: intro with minute/song/artist totals, total listening time,
 horizons explored, top track with a replay button, heavy rotation (top five
@@ -10,8 +10,9 @@ songs), top artist, creator circle (top five artists), listening persona and a
 closing recap.
 
 Stories advance automatically every 8.5 seconds; the Back, Pause and Next
-buttons give manual control. The period selector switches between this year
-and all time.
+buttons give manual control. The period selector switches between this year,
+last year and all time, and now filters by calendar year instead of only
+changing the label.
 
 ## How it works
 

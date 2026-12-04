@@ -210,6 +210,7 @@ type app struct {
 	toolsLoaded        bool
 	toolsLookup        task
 	toolsStatus        string
+	toolsReady         chan struct{}
 
 	eqApplied  [player.EQBandCount]float64
 	eqDebounce task
@@ -233,9 +234,11 @@ type app struct {
 	monochrome  *monochrome.Service
 
 	// Wrapped stories built from local listening history.
-	wrappedSlide     int
-	wrappedPaused    bool
-	wrappedRangeDays int
+	wrappedSlide  int
+	wrappedPaused bool
+	// 0 = this year, 1 = last year, 2 = all time.
+	wrappedRange  int
+	wrappedNextAt time.Time
 
 	// YouTube comments for the current song.
 	commentsOpen  bool

@@ -110,6 +110,9 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 	local := a.downloaded(item.VideoID)
 	log.Printf("playback: resolving video_id=%s", item.VideoID)
 	startTask(a, &a.stream, audio.ResolveTimeout, func(ctx context.Context) (resolvedAudio, error) {
+		if err := a.waitForTools(ctx); err != nil {
+			return resolvedAudio{}, err
+		}
 		a.stopStemMixer(false)
 		a.player.Stop()
 		if err := a.player.SetSpeed(ctx, speed); err != nil {

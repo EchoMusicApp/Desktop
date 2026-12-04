@@ -318,7 +318,7 @@ func (s *Service) captureAudio(ctx context.Context) ([]byte, error) {
 	case "windows":
 		device := findMicrophone(ctx, ffmpeg)
 		if device == "" {
-			return nil, errors.New("recognition: no microphone found")
+			return nil, errors.New("recognition: no microphone found; connect one and try again")
 		}
 		input = "-f dshow -i audio=" + device
 	case "darwin":

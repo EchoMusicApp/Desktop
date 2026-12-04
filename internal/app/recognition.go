@@ -29,6 +29,9 @@ func (a *app) indexRecognitionLibrary() {
 	a.recognitionStatus = "Indexing your music library…"
 	startProgress(a, &a.recognitionTask, noTimeout,
 		func(ctx context.Context, progress func(func())) (int, error) {
+			if err := a.waitForTools(ctx); err != nil {
+				return 0, err
+			}
 			return a.recognitionSvc.IndexLibrary(ctx, recognition.DefaultLibraryDir(),
 				func(done, total int) {
 					progress(func() {
@@ -60,6 +63,9 @@ func (a *app) recognizeSong() {
 	a.recognitionHit = nil
 	startTask(a, &a.recognitionTask, noTimeout,
 		func(ctx context.Context) (*recognition.Hit, error) {
+			if err := a.waitForTools(ctx); err != nil {
+				return nil, err
+			}
 			return a.recognitionSvc.Recognize(ctx)
 		},
 		func(hit *recognition.Hit, err error) {
@@ -104,18 +110,20 @@ func (a *app) recognitionPage(c *ui.Context) {
 					m3.Text(c, m3.TitleLarge, "Echo Find").TextColor(m3.Of(c).Scheme.OnSurface)
 					m3.Text(c, m3.BodyMedium, "Offline recognition over the music on this device. Record a few seconds and find the matching song in your indexed library.").TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
 				})
+				busy := a.recognitionTask.busy()
 				ui.Row(c).Gap(12).Wrap().Children(func() {
 					if m3.Button(c, m3.ButtonSpec{
-						Label: "Index music library", Kind: m3.Tonal, Size: m3.Small40, Key: "rec-index",
+						Label: "Index music library", Kind: m3.Tonal, Size: m3.Small40, Key: "rec-index", Disabled: busy,
 					}).Clicked() {
 						a.indexRecognitionLibrary()
 					}
 					if m3.Button(c, m3.ButtonSpec{
-						Label: "Recognize song", Kind: m3.Filled, Size: m3.Small40, Key: "rec-listen",
+						Label: "Recognize song", Kind: m3.Filled, Size: m3.Small40, Key: "rec-listen", Disabled: busy,
 					}).Clicked() {
 						a.recognizeSong()
 					}
 				})
+				m3.Text(c, m3.BodySmall, "Indexed folder: "+recognition.DefaultLibraryDir()).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
 				if a.recognitionStatus != "" {
 					m3.Text(c, m3.BodyMedium, a.recognitionStatus).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
 				}

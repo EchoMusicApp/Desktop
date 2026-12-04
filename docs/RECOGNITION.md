@@ -4,7 +4,8 @@ Echo Find identifies music playing around you using only the songs already on
 this device. There is no account, no external recognition service and no audio
 upload.
 
-Open it from **Settings → Storage and privacy → Echo Find**.
+Open it from the **More** item in the side rail, or from
+**Settings → Storage and privacy → Echo Find**.
 
 ## How it works
 
@@ -32,5 +33,7 @@ landmarks.
 - Microphone access is governed by the operating system; no permission dialog
   is shown by the app itself.
 - Indexing a large library takes time and disk space; progress is shown while
-  it runs.
+  it runs and the buttons are disabled until it finishes.
+- Indexing and recognition wait for the media tools to be ready, so a fresh
+  install does not fail with a missing-ffmpeg error.
 - The match score is informational; similar songs can share landmarks.

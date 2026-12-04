@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EchoMusicApp/Echo-Music/internal/history"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 	"github.com/EchoMusicApp/Echo-Music/internal/wrapped"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
@@ -24,10 +25,19 @@ var wrappedThemes = []ui.Color{
 func (a *app) wrappedPage(c *ui.Context) {
 	a.loadHistory()
 	now := c.Now()
-	data := wrapped.Build(a.history, now, a.wrappedRangeDays)
+	entries := wrappedEntries(a.history, now, a.wrappedRange)
+	data := wrapped.Build(entries, now, -1)
 	theme := wrappedThemes[a.wrappedSlide%len(wrappedThemes)]
+	// mygo's After only schedules a repaint; the slide itself must be
+	// advanced here, otherwise the stories never move on their own.
 	if !a.wrappedPaused && a.wrappedSlide < 8 {
-		c.After(wrappedSlideDuration)
+		if a.wrappedNextAt.IsZero() || now.After(a.wrappedNextAt) {
+			a.wrappedSlide++
+			a.wrappedNextAt = now.Add(wrappedSlideDuration)
+		}
+		c.After(time.Until(a.wrappedNextAt))
+	} else {
+		a.wrappedNextAt = time.Time{}
 	}
 
 	ui.Box(c.Key("wrapped-bg")).Absolute().Fill().PassThrough().Background(theme)
@@ -37,17 +47,11 @@ func (a *app) wrappedPage(c *ui.Context) {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 					m3.Text(c, m3.LabelMedium, fmt.Sprintf("YOUR %d WRAPPED", data.Year)).TextColor(ui.RGB(255, 255, 255).Alpha(0.8)).Grow(1)
 					labels := []string{"This year", "Last year", "All time"}
-					picked := 0
-					if a.wrappedRangeDays < 0 {
-						picked = 2
-					}
+					picked := a.wrappedRange
 					if m3.ButtonGroup(c, "wrapped-range", &picked, labels, nil) {
-						if picked == 2 {
-							a.wrappedRangeDays = -1
-						} else {
-							a.wrappedRangeDays = 365
-						}
+						a.wrappedRange = picked
 						a.wrappedSlide = 0
+						a.wrappedNextAt = time.Time{}
 					}
 				})
 				ui.Row(c).Gap(4).Children(func() {
@@ -65,17 +69,39 @@ func (a *app) wrappedPage(c *ui.Context) {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 					if m3.Button(c, m3.ButtonSpec{Label: "Back", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-back"}).Clicked() {
 						a.wrappedSlide = max(0, a.wrappedSlide-1)
+						a.wrappedNextAt = time.Time{}
 					}
 					if m3.Button(c, m3.ButtonSpec{Label: "Pause", Kind: m3.Tonal, Size: m3.Small40, Toggle: true, Selected: a.wrappedPaused, Key: "wrapped-pause"}).Clicked() {
 						a.wrappedPaused = !a.wrappedPaused
+						a.wrappedNextAt = time.Time{}
 					}
 					if m3.Button(c, m3.ButtonSpec{Label: "Next", Kind: m3.Filled, Size: m3.Small40, Key: "wrapped-next"}).Clicked() {
 						a.wrappedSlide = min(8, a.wrappedSlide+1)
+						a.wrappedNextAt = time.Time{}
 					}
 				})
 			})
 		})
 	})
+}
+
+// wrappedEntries filters the local history by calendar year. The old
+// "Last year" button only changed a label, which is fixed here.
+func wrappedEntries(entries []history.Entry, now time.Time, selected int) []history.Entry {
+	if selected == 2 {
+		return entries
+	}
+	year := now.Year()
+	if selected == 1 {
+		year--
+	}
+	result := make([]history.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.PlayedAt.Year() == year {
+			result = append(result, entry)
+		}
+	}
+	return result
 }
 
 func (a *app) wrappedSlideView(c *ui.Context, data wrapped.Data) {
