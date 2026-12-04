@@ -34,6 +34,9 @@ func Ensure(ctx context.Context, dir string, progress func(string)) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	// Make already-downloaded tools visible immediately, even if a later
+	// download in this pass fails.
+	extendPath(dir)
 	defer func() {
 		for _, entry := range []string{dir, filepath.Join(dir, "ffmpeg-download.zip")} {
 			_ = os.Remove(entry)

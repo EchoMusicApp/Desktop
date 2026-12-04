@@ -106,105 +106,143 @@ func wrappedEntries(entries []history.Entry, now time.Time, selected int) []hist
 
 func (a *app) wrappedSlideView(c *ui.Context, data wrapped.Data) {
 	white := ui.RGB(255, 255, 255)
-	column := func(children func()) {
-		ui.Column(c).Gap(10).AlignItems(ui.Center).FillWidth().Children(children)
-	}
 	label := func(text string, role m3.Role, alpha float32) {
 		m3.Text(c, role, text).TextColor(white.Alpha(alpha))
 	}
+	pill := func(text string) {
+		ui.Box(c).Radius(999).Padding(8, 16).Background(white.Alpha(0.12)).Children(func() {
+			label(text, m3.LabelLarge, 0.95)
+		})
+	}
+	stat := func(value, caption string) {
+		ui.Column(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			label(value, m3.DisplayLarge, 1)
+			label(caption, m3.LabelMedium, 0.8)
+		})
+	}
+	rank := func(name, value string, fraction float32) {
+		ui.Column(c).Gap(6).FillWidth().Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				m3.Text(c, m3.BodyMedium, name).TextColor(white).Grow(1).SingleLine()
+				m3.Text(c, m3.LabelMedium, value).TextColor(white.Alpha(0.8))
+			})
+			ui.Box(c).FillWidth().Height(8).Radius(4).Background(white.Alpha(0.14)).Children(func() {
+				ui.Box(c).Height(8).Width(max(12, 300*fraction)).Radius(4).Background(white)
+			})
+		})
+	}
+	card := ui.Box(c.Key("wrapped-card")).FillWidth().MinHeight(430).Radius(28).Padding(32, 32).
+		Background(white.Alpha(0.07)).Border(1, white.Alpha(0.14)).
+		Shadow(0, 12, 40, 2, ui.RGB(0, 0, 0).Alpha(0.30))
+	card.Children(func() {
+		ui.Column(c).Gap(18).AlignItems(ui.Center).FillWidth().Children(func() {
+			a.wrappedSlideContent(c, data, label, pill, stat, rank)
+		})
+	})
+}
+
+func (a *app) wrappedSlideContent(c *ui.Context, data wrapped.Data,
+	label func(string, m3.Role, float32), pill func(string),
+	stat func(string, string), rank func(string, string, float32)) {
 	switch a.wrappedSlide {
 	case 0:
-		column(func() {
-			label("WRAPPED", m3.DisplayLarge, 1)
-			label(fmt.Sprintf("%d MIN", data.TotalMinutes), m3.TitleLarge, 0.9)
-			label(fmt.Sprintf("%d CANZONI", data.UniqueSongs), m3.BodyLarge, 0.8)
-			label(fmt.Sprintf("%d ARTISTI", data.UniqueArtists), m3.BodyLarge, 0.8)
-			label("START YOUR REPLAY", m3.LabelMedium, 0.7)
+		label("WRAPPED", m3.DisplayLarge, 1)
+		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+			pill(fmt.Sprintf("%d MIN", data.TotalMinutes))
+			pill(fmt.Sprintf("%d CANZONI", data.UniqueSongs))
+			pill(fmt.Sprintf("%d ARTISTI", data.UniqueArtists))
 		})
+		label("START YOUR REPLAY", m3.LabelLarge, 0.75)
 	case 1:
-		column(func() {
-			label("TOTAL LISTENING TIME", m3.LabelMedium, 0.8)
-			label(strconv.Itoa(data.TotalMinutes), m3.DisplayLarge, 1)
-			label("MINUTES", m3.TitleLarge, 1)
-			label(fmt.Sprintf("%.1f ore di musica che hanno accompagnato la tua giornata.",
-				float64(data.TotalMinutes)/60), m3.BodyMedium, 0.8)
+		label("TOTAL LISTENING TIME", m3.LabelMedium, 0.8)
+		stat(strconv.Itoa(data.TotalMinutes), "MINUTES")
+		label(fmt.Sprintf("%.1f ore di musica che hanno accompagnato la tua giornata.",
+			float64(data.TotalMinutes)/60), m3.BodyMedium, 0.85)
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			for _, height := range []float32{28, 52, 36, 68, 44, 60, 32} {
+				ui.Box(c).Width(8).Height(height).Radius(4).Background(ui.RGB(255, 255, 255).Alpha(0.6))
+			}
 		})
 	case 2:
-		column(func() {
-			label("HORIZONS EXPLORED", m3.LabelMedium, 0.8)
-			label(strconv.Itoa(data.UniqueSongs), m3.DisplayLarge, 1)
-			label("CANZONI DIVERSE", m3.TitleLarge, 1)
-			label(strconv.Itoa(data.UniqueArtists)+" ARTISTI SCOPERTI", m3.BodyLarge, 0.9)
-			if data.TotalMinutes > 3000 {
-				label("TOP 5%", m3.LabelMedium, 0.8)
-			}
+		label("HORIZONS EXPLORED", m3.LabelMedium, 0.8)
+		ui.Row(c).Gap(48).AlignItems(ui.Center).Children(func() {
+			stat(strconv.Itoa(data.UniqueSongs), "CANZONI DIVERSE")
+			stat(strconv.Itoa(data.UniqueArtists), "ARTISTI SCOPERTI")
 		})
+		if data.TotalMinutes > 3000 {
+			pill("TOP 5%")
+		}
 	case 3:
-		column(func() {
-			label("Top Track", m3.LabelMedium, 0.8)
-			if len(data.TopSongs) > 0 {
-				song := data.TopSongs[0]
-				label(song.Title, m3.HeadlineMedium, 1)
-				label(song.Artist, m3.BodyLarge, 0.9)
-				label(strconv.Itoa(song.Plays)+" VOLTE", m3.LabelMedium, 0.8)
-				if m3.Button(c, m3.ButtonSpec{Label: "Riascolta", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-replay"}).Clicked() {
-					a.run(func() {
-						result, err := a.client().Search(context.Background(), song.Title+" "+song.Artist, youtube.SearchOptions{Params: youtube.SearchSongsParams})
-						if err != nil || result == nil || len(result.Items) == 0 {
-							return
-						}
-						item := result.Items[0]
-						a.update(func() { a.play(item, []youtube.MusicItem{item}) })
-					})
-				}
-			} else {
-				label("Nessun brano ascoltato", m3.BodyLarge, 0.8)
+		label("Top Track", m3.LabelMedium, 0.8)
+		if len(data.TopSongs) > 0 {
+			song := data.TopSongs[0]
+			label(song.Title, m3.HeadlineMedium, 1)
+			label(song.Artist, m3.BodyLarge, 0.9)
+			pill(strconv.Itoa(song.Plays) + " VOLTE")
+			if m3.Button(c, m3.ButtonSpec{Label: "Riascolta", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-replay"}).Clicked() {
+				a.run(func() {
+					result, err := a.client().Search(context.Background(), song.Title+" "+song.Artist, youtube.SearchOptions{Params: youtube.SearchSongsParams})
+					if err != nil || result == nil || len(result.Items) == 0 {
+						return
+					}
+					item := result.Items[0]
+					a.update(func() { a.play(item, []youtube.MusicItem{item}) })
+				})
 			}
-		})
+		} else {
+			label("Nessun brano ascoltato", m3.BodyLarge, 0.8)
+		}
 	case 4:
-		column(func() {
-			label("HEAVY ROTATION", m3.LabelMedium, 0.8)
+		label("HEAVY ROTATION", m3.LabelMedium, 0.8)
+		if len(data.TopSongs) > 0 {
 			for i, song := range data.TopSongs {
-				label(fmt.Sprintf("%d. %s — %d", i+1, song.Title, song.Plays), m3.BodyLarge, 1)
+				rank(fmt.Sprintf("%d. %s", i+1, song.Title), strconv.Itoa(song.Plays),
+					float32(song.Plays)/float32(data.TopSongs[0].Plays))
 			}
-		})
+		}
 	case 5:
-		column(func() {
-			label("Top Artist", m3.LabelMedium, 0.8)
-			if len(data.TopArtists) > 0 {
-				label(data.TopArtists[0].Title, m3.HeadlineMedium, 1)
-				label(strconv.Itoa(data.TopArtists[0].Plays)+" ASCOLTI", m3.LabelMedium, 0.8)
-			} else {
-				label("Nessun artista ascoltato", m3.BodyLarge, 0.8)
-			}
-		})
+		label("Top Artist", m3.LabelMedium, 0.8)
+		if len(data.TopArtists) > 0 {
+			label(data.TopArtists[0].Title, m3.HeadlineMedium, 1)
+			pill(strconv.Itoa(data.TopArtists[0].Plays) + " ASCOLTI")
+		} else {
+			label("Nessun artista ascoltato", m3.BodyLarge, 0.8)
+		}
 	case 6:
-		column(func() {
-			label("CREATOR CIRCLE", m3.LabelMedium, 0.8)
+		label("CREATOR CIRCLE", m3.LabelMedium, 0.8)
+		if len(data.TopArtists) > 0 {
 			for i, artist := range data.TopArtists {
-				label(fmt.Sprintf("%d. %s — %d", i+1, artist.Title, artist.Plays), m3.BodyLarge, 1)
+				rank(fmt.Sprintf("%d. %s", i+1, artist.Title), strconv.Itoa(artist.Plays),
+					float32(artist.Plays)/float32(data.TopArtists[0].Plays))
 			}
-		})
+		}
 	case 7:
 		axes := wrapped.RadarAxes(data)
-		column(func() {
-			label("LISTENING PERSONA", m3.LabelMedium, 0.8)
-			label(data.Persona, m3.DisplaySmall, 1)
-			label(fmt.Sprintf("Artisti %.0f%% · Minuti %.0f%% · Brani %.0f%%",
-				axes[0]*100, axes[1]*100, axes[2]*100), m3.BodyMedium, 0.9)
+		label("LISTENING PERSONA", m3.LabelMedium, 0.8)
+		label(data.Persona, m3.DisplaySmall, 1)
+		ui.Column(c).Gap(8).FillWidth().Children(func() {
+			for _, item := range []struct {
+				name  string
+				value float64
+			}{
+				{"Artisti", axes[0]}, {"Minuti", axes[1]}, {"Brani", axes[2]},
+				{"Top track", axes[3]}, {"Costanza", axes[4]},
+			} {
+				rank(item.name, fmt.Sprintf("%.0f%%", item.value*100), float32(item.value))
+			}
 		})
 	case 8:
-		column(func() {
-			label(fmt.Sprintf("YOUR %d WRAPPED", data.Year), m3.LabelMedium, 0.8)
-			label("WRAPPED", m3.DisplayLarge, 1)
+		label(fmt.Sprintf("YOUR %d WRAPPED", data.Year), m3.LabelMedium, 0.8)
+		label("WRAPPED", m3.DisplayLarge, 1)
+		ui.Column(c).Gap(8).FillWidth().Children(func() {
 			if len(data.TopSongs) > 0 {
-				label("TOP TRACK: "+data.TopSongs[0].Title, m3.BodyLarge, 0.9)
+				label("TOP TRACK: "+data.TopSongs[0].Title, m3.BodyLarge, 0.95)
 			}
 			if len(data.TopArtists) > 0 {
-				label("TOP ARTIST: "+data.TopArtists[0].Title, m3.BodyLarge, 0.9)
+				label("TOP ARTIST: "+data.TopArtists[0].Title, m3.BodyLarge, 0.95)
 			}
-			label("TOTAL MINUTES: "+strconv.Itoa(data.TotalMinutes), m3.BodyLarge, 0.9)
-			label("Canzoni: "+strconv.Itoa(data.UniqueSongs), m3.BodyLarge, 0.9)
+			label("TOTAL MINUTES: "+strconv.Itoa(data.TotalMinutes), m3.BodyLarge, 0.95)
+			label("Canzoni: "+strconv.Itoa(data.UniqueSongs), m3.BodyLarge, 0.95)
 		})
 	}
 }

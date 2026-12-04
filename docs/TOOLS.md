@@ -15,7 +15,9 @@ is back repeats the setup.
 
 The first playback attempt waits for the setup to finish, so a fresh install no
 longer fails with "Playing needs ffmpeg and yt-dlp" just because the download
-is still in progress.
+is still in progress. Tool lookup also checks the private tools folder
+directly, so tools downloaded by an earlier launch are found even though
+Windows does not keep environment changes between processes.
 
 On Windows every child process (`ffmpeg`, `yt-dlp`, the JS runtime, `adb` and
 `taskkill`) is started with `CREATE_NO_WINDOW`. No console or terminal is

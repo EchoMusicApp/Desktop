@@ -1,6 +1,7 @@
 package autoeq
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -17,6 +18,9 @@ not a profile
 	if profiles[0].Name != "AKG K420" || profiles[0].Source != "oratory1990" ||
 		profiles[0].Target != "over-ear" {
 		t.Fatalf("first profile = %+v", profiles[0])
+	}
+	if !strings.HasSuffix(profiles[0].RawURL, "AKG%20K420%20ParametricEQ.txt") {
+		t.Fatalf("raw URL = %q", profiles[0].RawURL)
 	}
 	if profiles[1].Name != "Some Headphones (Special)" || profiles[1].Source != "Rtings" {
 		t.Fatalf("second profile = %+v", profiles[1])
@@ -58,6 +62,16 @@ func TestPresets(t *testing.T) {
 				t.Fatalf("%s has gain %f", preset.Name, gain)
 			}
 		}
+	}
+}
+
+func TestGainsFromText(t *testing.T) {
+	gains, err := gainsFromText("Filter 1: ON PK Fc 100 Hz Gain 3 dB Q 1.0\n")
+	if err != nil || gains[2] != 3 {
+		t.Fatalf("gains = %v, err = %v", gains, err)
+	}
+	if _, err := gainsFromText("Preamp: 0 dB\n"); err == nil {
+		t.Fatal("a profile without gains was accepted")
 	}
 }
 

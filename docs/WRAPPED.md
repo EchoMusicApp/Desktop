@@ -9,6 +9,10 @@ horizons explored, top track with a replay button, heavy rotation (top five
 songs), top artist, creator circle (top five artists), listening persona and a
 closing recap.
 
+Every story is drawn inside a rounded, elevated card with large typography,
+stat pills and proportional bars for the rankings and the persona axes, so the
+stories read as a designed recap instead of plain text.
+
 Stories advance automatically every 8.5 seconds; the Back, Pause and Next
 buttons give manual control. The period selector switches between this year,
 last year and all time, and now filters by calendar year instead of only

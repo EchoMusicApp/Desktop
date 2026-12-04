@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -87,9 +88,12 @@ func ParseIndex(markdown string) []Profile {
 			source = path[:slash]
 		}
 		source = strings.ReplaceAll(source, "%20", " ")
+		// AutoEq names the file "<profile> ParametricEQ.txt", not simply
+		// ParametricEQ.txt. Using the bare name caused HTTP 404 on apply.
+		fileName := url.PathEscape(name) + "%20ParametricEQ.txt"
 		profiles = append(profiles, Profile{
 			Name: name, Path: path, Author: author, Target: target,
-			Source: source, RawURL: rawBase + path + "/ParametricEQ.txt",
+			Source: source, RawURL: rawBase + path + "/" + fileName,
 		})
 	}
 	return profiles
@@ -215,26 +219,51 @@ func (s *Service) Search(query string, limit int) []Profile {
 
 // FetchGains downloads and converts a profile. An all-zero result is an error.
 func (s *Service) FetchGains(ctx context.Context, profile Profile) ([]float64, error) {
-	if profile.RawURL == "" {
-		return nil, errors.New("autoeq: profile has no URL")
+	if profile.Path == "" {
+		return nil, errors.New("autoeq: profile has no path")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, profile.RawURL, nil)
-	if err != nil {
+	urls := []string{profile.RawURL, rawBase + profile.Path + "/ParametricEQ.txt"}
+	for _, address := range urls {
+		if address == "" {
+			continue
+		}
+		body, status, err := s.fetchText(ctx, address)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			continue
+		}
+		return gainsFromText(body)
+	}
+	// Older measurements name the file differently; ask GitHub which file
+	// actually exists in the profile directory instead of guessing more names.
+	api := "https://api.github.com/repos/jaakkopasanen/AutoEq/contents/results/" + profile.Path
+	body, status, err := s.fetchText(ctx, api)
+	if err != nil || status != http.StatusOK {
+		return nil, fmt.Errorf("autoeq: profile HTTP %d", status)
+	}
+	var files []struct {
+		Name        string `json:"name"`
+		DownloadURL string `json:"download_url"`
+	}
+	if err := json.Unmarshal([]byte(body), &files); err != nil {
 		return nil, err
 	}
-	response, err := s.client.Do(request)
-	if err != nil {
-		return nil, err
+	for _, file := range files {
+		if !strings.Contains(file.Name, "ParametricEQ") || !strings.HasSuffix(file.Name, ".txt") {
+			continue
+		}
+		text, status, err := s.fetchText(ctx, file.DownloadURL)
+		if err == nil && status == http.StatusOK {
+			return gainsFromText(text)
+		}
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("autoeq: profile HTTP %d", response.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	gains := ParseProfile(string(body))
+	return nil, errors.New("autoeq: no parametric EQ file for this profile")
+}
+
+func gainsFromText(text string) ([]float64, error) {
+	gains := ParseProfile(text)
 	nonZero := false
 	for _, gain := range gains {
 		if gain != 0 {
@@ -246,4 +275,22 @@ func (s *Service) FetchGains(ctx context.Context, profile Profile) ([]float64, e
 		return nil, errors.New("autoeq: profile has no gains")
 	}
 	return gains, nil
+}
+
+func (s *Service) fetchText(ctx context.Context, address string) (string, int, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	response, err := s.client.Do(request)
+	if err != nil {
+		return "", 0, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return "", response.StatusCode, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	return string(data), response.StatusCode, err
 }
