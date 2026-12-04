@@ -128,22 +128,23 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 		if err := a.player.SetSpeed(ctx, speed); err != nil {
 			return resolvedAudio{}, err
 		}
-		var fresh youtube.Loudness
-		var freshOK bool
-		if loudnessClient != nil {
-			wait, cancel := context.WithTimeout(ctx, loudnessWait)
-			value, err := loudnessClient.Loudness(wait, item.VideoID)
-			cancel()
-			if err != nil {
-				log.Printf("playback: loudness unavailable video_id=%s: %v", item.VideoID, err)
-			} else {
-				known, knownOK = value, true
-				fresh, freshOK = value, true
-			}
+		// Loudness must never hold playback back: use what is already cached
+		// and fetch a missing value in the background, then re-apply it.
+		if loudnessClient != nil && !knownOK {
+			go func() {
+				wait, cancel := context.WithTimeout(context.Background(), loudnessWait)
+				defer cancel()
+				value, err := loudnessClient.Loudness(wait, item.VideoID)
+				if err != nil {
+					log.Printf("playback: loudness unavailable video_id=%s: %v", item.VideoID, err)
+					return
+				}
+				a.loudnessMap.Put(item.VideoID, value)
+				a.update(a.applyLoudness)
+			}()
 		}
 		a.player.SetVolume(playbackVolume(volume, known.LoudnessDB, knownOK && normalize, logarithmic))
 		found, err := findAudio(ctx, streams, item, local, cache)
-		found.loudness, found.loudnessOK = fresh, freshOK
 		if err != nil || ctx.Err() != nil {
 			return found, err
 		}
