@@ -1,7 +1,7 @@
 From 870c200bb24a2dfae28ad65bc9080c67e6921f8b Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sun, 29 Nov 2026 16:35:31 +0100
-Subject: [PATCH 16/28] feat(cast,flac): port Monochrome FLAC source and CastV2
+Subject: [PATCH 16/30] feat(cast,flac): port Monochrome FLAC source and CastV2
  handoff
 
 ---

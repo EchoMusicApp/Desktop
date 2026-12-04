@@ -1,7 +1,7 @@
 From 1a58b304ebecfaef5f34e94cd67c8280aa31566d Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sat, 28 Nov 2026 12:04:52 +0100
-Subject: [PATCH 07/28] build(windows): document GUI subsystem flag to avoid
+Subject: [PATCH 07/30] build(windows): document GUI subsystem flag to avoid
  console window
 
 ---

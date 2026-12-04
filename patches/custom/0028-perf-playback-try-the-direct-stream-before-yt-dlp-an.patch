@@ -1,7 +1,7 @@
 From 8a8445a8ee29b479bfb77e7e05a94bc00cebc567 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 4 Dec 2026 11:42:28 +0100
-Subject: [PATCH 28/28] perf(playback): try the direct stream before yt-dlp and
+Subject: [PATCH 28/30] perf(playback): try the direct stream before yt-dlp and
  skip tool waits when ready
 
 ---
