@@ -38,6 +38,16 @@ func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces
 			}
 		}
 		if cookie := auth.get(); cookie != "" {
+			// Try the anonymous player request first: it resolves most public
+			// tracks in about a second. Only songs that need the signed-in
+			// account go through yt-dlp, which takes several seconds to start.
+			fast, cancel := context.WithTimeout(ctx, 4*time.Second)
+			url, total, err := client.AudioStream(fast, videoID)
+			cancel()
+			if err == nil {
+				trace.Source, trace.URL = "YouTube player request", url
+				return url, total, nil
+			}
 			trace.Source, trace.Signed = "yt-dlp", true
 			url, total, run, err := ytdlp.Resolve(ctx, videoID, cookie)
 			trace.Run, trace.URL = run, url

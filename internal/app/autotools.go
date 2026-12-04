@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/autotools"
+	"github.com/EchoMusicApp/Echo-Music/internal/proc"
 )
 
 const toolsWaitLimit = 90 * time.Second
@@ -53,6 +54,11 @@ func (a *app) signalToolsReady() {
 // waitForTools keeps the first playback attempt from failing while ffmpeg or
 // yt-dlp are still being downloaded on a fresh install.
 func (a *app) waitForTools(ctx context.Context) error {
+	// Already installed (possibly by an earlier launch): no need to wait
+	// for the setup goroutine to report back.
+	if _, err := proc.Tool("yt-dlp"); err == nil {
+		return nil
+	}
 	if a.toolsReady == nil {
 		return nil
 	}
