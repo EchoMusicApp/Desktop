@@ -1,0 +1,59 @@
+From 8a8445a8ee29b479bfb77e7e05a94bc00cebc567 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Fri, 4 Dec 2026 11:42:28 +0100
+Subject: [PATCH 28/28] perf(playback): try the direct stream before yt-dlp and
+ skip tool waits when ready
+
+---
+ internal/app/autotools.go |  6 ++++++
+ internal/app/stream.go    | 10 ++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/internal/app/autotools.go b/internal/app/autotools.go
+index 463a2d2..1d5c36b 100644
+--- a/internal/app/autotools.go
++++ b/internal/app/autotools.go
+@@ -7,6 +7,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/autotools"
++	"github.com/EchoMusicApp/Echo-Music/internal/proc"
+ )
+ 
+ const toolsWaitLimit = 90 * time.Second
+@@ -53,6 +54,11 @@ func (a *app) signalToolsReady() {
+ // waitForTools keeps the first playback attempt from failing while ffmpeg or
+ // yt-dlp are still being downloaded on a fresh install.
+ func (a *app) waitForTools(ctx context.Context) error {
++	// Already installed (possibly by an earlier launch): no need to wait
++	// for the setup goroutine to report back.
++	if _, err := proc.Tool("yt-dlp"); err == nil {
++		return nil
++	}
+ 	if a.toolsReady == nil {
+ 		return nil
+ 	}
+diff --git a/internal/app/stream.go b/internal/app/stream.go
+index 8b77f55..2c87972 100644
+--- a/internal/app/stream.go
++++ b/internal/app/stream.go
+@@ -38,6 +38,16 @@ func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces
+ 			}
+ 		}
+ 		if cookie := auth.get(); cookie != "" {
++			// Try the anonymous player request first: it resolves most public
++			// tracks in about a second. Only songs that need the signed-in
++			// account go through yt-dlp, which takes several seconds to start.
++			fast, cancel := context.WithTimeout(ctx, 4*time.Second)
++			url, total, err := client.AudioStream(fast, videoID)
++			cancel()
++			if err == nil {
++				trace.Source, trace.URL = "YouTube player request", url
++				return url, total, nil
++			}
+ 			trace.Source, trace.Signed = "yt-dlp", true
+ 			url, total, run, err := ytdlp.Resolve(ctx, videoID, cookie)
+ 			trace.Run, trace.URL = run, url
+-- 
+2.56.0.windows.2
+

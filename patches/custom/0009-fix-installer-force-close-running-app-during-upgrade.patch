@@ -1,7 +1,7 @@
 From 22f266bddef06d5d027d788f2a9f282c10fa921f Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sat, 28 Nov 2026 13:27:01 +0100
-Subject: [PATCH 09/26] fix(installer): force close running app during upgrade
+Subject: [PATCH 09/28] fix(installer): force close running app during upgrade
 
 ---
  installer/EchoMusicDesktop.iss | 2 ++
