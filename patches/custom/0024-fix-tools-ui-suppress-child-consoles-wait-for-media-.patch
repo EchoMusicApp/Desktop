@@ -1,0 +1,603 @@
+From cf9debd1c8a3fac4ed5d146efa5027cf681ad3ee Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Fri, 4 Dec 2026 10:56:17 +0100
+Subject: [PATCH 24/24] fix(tools,ui): suppress child consoles, wait for media
+ tools, add More menu
+
+---
+ docs/RECOGNITION.md                 |  7 ++--
+ docs/TOOLS.md                       |  8 +++++
+ docs/WRAPPED.md                     |  9 ++---
+ internal/app/BUILD.bazel            |  2 ++
+ internal/app/app.go                 |  9 +++--
+ internal/app/autotools.go           | 36 ++++++++++++++++++++
+ internal/app/extras.go              | 52 +++++++++++++++++++++++++++++
+ internal/app/extras_test.go         | 24 +++++++++++++
+ internal/app/recognition.go         | 12 +++++--
+ internal/app/routes.go              |  6 ++++
+ internal/app/routes_test.go         |  2 +-
+ internal/app/stream.go              |  3 ++
+ internal/app/wrapped.go             | 48 ++++++++++++++++++++------
+ internal/app/wrapped_test.go        |  1 +
+ internal/lansync/BUILD.bazel        |  1 +
+ internal/lansync/server.go          |  8 +++--
+ internal/player/window_windows.go   |  5 +++
+ internal/proc/proc_windows.go       |  6 ++++
+ internal/recognition/recognition.go |  2 +-
+ 19 files changed, 214 insertions(+), 27 deletions(-)
+ create mode 100644 internal/app/extras.go
+ create mode 100644 internal/app/extras_test.go
+
+diff --git a/docs/RECOGNITION.md b/docs/RECOGNITION.md
+index a25a2df..f3b5dff 100644
+--- a/docs/RECOGNITION.md
++++ b/docs/RECOGNITION.md
+@@ -4,7 +4,8 @@ Echo Find identifies music playing around you using only the songs already on
+ this device. There is no account, no external recognition service and no audio
+ upload.
+ 
+-Open it from **Settings → Storage and privacy → Echo Find**.
++Open it from the **More** item in the side rail, or from
++**Settings → Storage and privacy → Echo Find**.
+ 
+ ## How it works
+ 
+@@ -32,5 +33,7 @@ landmarks.
+ - Microphone access is governed by the operating system; no permission dialog
+   is shown by the app itself.
+ - Indexing a large library takes time and disk space; progress is shown while
+-  it runs.
++  it runs and the buttons are disabled until it finishes.
++- Indexing and recognition wait for the media tools to be ready, so a fresh
++  install does not fail with a missing-ffmpeg error.
+ - The match score is informational; similar songs can share landmarks.
+diff --git a/docs/TOOLS.md b/docs/TOOLS.md
+index 38f28f3..faf49a4 100644
+--- a/docs/TOOLS.md
++++ b/docs/TOOLS.md
+@@ -12,3 +12,11 @@ automatically.
+ 
+ Download failures are reported as a notice; retrying a track after the network
+ is back repeats the setup.
++
++The first playback attempt waits for the setup to finish, so a fresh install no
++longer fails with "Playing needs ffmpeg and yt-dlp" just because the download
++is still in progress.
++
++On Windows every child process (`ffmpeg`, `yt-dlp`, the JS runtime, `adb` and
++`taskkill`) is started with `CREATE_NO_WINDOW`. No console or terminal is
++created behind the GUI app.
+diff --git a/docs/WRAPPED.md b/docs/WRAPPED.md
+index ddb0fbd..a6711b1 100644
+--- a/docs/WRAPPED.md
++++ b/docs/WRAPPED.md
+@@ -1,8 +1,8 @@
+ # Wrapped
+ 
+ Wrapped turns the listening history stored on this device into nine
+-Spotify-style stories. Open it from **Settings → Storage and privacy →
+-Wrapped**.
++Spotify-style stories. Open it from the **More** item in the side rail, or
++from **Settings → Storage and privacy → Wrapped**.
+ 
+ The stories are: intro with minute/song/artist totals, total listening time,
+ horizons explored, top track with a replay button, heavy rotation (top five
+@@ -10,8 +10,9 @@ songs), top artist, creator circle (top five artists), listening persona and a
+ closing recap.
+ 
+ Stories advance automatically every 8.5 seconds; the Back, Pause and Next
+-buttons give manual control. The period selector switches between this year
+-and all time.
++buttons give manual control. The period selector switches between this year,
++last year and all time, and now filters by calendar year instead of only
++changing the label.
+ 
+ ## How it works
+ 
+diff --git a/internal/app/BUILD.bazel b/internal/app/BUILD.bazel
+index 4d1e076..c253f88 100644
+--- a/internal/app/BUILD.bazel
++++ b/internal/app/BUILD.bazel
+@@ -18,6 +18,7 @@ go_library(
+         "downloads.go",
+         "episodes.go",
+         "eq.go",
++        "extras.go",
+         "flac.go",
+         "hero.go",
+         "historysettings.go",
+@@ -136,6 +137,7 @@ go_test(
+         "comments_test.go",
+         "downloads_test.go",
+         "eq_test.go",
++        "extras_test.go",
+         "flac_test.go",
+         "harness_test.go",
+         "integration_test.go",
+diff --git a/internal/app/app.go b/internal/app/app.go
+index 112efdb..8a47935 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -210,6 +210,7 @@ type app struct {
+ 	toolsLoaded        bool
+ 	toolsLookup        task
+ 	toolsStatus        string
++	toolsReady         chan struct{}
+ 
+ 	eqApplied  [player.EQBandCount]float64
+ 	eqDebounce task
+@@ -233,9 +234,11 @@ type app struct {
+ 	monochrome  *monochrome.Service
+ 
+ 	// Wrapped stories built from local listening history.
+-	wrappedSlide     int
+-	wrappedPaused    bool
+-	wrappedRangeDays int
++	wrappedSlide  int
++	wrappedPaused bool
++	// 0 = this year, 1 = last year, 2 = all time.
++	wrappedRange  int
++	wrappedNextAt time.Time
+ 
+ 	// YouTube comments for the current song.
+ 	commentsOpen  bool
+diff --git a/internal/app/autotools.go b/internal/app/autotools.go
+index 3610a22..463a2d2 100644
+--- a/internal/app/autotools.go
++++ b/internal/app/autotools.go
+@@ -2,20 +2,29 @@ package app
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"path/filepath"
++	"time"
+ 
+ 	"github.com/EchoMusicApp/Echo-Music/internal/autotools"
+ )
+ 
++const toolsWaitLimit = 90 * time.Second
++
+ // setupMediaTools downloads ffmpeg, yt-dlp and the JS runtime once when they
+ // are not already on PATH, so playback works out of the box in minimal builds.
+ func (a *app) setupMediaTools() {
++	if a.toolsReady == nil {
++		a.toolsReady = make(chan struct{})
++	}
+ 	root := a.stemsCacheRoot()
+ 	if root == "" {
++		a.signalToolsReady()
+ 		return
+ 	}
+ 	dir := filepath.Join(root, "Echo Music Tools")
+ 	a.run(func() {
++		defer a.signalToolsReady()
+ 		err := autotools.Ensure(context.Background(), dir, func(text string) {
+ 			a.update(func() { a.toolsStatus = text })
+ 		})
+@@ -29,3 +38,30 @@ func (a *app) setupMediaTools() {
+ 		})
+ 	})
+ }
++
++func (a *app) signalToolsReady() {
++	if a.toolsReady == nil {
++		return
++	}
++	select {
++	case <-a.toolsReady:
++	default:
++		close(a.toolsReady)
++	}
++}
++
++// waitForTools keeps the first playback attempt from failing while ffmpeg or
++// yt-dlp are still being downloaded on a fresh install.
++func (a *app) waitForTools(ctx context.Context) error {
++	if a.toolsReady == nil {
++		return nil
++	}
++	select {
++	case <-a.toolsReady:
++		return nil
++	case <-ctx.Done():
++		return ctx.Err()
++	case <-time.After(toolsWaitLimit):
++		return errors.New("media tools are still being prepared; try playing again in a moment")
++	}
++}
+diff --git a/internal/app/extras.go b/internal/app/extras.go
+new file mode 100644
+index 0000000..aaa6991
+--- /dev/null
++++ b/internal/app/extras.go
+@@ -0,0 +1,52 @@
++package app
++
++import (
++	"github.com/egoist/mygo/ui"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/m3"
++)
++
++type extraCard struct {
++	title, body string
++	icon        *ui.SVG
++	key         string
++	route       routeID
++}
++
++// extrasPage is the single entry point for the optional features: a small
++// grid of cards instead of burying them in the settings search.
++func (a *app) extrasPage(c *ui.Context) {
++	sc := m3.Of(c).Scheme
++	cards := []extraCard{
++		{"Wrapped", "Your listening year in nine stories.", m3.IconTrending, "extra-wrapped", routeWrapped},
++		{"Echo Find", "Identify a song playing around you, offline.", m3.IconSearch, "extra-recognition", routeRecognition},
++		{"AutoEq", "Measured headphone corrections for the equaliser.", m3.IconAutoAwesome, "extra-autoeq", routeAutoEQ},
++		{"Google Cast", "Play on a Chromecast or Cast TV on your network.", m3.IconComputer, "extra-cast", routeCast},
++		{"Listening stats", "Plays per day, top tracks and artists.", m3.IconHistory, "extra-stats", routeStats},
++	}
++	ui.Scroll(c).Grow(1).TrackScroll(a.page.scroll).Children(func() {
++		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {
++			ui.Column(c).FillWidth().MaxWidth(900).Gap(20).Children(func() {
++				ui.Column(c).Gap(6).Children(func() {
++					m3.Text(c, m3.TitleLarge, "More").TextColor(sc.OnSurface)
++					m3.Text(c, m3.BodyMedium, "Optional features that do not fit in the main navigation.").TextColor(sc.OnSurfaceVariant)
++				})
++				ui.Row(c).Gap(16).Wrap().Children(func() {
++					for _, card := range cards {
++						card := card
++						ui.Column(c).Width(260).Gap(10).Padding(20).Children(func() {
++							ui.Icon(c, card.icon).Size(28, 28)
++							m3.Text(c, m3.TitleMedium, card.title).TextColor(sc.OnSurface)
++							m3.Text(c, m3.BodySmall, card.body).TextColor(sc.OnSurfaceVariant)
++							if m3.Button(c, m3.ButtonSpec{
++								Label: "Open", Kind: m3.Tonal, Size: m3.Small40, Key: card.key,
++							}).Clicked() {
++								a.navigate(card.route)
++							}
++						})
++					}
++				})
++			})
++		})
++	})
++}
+diff --git a/internal/app/extras_test.go b/internal/app/extras_test.go
+new file mode 100644
+index 0000000..aa14a3a
+--- /dev/null
++++ b/internal/app/extras_test.go
+@@ -0,0 +1,24 @@
++package app
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/ui"
++)
++
++func TestMoreMenuOpensAndNavigates(t *testing.T) {
++	a := newTestApp(t)
++	a.router.Push("/extras")
++	tt := ui.NewTester(a.view, 1000, 900)
++	tt.Frame()
++	if !tt.HasText("Wrapped") || !tt.HasText("Echo Find") {
++		t.Fatal("More menu did not show the feature cards")
++	}
++	if err := tt.Click("Open"); err != nil {
++		t.Fatal(err)
++	}
++	tt.Frame()
++	if a.router.Path() == "/extras" {
++		t.Fatal("the card did not navigate away from the More menu")
++	}
++}
+diff --git a/internal/app/recognition.go b/internal/app/recognition.go
+index 180dbae..9d18d94 100644
+--- a/internal/app/recognition.go
++++ b/internal/app/recognition.go
+@@ -29,6 +29,9 @@ func (a *app) indexRecognitionLibrary() {
+ 	a.recognitionStatus = "Indexing your music library…"
+ 	startProgress(a, &a.recognitionTask, noTimeout,
+ 		func(ctx context.Context, progress func(func())) (int, error) {
++			if err := a.waitForTools(ctx); err != nil {
++				return 0, err
++			}
+ 			return a.recognitionSvc.IndexLibrary(ctx, recognition.DefaultLibraryDir(),
+ 				func(done, total int) {
+ 					progress(func() {
+@@ -60,6 +63,9 @@ func (a *app) recognizeSong() {
+ 	a.recognitionHit = nil
+ 	startTask(a, &a.recognitionTask, noTimeout,
+ 		func(ctx context.Context) (*recognition.Hit, error) {
++			if err := a.waitForTools(ctx); err != nil {
++				return nil, err
++			}
+ 			return a.recognitionSvc.Recognize(ctx)
+ 		},
+ 		func(hit *recognition.Hit, err error) {
+@@ -104,18 +110,20 @@ func (a *app) recognitionPage(c *ui.Context) {
+ 					m3.Text(c, m3.TitleLarge, "Echo Find").TextColor(m3.Of(c).Scheme.OnSurface)
+ 					m3.Text(c, m3.BodyMedium, "Offline recognition over the music on this device. Record a few seconds and find the matching song in your indexed library.").TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
+ 				})
++				busy := a.recognitionTask.busy()
+ 				ui.Row(c).Gap(12).Wrap().Children(func() {
+ 					if m3.Button(c, m3.ButtonSpec{
+-						Label: "Index music library", Kind: m3.Tonal, Size: m3.Small40, Key: "rec-index",
++						Label: "Index music library", Kind: m3.Tonal, Size: m3.Small40, Key: "rec-index", Disabled: busy,
+ 					}).Clicked() {
+ 						a.indexRecognitionLibrary()
+ 					}
+ 					if m3.Button(c, m3.ButtonSpec{
+-						Label: "Recognize song", Kind: m3.Filled, Size: m3.Small40, Key: "rec-listen",
++						Label: "Recognize song", Kind: m3.Filled, Size: m3.Small40, Key: "rec-listen", Disabled: busy,
+ 					}).Clicked() {
+ 						a.recognizeSong()
+ 					}
+ 				})
++				m3.Text(c, m3.BodySmall, "Indexed folder: "+recognition.DefaultLibraryDir()).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
+ 				if a.recognitionStatus != "" {
+ 					m3.Text(c, m3.BodyMedium, a.recognitionStatus).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
+ 				}
+diff --git a/internal/app/routes.go b/internal/app/routes.go
+index 336f422..af09e51 100644
+--- a/internal/app/routes.go
++++ b/internal/app/routes.go
+@@ -33,6 +33,7 @@ const (
+ 	routeAutoEQ
+ 	routeWrapped
+ 	routeCast
++	routeExtras
+ )
+ 
+ type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
+@@ -139,6 +140,11 @@ func appRoutes() []route {
+ 			id: routeCast, pattern: "/cast", title: "Google Cast", heading: heading("Google Cast"), nav: routeSettings, appOwned: true,
+ 			view: (*app).castPage,
+ 		},
++		{
++			id: routeExtras, pattern: "/extras", title: "More", heading: heading("More"), nav: routeExtras, appOwned: true,
++			rail: &railEntry{label: "More", icon: m3.IconMore, filled: m3.IconMore, footer: true},
++			view: (*app).extrasPage,
++		},
+ 		{
+ 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,
+ 			load: func(ctx context.Context, c *youtube.Client, id string, _ func(*youtube.BrowseResult)) (*youtube.BrowseResult, error) {
+diff --git a/internal/app/routes_test.go b/internal/app/routes_test.go
+index 14c62b6..30a5267 100644
+--- a/internal/app/routes_test.go
++++ b/internal/app/routes_test.go
+@@ -29,7 +29,7 @@ func TestRouteTableIsComplete(t *testing.T) {
+ 			t.Errorf("%s leads to %s with id %q", r.path(id), got.pattern, gotID)
+ 		}
+ 	}
+-	for id := routeNotFound + 1; id <= routeCast; id++ {
++	for id := routeNotFound + 1; id <= routeExtras; id++ {
+ 		if !seen[id] {
+ 			t.Errorf("route %d has no entry in routes", id)
+ 		}
+diff --git a/internal/app/stream.go b/internal/app/stream.go
+index f140cb1..8b77f55 100644
+--- a/internal/app/stream.go
++++ b/internal/app/stream.go
+@@ -110,6 +110,9 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
+ 	local := a.downloaded(item.VideoID)
+ 	log.Printf("playback: resolving video_id=%s", item.VideoID)
+ 	startTask(a, &a.stream, audio.ResolveTimeout, func(ctx context.Context) (resolvedAudio, error) {
++		if err := a.waitForTools(ctx); err != nil {
++			return resolvedAudio{}, err
++		}
+ 		a.stopStemMixer(false)
+ 		a.player.Stop()
+ 		if err := a.player.SetSpeed(ctx, speed); err != nil {
+diff --git a/internal/app/wrapped.go b/internal/app/wrapped.go
+index c6575dc..456750e 100644
+--- a/internal/app/wrapped.go
++++ b/internal/app/wrapped.go
+@@ -8,6 +8,7 @@ import (
+ 
+ 	"github.com/egoist/mygo/ui"
+ 
++	"github.com/EchoMusicApp/Echo-Music/internal/history"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/wrapped"
+ 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+@@ -24,10 +25,19 @@ var wrappedThemes = []ui.Color{
+ func (a *app) wrappedPage(c *ui.Context) {
+ 	a.loadHistory()
+ 	now := c.Now()
+-	data := wrapped.Build(a.history, now, a.wrappedRangeDays)
++	entries := wrappedEntries(a.history, now, a.wrappedRange)
++	data := wrapped.Build(entries, now, -1)
+ 	theme := wrappedThemes[a.wrappedSlide%len(wrappedThemes)]
++	// mygo's After only schedules a repaint; the slide itself must be
++	// advanced here, otherwise the stories never move on their own.
+ 	if !a.wrappedPaused && a.wrappedSlide < 8 {
+-		c.After(wrappedSlideDuration)
++		if a.wrappedNextAt.IsZero() || now.After(a.wrappedNextAt) {
++			a.wrappedSlide++
++			a.wrappedNextAt = now.Add(wrappedSlideDuration)
++		}
++		c.After(time.Until(a.wrappedNextAt))
++	} else {
++		a.wrappedNextAt = time.Time{}
+ 	}
+ 
+ 	ui.Box(c.Key("wrapped-bg")).Absolute().Fill().PassThrough().Background(theme)
+@@ -37,17 +47,11 @@ func (a *app) wrappedPage(c *ui.Context) {
+ 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+ 					m3.Text(c, m3.LabelMedium, fmt.Sprintf("YOUR %d WRAPPED", data.Year)).TextColor(ui.RGB(255, 255, 255).Alpha(0.8)).Grow(1)
+ 					labels := []string{"This year", "Last year", "All time"}
+-					picked := 0
+-					if a.wrappedRangeDays < 0 {
+-						picked = 2
+-					}
++					picked := a.wrappedRange
+ 					if m3.ButtonGroup(c, "wrapped-range", &picked, labels, nil) {
+-						if picked == 2 {
+-							a.wrappedRangeDays = -1
+-						} else {
+-							a.wrappedRangeDays = 365
+-						}
++						a.wrappedRange = picked
+ 						a.wrappedSlide = 0
++						a.wrappedNextAt = time.Time{}
+ 					}
+ 				})
+ 				ui.Row(c).Gap(4).Children(func() {
+@@ -65,12 +69,15 @@ func (a *app) wrappedPage(c *ui.Context) {
+ 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+ 					if m3.Button(c, m3.ButtonSpec{Label: "Back", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-back"}).Clicked() {
+ 						a.wrappedSlide = max(0, a.wrappedSlide-1)
++						a.wrappedNextAt = time.Time{}
+ 					}
+ 					if m3.Button(c, m3.ButtonSpec{Label: "Pause", Kind: m3.Tonal, Size: m3.Small40, Toggle: true, Selected: a.wrappedPaused, Key: "wrapped-pause"}).Clicked() {
+ 						a.wrappedPaused = !a.wrappedPaused
++						a.wrappedNextAt = time.Time{}
+ 					}
+ 					if m3.Button(c, m3.ButtonSpec{Label: "Next", Kind: m3.Filled, Size: m3.Small40, Key: "wrapped-next"}).Clicked() {
+ 						a.wrappedSlide = min(8, a.wrappedSlide+1)
++						a.wrappedNextAt = time.Time{}
+ 					}
+ 				})
+ 			})
+@@ -78,6 +85,25 @@ func (a *app) wrappedPage(c *ui.Context) {
+ 	})
+ }
+ 
++// wrappedEntries filters the local history by calendar year. The old
++// "Last year" button only changed a label, which is fixed here.
++func wrappedEntries(entries []history.Entry, now time.Time, selected int) []history.Entry {
++	if selected == 2 {
++		return entries
++	}
++	year := now.Year()
++	if selected == 1 {
++		year--
++	}
++	result := make([]history.Entry, 0, len(entries))
++	for _, entry := range entries {
++		if entry.PlayedAt.Year() == year {
++			result = append(result, entry)
++		}
++	}
++	return result
++}
++
+ func (a *app) wrappedSlideView(c *ui.Context, data wrapped.Data) {
+ 	white := ui.RGB(255, 255, 255)
+ 	column := func(children func()) {
+diff --git a/internal/app/wrapped_test.go b/internal/app/wrapped_test.go
+index bf179f6..ae34eb0 100644
+--- a/internal/app/wrapped_test.go
++++ b/internal/app/wrapped_test.go
+@@ -15,6 +15,7 @@ func TestWrappedPageShowsStories(t *testing.T) {
+ 	a.history = []history.Entry{
+ 		{VideoID: "a", Title: "Song A", Artist: "Artist A", PlayedAt: time.Now(), Duration: 3 * time.Minute},
+ 	}
++	a.wrappedPaused = true
+ 	a.router.Push("/wrapped")
+ 	tt := ui.NewTester(a.view, 900, 900)
+ 	tt.Frame()
+diff --git a/internal/lansync/BUILD.bazel b/internal/lansync/BUILD.bazel
+index 4ee125f..0e21cf9 100644
+--- a/internal/lansync/BUILD.bazel
++++ b/internal/lansync/BUILD.bazel
+@@ -10,6 +10,7 @@ go_library(
+     ],
+     importpath = "github.com/EchoMusicApp/Echo-Music/internal/lansync",
+     visibility = ["//:__subpackages__"],
++    deps = ["//internal/proc"],
+ )
+ 
+ go_test(
+diff --git a/internal/lansync/server.go b/internal/lansync/server.go
+index d73702b..666d546 100644
+--- a/internal/lansync/server.go
++++ b/internal/lansync/server.go
+@@ -13,6 +13,8 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"sort"
++
++	"github.com/EchoMusicApp/Echo-Music/internal/proc"
+ 	"strings"
+ 	"sync"
+ 	"time"
+@@ -294,16 +296,16 @@ func (m *Manager) adbBridgeLoop(ctx context.Context, desktopPort int) {
+ 	syncTunnels := func() {
+ 		if desktopPort > 0 {
+ 			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+-			_ = exec.CommandContext(cctx, adbPath, "reverse", fmt.Sprintf("tcp:%d", desktopPort), fmt.Sprintf("tcp:%d", desktopPort)).Run()
++			_ = proc.Command(cctx, adbPath, "reverse", fmt.Sprintf("tcp:%d", desktopPort), fmt.Sprintf("tcp:%d", desktopPort)).Run()
+ 			cancel()
+ 		}
+ 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+-		_ = exec.CommandContext(cctx, adbPath, "forward", fmt.Sprintf("tcp:%d", preferredAndroidPort), fmt.Sprintf("tcp:%d", preferredAndroidPort)).Run()
++		_ = proc.Command(cctx, adbPath, "forward", fmt.Sprintf("tcp:%d", preferredAndroidPort), fmt.Sprintf("tcp:%d", preferredAndroidPort)).Run()
+ 		cancel()
+ 		for _, p := range m.Peers() {
+ 			if p.Platform == "android" && p.Port > 0 && p.Port != preferredAndroidPort {
+ 				cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+-				_ = exec.CommandContext(cctx, adbPath, "forward", fmt.Sprintf("tcp:%d", p.Port), fmt.Sprintf("tcp:%d", p.Port)).Run()
++				_ = proc.Command(cctx, adbPath, "forward", fmt.Sprintf("tcp:%d", p.Port), fmt.Sprintf("tcp:%d", p.Port)).Run()
+ 				cancel()
+ 			}
+ 		}
+diff --git a/internal/player/window_windows.go b/internal/player/window_windows.go
+index f9dd8e5..e9cedb6 100644
+--- a/internal/player/window_windows.go
++++ b/internal/player/window_windows.go
+@@ -7,9 +7,14 @@ import (
+ 	"syscall"
+ )
+ 
++const createNoWindow = 0x08000000
++
+ func hideWindow(cmd *exec.Cmd) {
+ 	if cmd.SysProcAttr == nil {
+ 		cmd.SysProcAttr = &syscall.SysProcAttr{}
+ 	}
++	// CREATE_NO_WINDOW stops a console being created for ffmpeg; HideWindow
++	// alone only hides it after creation and still flashes a terminal.
+ 	cmd.SysProcAttr.HideWindow = true
++	cmd.SysProcAttr.CreationFlags |= createNoWindow
+ }
+diff --git a/internal/proc/proc_windows.go b/internal/proc/proc_windows.go
+index ca518df..3071647 100644
+--- a/internal/proc/proc_windows.go
++++ b/internal/proc/proc_windows.go
+@@ -20,9 +20,15 @@ func hardenCommand(cmd *exec.Cmd) {
+ 	}
+ }
+ 
++const createNoWindow = 0x08000000
++
+ func hideWindow(cmd *exec.Cmd) {
+ 	if cmd.SysProcAttr == nil {
+ 		cmd.SysProcAttr = &syscall.SysProcAttr{}
+ 	}
++	// HideWindow only asks the child not to show its window. CREATE_NO_WINDOW
++	// also prevents a console from being allocated at all, which is what
++	// actually stops the terminal flashes on Windows.
+ 	cmd.SysProcAttr.HideWindow = true
++	cmd.SysProcAttr.CreationFlags |= createNoWindow
+ }
+diff --git a/internal/recognition/recognition.go b/internal/recognition/recognition.go
+index 132fbcf..77c6fba 100644
+--- a/internal/recognition/recognition.go
++++ b/internal/recognition/recognition.go
+@@ -318,7 +318,7 @@ func (s *Service) captureAudio(ctx context.Context) ([]byte, error) {
+ 	case "windows":
+ 		device := findMicrophone(ctx, ffmpeg)
+ 		if device == "" {
+-			return nil, errors.New("recognition: no microphone found")
++			return nil, errors.New("recognition: no microphone found; connect one and try again")
+ 		}
+ 		input = "-f dshow -i audio=" + device
+ 	case "darwin":
+-- 
+2.56.0.windows.2
+

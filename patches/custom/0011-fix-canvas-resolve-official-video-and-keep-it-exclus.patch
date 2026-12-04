@@ -1,7 +1,7 @@
 From cf040ec70948571e6f03792aa26ef82d5075dd24 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sun, 29 Nov 2026 15:01:39 +0100
-Subject: [PATCH 11/17] fix(canvas): resolve official video and keep it
+Subject: [PATCH 11/24] fix(canvas): resolve official video and keep it
  exclusive with stems
 
 ---

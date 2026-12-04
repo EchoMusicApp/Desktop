@@ -1,7 +1,7 @@
 From 0cf65c4d73a332269c44777a78b91fa176b6da79 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sun, 29 Nov 2026 15:36:47 +0100
-Subject: [PATCH 12/17] feat(recognition): port offline Echo Find landmark
+Subject: [PATCH 12/24] feat(recognition): port offline Echo Find landmark
  matching
 
 ---

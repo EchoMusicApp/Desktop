@@ -1,7 +1,7 @@
 From b95c59606d6eebdd1579c89cb42c6c99e48be4be Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 27 Nov 2026 22:30:04 +0100
-Subject: [PATCH 05/17] fix(stems): separate current track from the full-screen
+Subject: [PATCH 05/24] fix(stems): separate current track from the full-screen
  player
 
 ---

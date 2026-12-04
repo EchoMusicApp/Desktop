@@ -1,7 +1,7 @@
 From 1bd1f1509664409e52ea6b63ee010a436106fa23 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sun, 29 Nov 2026 15:53:00 +0100
-Subject: [PATCH 15/17] feat(wrapped): port nine-slide listening recap from
+Subject: [PATCH 15/24] feat(wrapped): port nine-slide listening recap from
  local history
 
 ---

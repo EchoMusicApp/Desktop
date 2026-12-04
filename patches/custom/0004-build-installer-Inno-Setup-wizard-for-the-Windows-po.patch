@@ -1,7 +1,7 @@
 From 50a1c474a49a3fa44d6c08d2be911e8d822b2605 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 27 Nov 2026 20:07:30 +0100
-Subject: [PATCH 04/17] build(installer): Inno Setup wizard for the Windows
+Subject: [PATCH 04/24] build(installer): Inno Setup wizard for the Windows
  port
 
 ---
