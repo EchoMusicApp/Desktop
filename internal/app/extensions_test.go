@@ -1,0 +1,143 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/EchoMusicApp/Echo-Music/internal/extensions"
+	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+)
+
+// fakeLosslessAddon serves the add-on contract with one known song.
+func fakeLosslessAddon(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/manifest.json":
+			json.NewEncoder(w).Encode(map[string]string{"id": "lossless", "name": "Lossless Test", "version": "1"})
+		case r.URL.Path == "/search":
+			json.NewEncoder(w).Encode(map[string]any{"tracks": []map[string]any{
+				{"id": "t1", "title": "Tum Hi Ho", "artist": "Arijit Singh", "duration": 262},
+			}})
+		case strings.HasPrefix(r.URL.Path, "/stream/"):
+			json.NewEncoder(w).Encode(map[string]string{"url": "https://cdn.example/t1.flac", "format": "flac", "quality": "LOSSLESS"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func waitForFrames(t *testing.T, tt *ui.Tester, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
+func TestAddingAnAddonReadsItsNameAndCanBeTurnedOffAndRemoved(t *testing.T) {
+	server := fakeLosslessAddon(t)
+	a := newTestApp(t)
+	a.router.Push("/settings")
+	tt := ui.NewTester(a.view, 1000, 4400)
+	tt.Frame()
+	if err := tt.Click("Extensions"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("No add-ons yet. Add a server below, for example your lossless-extension deployment.") {
+		t.Fatal("the empty add-on list is not explained")
+	}
+
+	if err := tt.Click("Add-on URL"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(server.URL + "/manifest.json")
+	tt.Frame()
+	if err := tt.Click("Add add-on"); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrames(t, tt, "the add-on to be added", func() bool { return len(a.settings.Addons) == 1 })
+	addon := a.settings.Addons[0]
+	if addon.Name != "Lossless Test" || addon.URL != server.URL || !addon.Enabled {
+		t.Fatalf("added %+v, want the manifest's name, the base URL and switched on", addon)
+	}
+	if !a.settings.ExtensionAudio() {
+		t.Error("extension audio is not preferred by default, as on Android")
+	}
+
+	if err := tt.Click("Use Lossless Test"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.settings.Addons[0].Enabled {
+		t.Error("the switch did not turn the add-on off")
+	}
+	if err := tt.Click("Remove Lossless Test"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.settings.Addons) != 0 {
+		t.Errorf("add-ons after removing = %+v", a.settings.Addons)
+	}
+}
+
+func TestAddingABadAddressExplainsWhatToType(t *testing.T) {
+	a := newTestApp(t)
+	a.router.Push("/settings")
+	tt := ui.NewTester(a.view, 1000, 4400)
+	tt.Frame()
+	if err := tt.Click("Extensions"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Add add-on"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.settings.Addons) != 0 || a.addons.err == "" {
+		t.Errorf("an empty address added %+v with error %q", a.settings.Addons, a.addons.err)
+	}
+}
+
+func TestPlaybackAsksAddonsFirstAndRespectsTheSwitch(t *testing.T) {
+	server := fakeLosslessAddon(t)
+	a := newTestApp(t)
+	a.settings.Addons = []extensions.Addon{{ID: "l", Name: "Lossless Test", URL: server.URL, Enabled: true}}
+	song := youtube.MusicItem{VideoID: "yt1", Title: "Tum Hi Ho", Artists: "Arijit Singh", Duration: "4:22"}
+
+	url, ok := a.extensionSource().resolve(context.Background(), song)
+	if !ok || url != "https://cdn.example/t1.flac" {
+		t.Fatalf("resolve = %q, %v; want the add-on's lossless stream", url, ok)
+	}
+
+	other := youtube.MusicItem{VideoID: "yt2", Title: "Some Other Song", Artists: "Arijit Singh"}
+	if _, ok := a.extensionSource().resolve(context.Background(), other); ok {
+		t.Error("a song the add-on does not have did not fall back to YouTube")
+	}
+
+	episode := song
+	episode.Kind = youtube.KindEpisode
+	if _, ok := a.extensionSource().resolve(context.Background(), episode); ok {
+		t.Error("a podcast episode was sent to an add-on")
+	}
+
+	off := false
+	a.settings.PreferAddons = &off
+	if _, ok := a.extensionSource().resolve(context.Background(), song); ok {
+		t.Error("add-ons were used with Prefer extension audio switched off")
+	}
+}
