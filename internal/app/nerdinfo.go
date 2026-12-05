@@ -62,6 +62,7 @@ type playingAudio struct {
 	videoID string
 	url     string
 	file    bool
+	codec   string
 }
 
 type nerdState struct{ open bool }

@@ -1,0 +1,17 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "addonstream",
+    srcs = ["addonstream.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/addonstream",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "addonstream_test",
+    srcs = [
+        "addonstream_test.go",
+        "ffmpeg_test.go",
+    ],
+    embed = [":addonstream"],
+)
