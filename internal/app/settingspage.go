@@ -393,6 +393,11 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 			})
 
 		// Right scrollable content pane with per-tab ScrollState to prevent scroll jitter
+		if len(a.settingsScrolls) < len(settingsCategories) {
+			grown := make([]ui.ScrollState, len(settingsCategories))
+			copy(grown, a.settingsScrolls)
+			a.settingsScrolls = grown
+		}
 		scrollState := &a.settingsScrolls[a.settingsTab]
 		ui.Scroll(c.Key("settings-content-" + strconv.Itoa(a.settingsTab))).Grow(1).FillHeight().MinHeight(0).TrackScroll(scrollState).Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Start).Padding(16, pageGutter, a.clearance()).Children(func() {
