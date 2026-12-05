@@ -61,9 +61,6 @@ type Settings struct {
 	Shortcuts          map[string]string `json:"shortcuts,omitempty"`
 	EQOn               bool              `json:"eqOn"`
 	EQBands            []float64         `json:"eqBands,omitempty"`
-	Addons             []Addon           `json:"addons,omitempty"`
-	PreferAddons       *bool             `json:"preferExtensionAudio,omitempty"`
-	PreferredAddonID   string            `json:"preferredAddonId,omitempty"`
 	Crossfade          bool              `json:"crossfade,omitempty"`
 	CrossfadeSeconds   int               `json:"crossfadeSeconds,omitempty"`
 	PodcastSpeed       float64           `json:"podcastSpeed,omitempty"`
@@ -79,6 +76,9 @@ type Settings struct {
 	PairedPeerID       string            `json:"pairedPeerId,omitempty"`
 	PairedPeerName     string            `json:"pairedPeerName,omitempty"`
 	PairToken          string            `json:"pairToken,omitempty"`
+	Addons             []Addon           `json:"addons,omitempty"`
+	PreferAddons       *bool             `json:"preferExtensionAudio,omitempty"`
+	PreferredAddonID   string            `json:"preferredAddonId,omitempty"`
 }
 
 type TrayMark string
