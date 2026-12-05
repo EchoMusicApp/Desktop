@@ -37,11 +37,20 @@ type Run struct {
 }
 
 func Resolve(ctx context.Context, videoID, cookie string) (string, time.Duration, Run, error) {
+	return ResolveFormat(ctx, videoID, cookie, "bestaudio")
+}
+
+// ResolveFormat is Resolve with a yt-dlp format selector, such as
+// "bestaudio[abr<=160]/bestaudio" for a capped quality.
+func ResolveFormat(ctx context.Context, videoID, cookie, format string) (string, time.Duration, Run, error) {
+	if format == "" {
+		format = "bestaudio"
+	}
 	if cookie != "" {
-		return resolveFormat(ctx, videoID, "bestaudio", false, cookie)
+		return resolveFormat(ctx, videoID, format, false, cookie)
 	}
 	const withoutSolver = true
-	streamURL, total, run, err := resolveFormat(ctx, videoID, "bestaudio", withoutSolver, "")
+	streamURL, total, run, err := resolveFormat(ctx, videoID, format, withoutSolver, "")
 	if err == nil {
 		return streamURL, total, run, nil
 	}
@@ -49,7 +58,7 @@ func Resolve(ctx context.Context, videoID, cookie string) (string, time.Duration
 		return "", 0, run, err
 	}
 	log.Printf("playback: js-less resolve failed video_id=%s, retrying with the solver: %v", videoID, err)
-	return resolveFormat(ctx, videoID, "bestaudio", false, "")
+	return resolveFormat(ctx, videoID, format, false, "")
 }
 
 func resolve(ctx context.Context, videoID string, jsless bool, cookie string) (string, time.Duration, Run, error) {

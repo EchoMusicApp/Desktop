@@ -53,11 +53,13 @@ var settingsRows = []settingsRow{
 	{key: "echo-connect", search: "echo connect lan sync pair code spotify playlists handoff remote phone", card: (*app).echoConnectCard},
 
 	{key: "h-look", heading: "Appearance and sound"},
-	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar", card: (*app).appearanceCard},
-	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser volume", card: (*app).soundCard},
+	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar codec show codec on player bitrate", card: (*app).appearanceCard},
+	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser equalizer bass treble preset volume", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
 	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
+	{key: "audio-quality", search: "audio quality streaming bitrate kbps low medium high lossless opus auto data saver loudness preset quiet normal loud aggressive", card: (*app).audioQualityCard},
+	{key: "extensions", search: "extensions extension add-on addon addons plugin plugins third party lossless flac 320kbps server source bitchord", card: (*app).extensionsCards},
 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
 
@@ -236,13 +238,22 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Playback & Sound",
-		subtitle: "Configure audio quality, crossfade, AI track filtering, loudness, and equalizer.",
+		subtitle: "Configure audio quality, loudness preset, crossfade, AI track filtering, and equalizer.",
 		icon:     m3.IconMusicNote,
 		render: func(a *app, c *ui.Context) {
 			a.playbackCard(c)
+			a.audioQualityCard(c)
 			a.soundCard(c)
 			a.crossfadeCard(c)
 			a.aiFilterCard(c)
+		},
+	},
+	{
+		title:    "Extensions",
+		subtitle: "Add third-party audio add-ons, such as lossless servers, and choose when playback uses them.",
+		icon:     m3.IconExtension,
+		render: func(a *app, c *ui.Context) {
+			a.extensionsCards(c)
 		},
 	},
 	{
@@ -502,6 +513,7 @@ func (a *app) appearanceCard(c *ui.Context) {
 				a.saveSettings()
 			}
 		})
+		a.showCodecSetting(c)
 
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Zoom", "Make everything larger or smaller.").Grow(1)
@@ -570,7 +582,6 @@ func (a *app) playbackCacheCard(c *ui.Context) {
 }
 
 func (a *app) soundCard(c *ui.Context) {
-	sc := m3.Of(c).Scheme
 	a.settingsCard(c, "Sound", m3.IconVolumeUp, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Normalize loudness", "Adjust track gain to keep songs at a more consistent volume. Requires a signed-in YouTube session.").Grow(1)
@@ -589,7 +600,7 @@ func (a *app) soundCard(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-			settingLabel(c, "Equaliser", "Shape ten bands of the sound as you adjust them, without restarting the stream.").Grow(1)
+			settingLabel(c, "Equaliser", "Shape the sound with Bass, Mid and Treble or ten bands, or pick a preset. Changes apply without restarting the stream.").Grow(1)
 			on := a.settings.EQOn
 			if m3.Switch(c, &on, "Equaliser on").Changed() {
 				a.settings.EQOn = on
@@ -597,36 +608,117 @@ func (a *app) soundCard(c *ui.Context) {
 			}
 		})
 		a.normalizeEQBands()
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			for _, preset := range eqPresets {
-				selected := slices.Equal(a.settings.EQBands, preset.bands)
-				if m3.Button(c, m3.ButtonSpec{
-					Label: preset.name, Kind: m3.Tonal, Size: m3.ExtraSmall32,
-					Toggle: true, Selected: selected, Disabled: !a.settings.EQOn, Key: "eq-preset-" + preset.name,
-				}).Clicked() {
-					copy(a.settings.EQBands, preset.bands)
-					copy(a.eqApplied[:], preset.bands)
-					a.applyEQ()
-				}
-			}
-		})
-		ui.Row(c).FillWidth().MaxWidth(640).Gap(4).Justify(ui.SpaceBetween).Children(func() {
-			for i := range player.EQBandCount {
-				ui.Column(c).Gap(6).Width(m3.MinTarget).AlignItems(ui.Center).Children(func() {
-					m3.Slider(c, &a.settings.EQBands[i], -eqBoostRangeDB, eqBoostRangeDB, m3.SliderSpec{
-						Label: eqLabels[i] + " dB", Key: "eq-" + strconv.Itoa(i),
-						Thickness: 6, Vertical: true, Disabled: !a.settings.EQOn,
-					}).Height(148).FillWidth()
-					if a.eqApplied[i] != a.settings.EQBands[i] {
-						copy(a.eqApplied[:], a.settings.EQBands)
-						a.player.SetEQ(a.eqBands())
-						a.scheduleEQ()
-					}
-					m3.Text(c, m3.LabelLarge, eqLabels[i]).TextColor(sc.OnSurfaceVariant)
-				})
-			}
-		})
+		a.eqControls(c)
 	})
+}
+
+// eqControls draws the equaliser the way the Android app lays it out: a
+// Simple/Advanced switch, the Bass/Mid/Treble or ten-band sliders, then the
+// preset groups.
+func (a *app) eqControls(c *ui.Context) {
+	sc := m3.Of(c).Scheme
+	disabled := !a.settings.EQOn
+	mode := min(max(a.settings.EQMode, eqModeSimple), eqModeAdvanced)
+	ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+		m3.Text(c, m3.LabelLarge, "Mode").TextColor(sc.OnSurfaceVariant).Grow(1)
+		if m3.ButtonGroup(c, "eq-mode", &mode, []string{"Simple", "Advanced"}, nil) {
+			a.settings.EQMode = mode
+			a.saveSettings()
+		}
+	})
+	if mode == eqModeSimple {
+		a.eqSimpleSliders(c, disabled)
+	} else {
+		a.eqBandSliders(c, disabled)
+	}
+	for _, group := range eqPresetGroups {
+		ui.Column(c).Gap(8).Children(func() {
+			m3.Text(c, m3.LabelLarge, group.title).TextColor(sc.OnSurfaceVariant)
+			ui.Row(c).Gap(8).Wrap().Children(func() {
+				for _, preset := range group.presets {
+					selected := slices.Equal(a.settings.EQBands, preset.bands)
+					if m3.Button(c, m3.ButtonSpec{
+						Label: preset.name, Kind: m3.Tonal, Size: m3.ExtraSmall32,
+						Toggle: true, Selected: selected, Disabled: disabled, Key: "eq-preset-" + preset.name,
+					}).Clicked() {
+						a.setEQBands(preset.bands, true)
+					}
+				}
+			})
+		})
+	}
+}
+
+// setEQBands replaces all ten bands. now applies and saves at once (presets);
+// otherwise the player follows live and saving waits for the drag to settle.
+func (a *app) setEQBands(bands []float64, now bool) {
+	copy(a.settings.EQBands, bands)
+	copy(a.eqApplied[:], bands)
+	if now {
+		a.applyEQ()
+		return
+	}
+	a.player.SetEQ(a.eqBands())
+	a.scheduleEQ()
+}
+
+func (a *app) eqSimpleSliders(c *ui.Context, disabled bool) {
+	sc := m3.Of(c).Scheme
+	bass, mid, treble := eqSimpleLevels(a.settings.EQBands)
+	levels := []struct {
+		label string
+		value *float64
+	}{{"Bass", &bass}, {"Mid", &mid}, {"Treble", &treble}}
+	changed := false
+	ui.Column(c).FillWidth().MaxWidth(640).Gap(4).Children(func() {
+		for _, level := range levels {
+			// A preset or the ten-band view can go past the ±10 dB here; only
+			// the drawn handle is clamped, so viewing never rewrites the bands.
+			shown := min(max(*level.value, -eqSimpleRangeDB), eqSimpleRangeDB)
+			before := shown
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+				m3.Text(c, m3.LabelLarge, level.label).TextColor(sc.OnSurfaceVariant).Width(56)
+				m3.Slider(c, &shown, -eqSimpleRangeDB, eqSimpleRangeDB, m3.SliderSpec{
+					Label: level.label, Key: "eq-simple-" + level.label, Thickness: 6, Disabled: disabled,
+				}).Grow(1)
+				m3.Text(c, m3.LabelLarge, formatDB(*level.value)).TextColor(sc.OnSurfaceVariant).Width(64)
+			})
+			if shown != before {
+				*level.value = shown
+				changed = true
+			}
+		}
+	})
+	if changed {
+		a.setEQBands(eqSimpleBands(bass, mid, treble), false)
+	}
+}
+
+func (a *app) eqBandSliders(c *ui.Context, disabled bool) {
+	sc := m3.Of(c).Scheme
+	ui.Row(c).FillWidth().MaxWidth(640).Gap(4).Justify(ui.SpaceBetween).Children(func() {
+		for i := range player.EQBandCount {
+			ui.Column(c).Gap(6).Width(m3.MinTarget).AlignItems(ui.Center).Children(func() {
+				m3.Slider(c, &a.settings.EQBands[i], -eqBoostRangeDB, eqBoostRangeDB, m3.SliderSpec{
+					Label: eqLabels[i] + " dB", Key: "eq-" + strconv.Itoa(i),
+					Thickness: 6, Vertical: true, Disabled: disabled,
+				}).Height(148).FillWidth()
+				if a.eqApplied[i] != a.settings.EQBands[i] {
+					a.setEQBands(a.settings.EQBands, false)
+				}
+				m3.Text(c, m3.LabelLarge, eqLabels[i]).TextColor(sc.OnSurfaceVariant)
+			})
+		}
+	})
+	if m3.Button(c, m3.ButtonSpec{
+		Label: "Reset", Kind: m3.Outlined, Size: m3.ExtraSmall32, Disabled: disabled, Key: "eq-reset",
+	}).Clicked() {
+		a.setEQBands(make([]float64, player.EQBandCount), true)
+	}
+}
+
+func formatDB(db float64) string {
+	return strconv.FormatFloat(db, 'f', 1, 64) + " dB"
 }
 
 func (a *app) playbackCard(c *ui.Context) {

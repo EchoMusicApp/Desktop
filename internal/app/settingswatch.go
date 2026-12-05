@@ -191,6 +191,9 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 	if s.EQOn != previous.EQOn || !slices.Equal(s.EQBands, previous.EQBands) {
 		a.loadEQ()
 	}
+	if s.AudioQuality != previous.AudioQuality || s.LoudnessPreset != previous.LoudnessPreset {
+		a.applyAudioSettings()
+	}
 	if s.Crossfade != previous.Crossfade || s.CrossfadeSeconds != previous.CrossfadeSeconds {
 		a.applyCrossfade()
 	}

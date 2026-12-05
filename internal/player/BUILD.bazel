@@ -7,6 +7,7 @@ go_library(
         "fade.go",
         "null.go",
         "player.go",
+        "readahead.go",
         "window_unix.go",
         "window_windows.go",
     ],
@@ -22,6 +23,7 @@ go_test(
         "fade_test.go",
         "integration_test.go",
         "player_test.go",
+        "readahead_test.go",
     ],
     embed = [":player"],
 )

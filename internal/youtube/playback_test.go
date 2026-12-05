@@ -47,6 +47,37 @@ func TestParseAudioStreamPicksTheBestDirectAudio(t *testing.T) {
 	}
 }
 
+func TestParseAudioStreamHonoursTheQualityCap(t *testing.T) {
+	raw := json.RawMessage(`{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+		{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130000,"url":"https://v/140","approxDurationMs":"1000"},
+		{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":148000,"url":"https://v/251","approxDurationMs":"1000"},
+		{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":260000,"url":"https://v/141","approxDurationMs":"1000"},
+		{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":70000,"url":"https://v/250","approxDurationMs":"1000"},
+		{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":58000,"url":"https://v/249","approxDurationMs":"1000"}]}}`)
+	cases := []struct {
+		name    string
+		maxKbps int
+		opus    bool
+		want    string
+	}{
+		{"no cap", 0, false, "https://v/141"},
+		{"medium", 160, false, "https://v/251"},
+		{"low", 64, false, "https://v/249"},
+		{"below everything falls back to the smallest", 10, false, "https://v/249"},
+		{"opus", 160, true, "https://v/251"},
+	}
+	for _, c := range cases {
+		if url, _, err := parseAudioStreamAt(raw, c.maxKbps, c.opus); err != nil || url != c.want {
+			t.Errorf("%s: got %q, %v; want %q", c.name, url, err, c.want)
+		}
+	}
+	aacOnly := json.RawMessage(`{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+		{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130000,"url":"https://v/140","approxDurationMs":"1000"}]}}`)
+	if url, _, err := parseAudioStreamAt(aacOnly, 160, true); err != nil || url != "https://v/140" {
+		t.Errorf("Opus with no Opus stream = %q, %v; want the AAC fallback", url, err)
+	}
+}
+
 func TestParseAudioStreamRejectsUnplayableOrCipheredResponses(t *testing.T) {
 	for _, raw := range []json.RawMessage{
 		json.RawMessage(`{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}`),
