@@ -70,6 +70,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//internal/applog",
+        "//internal/addonstream",
         "//internal/artwork",
         "//internal/audio",
         "//internal/cookies",

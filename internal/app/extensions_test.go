@@ -121,8 +121,8 @@ func TestPlaybackAsksAddonsFirstAndRespectsTheSwitch(t *testing.T) {
 	song := youtube.MusicItem{VideoID: "yt1", Title: "Tum Hi Ho", Artists: "Arijit Singh", Duration: "4:22"}
 
 	stream, ok := a.extensionSource().resolve(context.Background(), song)
-	if !ok || stream.URL != "https://cdn.example/t1.flac" {
-		t.Fatalf("resolve = %+v, %v; want the add-on's lossless stream", stream, ok)
+	if !ok || !strings.HasPrefix(stream.URL, "http://127.0.0.1:") {
+		t.Fatalf("resolve = %+v, %v; want the add-on's lossless stream, served by the local stream cache", stream, ok)
 	}
 	if got := addonCodec(stream); got != "FLAC • Lossless" {
 		t.Errorf("addonCodec = %q", got)

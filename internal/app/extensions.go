@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EchoMusicApp/Echo-Music/internal/addonstream"
 	"github.com/EchoMusicApp/Echo-Music/internal/extensions"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
@@ -25,6 +29,44 @@ const highQualityGuideURL = "https://320kbps.echomusic.fun"
 
 // addonClient is shared by playback and the settings page; tests replace it.
 var addonClient = extensions.NewClient()
+
+// addonStreams downloads add-on audio and serves it to ffmpeg locally, the
+// way ExoPlayer buffers it on Android (see internal/addonstream). It starts
+// on first use.
+var (
+	addonStreamsStarted atomic.Bool
+	addonStreams        = sync.OnceValues(func() (*addonstream.Proxy, error) {
+		addonStreamsStarted.Store(true)
+		return addonstream.New(os.TempDir(), nil)
+	})
+)
+
+// closeAddonStreams stops the downloads and removes their files on quit.
+func closeAddonStreams() {
+	if !addonStreamsStarted.Load() {
+		return
+	}
+	if proxy, err := addonStreams(); err == nil {
+		proxy.Close()
+	}
+}
+
+// addonContentType is the MIME type for an add-on's stream format.
+func addonContentType(format string) string {
+	switch strings.ToLower(format) {
+	case "flac":
+		return "audio/flac"
+	case "mp3":
+		return "audio/mpeg"
+	case "m4a", "mp4", "aac", "alac":
+		return "audio/mp4"
+	case "ogg", "opus", "vorbis":
+		return "audio/ogg"
+	case "wav":
+		return "audio/wav"
+	}
+	return ""
+}
 
 // addonsState is the Extensions page's form state.
 type addonsState struct {
@@ -69,6 +111,11 @@ func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (e
 	if strings.TrimSpace(item.Title) == "" || strings.TrimSpace(artist) == "" {
 		return extensions.Stream{}, false
 	}
+	proxy, proxyErr := addonStreams()
+	if proxyErr == nil && proxy.Failed(item.VideoID) {
+		log.Printf("playback: add-on could not deliver video_id=%s recently, using YouTube", item.VideoID)
+		return extensions.Stream{}, false
+	}
 	ctx, cancel := context.WithTimeout(ctx, addonBudget)
 	defer cancel()
 	stream, err := addonClient.Resolve(ctx, e.addons, e.preferred, item.Title, artist, parseDuration(item.Duration))
@@ -80,6 +127,16 @@ func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (e
 		return extensions.Stream{}, false
 	}
 	log.Printf("playback: add-on %q stream video_id=%s format=%s quality=%s", stream.Addon, item.VideoID, stream.Format, stream.Quality)
+	if proxyErr != nil {
+		log.Printf("playback: add-on streams play directly: %v", proxyErr)
+		return stream, true
+	}
+	local, err := proxy.Open(item.VideoID, stream.URL, addonContentType(stream.Format))
+	if err != nil {
+		log.Printf("playback: add-on stream plays directly video_id=%s: %v", item.VideoID, err)
+		return stream, true
+	}
+	stream.URL = local
 	return stream, true
 }
 

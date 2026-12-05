@@ -291,6 +291,7 @@ func (a *app) shutdown() {
 		}
 		a.player.Stop()
 		a.closeAudioCaches()
+		closeAddonStreams()
 	})
 }
 
