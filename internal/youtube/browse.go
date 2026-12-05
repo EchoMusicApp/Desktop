@@ -86,12 +86,21 @@ func (c *Client) GetPodcasts(ctx context.Context) (*BrowseResult, error) {
 			value := strings.ToLower(section.Title + " " + section.Kind)
 			if strings.Contains(value, "podcast") || strings.Contains(value, "episode") {
 				podcasts = append(podcasts, section)
+				continue
+			}
+			for _, item := range section.Items {
+				if item.IsEpisode() || item.Kind == KindEpisode {
+					podcasts = append(podcasts, section)
+					break
+				}
 			}
 		}
+		// Never surface the 404 from the retired browse ID: a generic feed is
+		// still far more useful than a blocking error page.
 		if len(podcasts) > 0 {
 			fallback.Sections = podcasts
-			return fallback, nil
 		}
+		return fallback, nil
 	}
 	if err != nil {
 		return nil, err
