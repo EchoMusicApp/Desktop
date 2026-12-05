@@ -215,6 +215,7 @@ func (a *app) setup() {
 	a.volume = a.settings.Volume
 	a.player.SetVolume(playbackVolume(a.volume, 0, false, a.settings.LogVolume))
 	a.loadEQ()
+	a.applyAudioSettings()
 	a.applyCrossfade()
 	a.openAudioCache()
 	a.openArtworkCache()

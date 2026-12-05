@@ -63,6 +63,13 @@ func (c *Client) Loudness(ctx context.Context, videoID string) (Loudness, error)
 }
 
 func (c *Client) AudioStream(ctx context.Context, videoID string) (string, time.Duration, error) {
+	return c.AudioStreamAt(ctx, videoID, 0, false)
+}
+
+// AudioStreamAt is AudioStream with a quality cap: the best stream at or
+// under maxKbps (0 for no cap), or the smallest when none is that small.
+// opusOnly prefers Opus streams and falls back to any codec.
+func (c *Client) AudioStreamAt(ctx context.Context, videoID string, maxKbps int, opusOnly bool) (string, time.Duration, error) {
 	if c.cookieAuth != nil {
 		return "", 0, errors.New("youtube: audio streams are resolved anonymously")
 	}
@@ -80,7 +87,7 @@ func (c *Client) AudioStream(ctx context.Context, videoID string) (string, time.
 	if err != nil {
 		return "", 0, err
 	}
-	stream, length, err := parseAudioStream(raw)
+	stream, length, err := parseAudioStreamAt(raw, maxKbps, opusOnly)
 	if err != nil {
 		return "", 0, err
 	}
@@ -111,6 +118,10 @@ func (c *Client) probe(ctx context.Context, media string) error {
 }
 
 func parseAudioStream(raw json.RawMessage) (string, time.Duration, error) {
+	return parseAudioStreamAt(raw, 0, false)
+}
+
+func parseAudioStreamAt(raw json.RawMessage, maxKbps int, opusOnly bool) (string, time.Duration, error) {
 	var response struct {
 		PlayabilityStatus struct {
 			Status string `json:"status"`
@@ -135,21 +146,54 @@ func parseAudioStream(raw json.RawMessage) (string, time.Duration, error) {
 	if status := response.PlayabilityStatus; status.Status != "OK" {
 		return "", 0, fmt.Errorf("youtube: player says %s: %s", status.Status, status.Reason)
 	}
-	best, bitrate, length := "", -1, time.Duration(0)
+	type candidate struct {
+		url     string
+		bitrate int
+		length  time.Duration
+		opus    bool
+	}
+	var all []candidate
 	for _, format := range response.StreamingData.AdaptiveFormats {
 		isAudioOnly := strings.HasPrefix(format.MimeType, "audio/")
 		isOtherLanguage := format.AudioTrack != nil && !format.AudioTrack.AudioIsDefault
-		if !isAudioOnly || format.URL == "" || format.Bitrate <= bitrate || format.IsDrc || isOtherLanguage {
+		if !isAudioOnly || format.URL == "" || format.IsDrc || isOtherLanguage {
 			continue
 		}
-		best, bitrate = format.URL, format.Bitrate
 		ms, _ := strconv.ParseInt(format.ApproxDurationMs, 10, 64)
-		length = time.Duration(ms) * time.Millisecond
+		all = append(all, candidate{format.URL, format.Bitrate, time.Duration(ms) * time.Millisecond, strings.Contains(format.MimeType, "opus")})
 	}
-	if best == "" {
+	pool := all
+	if opusOnly {
+		var opus []candidate
+		for _, c := range all {
+			if c.opus {
+				opus = append(opus, c)
+			}
+		}
+		if len(opus) > 0 {
+			pool = opus
+		}
+	}
+	var best, smallest *candidate
+	for i := range pool {
+		c := &pool[i]
+		if smallest == nil || c.bitrate < smallest.bitrate {
+			smallest = c
+		}
+		if maxKbps > 0 && c.bitrate > maxKbps*1000 {
+			continue
+		}
+		if best == nil || c.bitrate > best.bitrate {
+			best = c
+		}
+	}
+	if best == nil {
+		best = smallest
+	}
+	if best == nil {
 		return "", 0, errors.New("youtube: player lists no audio with a direct URL")
 	}
-	return best, length, nil
+	return best.url, best.length, nil
 }
 
 func (c *Client) ReportPlayback(ctx context.Context, videoID string) error {

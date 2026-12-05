@@ -3,6 +3,7 @@ package player
 import (
 	"io"
 	"math"
+	"sync"
 	"sync/atomic"
 )
 
@@ -30,6 +31,10 @@ type eqConfig struct {
 
 type equalizer struct {
 	target atomic.Pointer[eqConfig]
+
+	mu       sync.Mutex
+	gains    []float64
+	preampDB float64
 }
 
 func newEqualizer(gains []float64) *equalizer {
@@ -38,15 +43,36 @@ func newEqualizer(gains []float64) *equalizer {
 	return e
 }
 
+// Set changes the band gains; the preamp stays.
 func (e *equalizer) Set(gains []float64) {
-	config := &eqConfig{gain: 1}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.gains = append(e.gains[:0], gains...)
+	if gains == nil {
+		e.gains = nil
+	}
+	e.publish()
+}
+
+// SetPreamp sets a whole-signal gain in dB, applied with the bands and
+// before the soft limiter, so a boost cannot hard-clip.
+func (e *equalizer) SetPreamp(db float64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.preampDB = db
+	e.publish()
+}
+
+func (e *equalizer) publish() {
+	gains := e.gains
+	config := &eqConfig{gain: math.Pow(10, e.preampDB/20)}
 	for i := range config.bands {
 		config.bands[i] = biquad{b0: 1}
 	}
 	if len(gains) == EQBandCount {
 		// Like the Android app, boosts are not offset by cutting the whole
-		// signal (preamp 0 dB), so a bass boost really adds bass. Peaks that
-		// would clip are caught by the soft limiter in process instead.
+		// signal, so a bass boost really adds bass. Peaks that would clip are
+		// caught by the soft limiter in process instead.
 		for i, gain := range gains {
 			config.bands[i] = peakingEQ(EQFrequencies[i], gain)
 		}

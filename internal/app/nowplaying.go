@@ -275,6 +275,7 @@ func (a *app) nowPlayingMain(c *ui.Context, windowWidth, windowHeight float32) {
 				a.trackLineCentered(c, m3.TitleLarge, m3.BodyMedium, true).Grow(1)
 			})
 			a.scrubber(c)
+			a.codecLine(c)
 			ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(transportGap).Children(func() {
 				a.likeButton(c)
 				a.transport(c, transportSize, transportGap)

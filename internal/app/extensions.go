@@ -41,8 +41,15 @@ type extensionSource struct {
 	preferred string
 }
 
+// addonsAllowed is the Android app's rule: add-ons are asked when "Prefer
+// extension audio" is on, or the audio quality is one that uses them
+// (Auto, High, Lossless).
+func (a *app) addonsAllowed() bool {
+	return a.settings.ExtensionAudio() || a.settings.AudioQuality.PermitsAddons()
+}
+
 func (a *app) extensionSource() extensionSource {
-	if !a.settings.ExtensionAudio() || !extensions.Enabled(a.settings.Addons) {
+	if !a.addonsAllowed() || !extensions.Enabled(a.settings.Addons) {
 		return extensionSource{}
 	}
 	return extensionSource{addons: slices.Clone(a.settings.Addons), preferred: a.settings.PreferredAddonID}
@@ -50,9 +57,9 @@ func (a *app) extensionSource() extensionSource {
 
 // resolve asks the add-ons for item, the way the Android app does before
 // YouTube. Podcasts and items without a title or artist always use YouTube.
-func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (string, bool) {
+func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (extensions.Stream, bool) {
 	if len(e.addons) == 0 || item.IsEpisode() {
-		return "", false
+		return extensions.Stream{}, false
 	}
 	artist := item.Artists
 	if artist == "" {
@@ -60,7 +67,7 @@ func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (s
 	}
 	artist = strings.ReplaceAll(artist, " - Topic", "")
 	if strings.TrimSpace(item.Title) == "" || strings.TrimSpace(artist) == "" {
-		return "", false
+		return extensions.Stream{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, addonBudget)
 	defer cancel()
@@ -70,10 +77,10 @@ func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (s
 			log.Printf("playback: add-ons failed video_id=%s: %v", item.VideoID, err)
 		}
 		log.Printf("playback: no add-on stream video_id=%s, using YouTube", item.VideoID)
-		return "", false
+		return extensions.Stream{}, false
 	}
 	log.Printf("playback: add-on %q stream video_id=%s format=%s quality=%s", stream.Addon, item.VideoID, stream.Format, stream.Quality)
-	return stream.URL, true
+	return stream, true
 }
 
 func (a *app) extensionsCards(c *ui.Context) {
@@ -86,7 +93,7 @@ func (a *app) extensionsCards(c *ui.Context) {
 func (a *app) addonPriorityCard(c *ui.Context) {
 	a.settingsCard(c, "Playback priority", m3.IconExtension, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-			settingLabel(c, "Prefer extension audio", "Search your add-ons before YouTube Music. Songs no add-on has still play from YouTube.").Grow(1)
+			settingLabel(c, "Prefer extension audio", "Search your add-ons before YouTube Music. Songs no add-on has still play from YouTube. At Auto, High and Lossless quality add-ons are used even when this is off, as on Android.").Grow(1)
 			on := a.settings.ExtensionAudio()
 			if m3.Switch(c, &on, "Prefer extension audio").Changed() {
 				a.settings.PreferAddons = &on

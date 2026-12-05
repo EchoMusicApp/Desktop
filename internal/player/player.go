@@ -47,6 +47,7 @@ type Player struct {
 	volume  float64
 
 	eqBands   []float64
+	preamp    atomic.Uint64 // float64 bits of the preamp in dB
 	speed     float64
 	crossfade time.Duration
 
@@ -129,6 +130,7 @@ func (p *Player) PreloadContext(ctx context.Context, tag, url string) error {
 	next.tag = tag
 	p.ctl.Lock()
 	next.eq.Set(p.eqBands)
+	next.eq.SetPreamp(p.preampDB())
 	next.fade.setHold(p.crossfade)
 	p.mu.Lock()
 	if p.session == nil || p.speed != speed {
@@ -243,6 +245,27 @@ func (p *Player) SetVolume(volume float64) {
 		p.session.out.SetVolume(p.volume)
 	}
 }
+
+// SetPreamp sets a whole-signal gain in dB, such as a loudness preset. It
+// can boost above full scale: the equaliser's soft limiter keeps peaks from
+// clipping. It changes the playing and the preloaded stream at once.
+func (p *Player) SetPreamp(db float64) {
+	if math.IsNaN(db) || math.IsInf(db, 0) {
+		return
+	}
+	db = min(max(db, -24), 12)
+	p.preamp.Store(math.Float64bits(db))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.session != nil {
+		p.session.eq.SetPreamp(db)
+	}
+	if p.next != nil {
+		p.next.eq.SetPreamp(db)
+	}
+}
+
+func (p *Player) preampDB() float64 { return math.Float64frombits(p.preamp.Load()) }
 
 func (p *Player) SetEQ(gains []float64) {
 	if gains != nil && len(gains) != EQBandCount {
@@ -489,6 +512,7 @@ func (p *Player) start(ctx context.Context, url string, at time.Duration, paused
 	s.out = audioCtx.newPlayer(s.source)
 	p.mu.Lock()
 	s.out.SetVolume(p.volume)
+	s.eq.SetPreamp(p.preampDB())
 	p.session = s
 	p.mu.Unlock()
 	if !paused {
@@ -517,6 +541,7 @@ func (p *Player) decode(ctx context.Context, ffmpeg, url string, at time.Duratio
 		url: url, cmd: cmd, pipe: pipe, stderr: stderr,
 		offset: at, speed: speed, done: make(chan struct{}), quit: make(chan struct{}), eq: newEqualizer(eq),
 	}
+	s.eq.SetPreamp(p.preampDB())
 	s.fade = newFadeReader(newEQReader(pipe, s.eq), func() *session { return p.upcoming(s) })
 	s.source = newCountingReader(s.fade, func() io.Reader { return p.handoff(s) })
 	go p.reap(s)

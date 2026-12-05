@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/extensions"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
 )
 
@@ -119,9 +120,12 @@ func TestPlaybackAsksAddonsFirstAndRespectsTheSwitch(t *testing.T) {
 	a.settings.Addons = []extensions.Addon{{ID: "l", Name: "Lossless Test", URL: server.URL, Enabled: true}}
 	song := youtube.MusicItem{VideoID: "yt1", Title: "Tum Hi Ho", Artists: "Arijit Singh", Duration: "4:22"}
 
-	url, ok := a.extensionSource().resolve(context.Background(), song)
-	if !ok || url != "https://cdn.example/t1.flac" {
-		t.Fatalf("resolve = %q, %v; want the add-on's lossless stream", url, ok)
+	stream, ok := a.extensionSource().resolve(context.Background(), song)
+	if !ok || stream.URL != "https://cdn.example/t1.flac" {
+		t.Fatalf("resolve = %+v, %v; want the add-on's lossless stream", stream, ok)
+	}
+	if got := addonCodec(stream); got != "FLAC • Lossless" {
+		t.Errorf("addonCodec = %q", got)
 	}
 
 	other := youtube.MusicItem{VideoID: "yt2", Title: "Some Other Song", Artists: "Arijit Singh"}
@@ -135,9 +139,15 @@ func TestPlaybackAsksAddonsFirstAndRespectsTheSwitch(t *testing.T) {
 		t.Error("a podcast episode was sent to an add-on")
 	}
 
+	// As on Android: with "Prefer extension audio" off, add-ons are still used
+	// at qualities that permit them (Auto, High, Lossless), and not otherwise.
 	off := false
 	a.settings.PreferAddons = &off
+	if _, ok := a.extensionSource().resolve(context.Background(), song); !ok {
+		t.Error("Auto quality did not use add-ons with the switch off")
+	}
+	a.settings.AudioQuality = settings.QualityMedium
 	if _, ok := a.extensionSource().resolve(context.Background(), song); ok {
-		t.Error("add-ons were used with Prefer extension audio switched off")
+		t.Error("add-ons were used at Medium quality with Prefer extension audio switched off")
 	}
 }

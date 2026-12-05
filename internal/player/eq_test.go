@@ -105,6 +105,30 @@ func TestSoftLimitLeavesQuietSamplesAlone(t *testing.T) {
 	}
 }
 
+func TestPreampBoostsWithoutClippingAndKeepsTheBands(t *testing.T) {
+	base := sinePCM(1000, time.Second)
+	flat := filteredPCM(t, base, nil)
+	eq := newEqualizer(nil)
+	eq.SetPreamp(7)
+	output := make([]byte, len(base))
+	if _, err := io.ReadFull(newEQReader(bytes.NewReader(base), eq), output); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rmsPCM(output), rmsPCM(flat)*math.Pow(10, 7.0/20); math.Abs(got-want) > want*0.12 {
+		t.Errorf("+7 dB preamp RMS = %v, want about %v", got, want)
+	}
+	gains := make([]float64, EQBandCount)
+	gains[4] = 6
+	eq.Set(gains)
+	if config := eq.target.Load(); config.gain != math.Pow(10, 7.0/20) || config.bands[4] == (biquad{b0: 1}) {
+		t.Errorf("changing the bands lost the preamp or the bands: %+v", config)
+	}
+	eq.SetPreamp(0)
+	if config := eq.target.Load(); config.gain != 1 || config.bands[4] == (biquad{b0: 1}) {
+		t.Errorf("resetting the preamp lost the bands: %+v", config)
+	}
+}
+
 func TestEQChangeBlendsAndUpdatesAnExistingReader(t *testing.T) {
 	data := make([]byte, sampleRate*channelCount*bytesPerSample)
 	eq := newEqualizer(nil)

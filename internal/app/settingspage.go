@@ -53,11 +53,12 @@ var settingsRows = []settingsRow{
 	{key: "echo-connect", search: "echo connect lan sync pair code spotify playlists handoff remote phone", card: (*app).echoConnectCard},
 
 	{key: "h-look", heading: "Appearance and sound"},
-	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar", card: (*app).appearanceCard},
+	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar codec show codec on player bitrate", card: (*app).appearanceCard},
 	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser equalizer bass treble preset volume", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
 	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
+	{key: "audio-quality", search: "audio quality streaming bitrate kbps low medium high lossless opus auto data saver loudness preset quiet normal loud aggressive", card: (*app).audioQualityCard},
 	{key: "extensions", search: "extensions extension add-on addon addons plugin plugins third party lossless flac 320kbps server source bitchord", card: (*app).extensionsCards},
 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
@@ -237,10 +238,11 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Playback & Sound",
-		subtitle: "Configure audio quality, crossfade, AI track filtering, loudness, and equalizer.",
+		subtitle: "Configure audio quality, loudness preset, crossfade, AI track filtering, and equalizer.",
 		icon:     m3.IconMusicNote,
 		render: func(a *app, c *ui.Context) {
 			a.playbackCard(c)
+			a.audioQualityCard(c)
 			a.soundCard(c)
 			a.crossfadeCard(c)
 			a.aiFilterCard(c)
@@ -511,6 +513,7 @@ func (a *app) appearanceCard(c *ui.Context) {
 				a.saveSettings()
 			}
 		})
+		a.showCodecSetting(c)
 
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Zoom", "Make everything larger or smaller.").Grow(1)
