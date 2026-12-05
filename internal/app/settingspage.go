@@ -288,6 +288,7 @@ var settingsCategories = []settingsCategory{
 		subtitle: "Updates, bundled media tools, logs, bug reports, and project support.",
 		icon:     m3.IconInfo,
 		render: func(a *app, c *ui.Context) {
+			a.contributorsCard(c)
 			a.updatesCard(c)
 			a.toolsCard(c)
 			a.reportCard(c)

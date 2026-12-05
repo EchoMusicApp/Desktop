@@ -2,7 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"log"
+	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -95,6 +99,111 @@ func (a *app) openSupportURL(name, link string) {
 	spawn(a, func() error { return a.openURL(link) }, func(err error) {
 		if err != nil {
 			a.notice = "Could not open " + name + ": " + err.Error()
+		}
+	})
+}
+
+type githubContributor struct {
+	Login         string `json:"login"`
+	AvatarURL     string `json:"avatar_url"`
+	HTMLURL       string `json:"html_url"`
+	Contributions int    `json:"contributions"`
+	Type          string `json:"type"`
+}
+
+func (a *app) loadContributors() {
+	if a.contributorsLoaded || a.contributorsLookup.busy() {
+		return
+	}
+	a.contributorsErr = ""
+	startTask(a, &a.contributorsLookup, 10*time.Second, func(ctx context.Context) ([]githubContributor, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/EchoMusicApp/Desktop/contributors?per_page=30", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, context.DeadlineExceeded
+		}
+		var all []githubContributor
+		if err := json.NewDecoder(resp.Body).Decode(&all); err != nil {
+			return nil, err
+		}
+		out := make([]githubContributor, 0, len(all))
+		for _, c := range all {
+			if c.Type == "Bot" || strings.HasSuffix(c.Login, "[bot]") || c.Login == "" {
+				continue
+			}
+			out = append(out, c)
+		}
+		return out, nil
+	}, func(list []githubContributor, err error) {
+		a.contributorsLoaded = true
+		if err != nil {
+			a.contributorsErr = "Could not load contributors right now."
+			return
+		}
+		a.contributors = list
+	})
+}
+
+func (a *app) contributorsCard(c *ui.Context) {
+	a.loadContributors()
+	sc := m3.Of(c).Scheme
+	a.settingsCard(c, "Contributors", m3.IconPerson, func() {
+		m3.Text(c, m3.BodyMedium, "People who built and contributed to Echo Music Desktop on GitHub.").TextColor(sc.OnSurfaceVariant)
+		switch {
+		case a.contributorsLookup.busy():
+			m3.Text(c, m3.BodySmall, "Loading contributors…").TextColor(sc.OnSurfaceVariant)
+		case a.contributorsErr != "":
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				m3.Text(c, m3.BodySmall, a.contributorsErr).TextColor(sc.OnSurfaceVariant).Grow(1)
+				if m3.Button(c, m3.ButtonSpec{Label: "Retry", Kind: m3.Tonal, Size: m3.Small40, Key: "contributors-retry"}).Clicked() {
+					a.contributorsLoaded = false
+					a.loadContributors()
+				}
+			})
+		case len(a.contributors) == 0:
+			m3.Text(c, m3.BodySmall, "No contributors found.").TextColor(sc.OnSurfaceVariant)
+		default:
+			ui.Row(c).Gap(10).Wrap().Children(func() {
+				for _, contrib := range a.contributors {
+					person := contrib
+					card := ui.ButtonBase(c.Key("contrib-" + person.Login))
+					card.Padding(8, 12, 8, 8).Gap(10).Radius(m3.Large).AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						Background(m3.StateFill(sc.SurfaceContainerHigh, sc.OnSurface, card.Hovered(), card.Pressed(), card.FocusVisible())).
+						Border(1, sc.OutlineVariant.Alpha(0.24)).
+						Label(person.Login + " on GitHub")
+					card.Children(func() {
+						avatarURL := person.AvatarURL
+						if avatarURL != "" && !strings.Contains(avatarURL, "s=") {
+							sep := "?"
+							if strings.Contains(avatarURL, "?") {
+								sep = "&"
+							}
+							avatarURL += sep + "s=80"
+						}
+						a.avatar(c, person.Login, avatarURL, 80, 34)
+						ui.Column(c).Gap(1).Children(func() {
+							m3.EmphasizedText(c, m3.LabelLarge, person.Login).TextColor(sc.OnSurface).SingleLine()
+							unit := "commits"
+							if person.Contributions == 1 {
+								unit = "commit"
+							}
+							m3.Text(c, m3.LabelSmall, strconv.Itoa(person.Contributions)+" "+unit).TextColor(sc.OnSurfaceVariant).SingleLine()
+						})
+					})
+					if card.Clicked() {
+						a.openSupportURL(person.Login, person.HTMLURL)
+					}
+				}
+			})
 		}
 	})
 }

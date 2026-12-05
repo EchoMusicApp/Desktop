@@ -27,6 +27,12 @@ const (
 func (a *app) pageList(c *ui.Context) {
 	a.syncRows()
 	rows := a.page.rows
+	if len(rows) == 1 && rows[0].kind == rowEmpty {
+		ui.Column(c).Fill().Center().Padding(0, 0, a.clearance()).Children(func() {
+			a.rowView(c, rows, 0)
+		})
+		return
+	}
 	a.list.Key = func(i int) any {
 		if i >= len(rows) {
 			return nil
