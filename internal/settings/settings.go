@@ -109,6 +109,13 @@ type Settings struct {
 	// FloatingLyricsSeeThrough is how see-through the floating card's and
 	// pill's background is, in percent: 0 for solid.
 	FloatingLyricsSeeThrough int `json:"floatingLyricsSeeThrough,omitempty"`
+	// FullScreenLyricsTheme is how the full screen shows the lyrics: ""
+	// for the scrolling list, "constellation", "messages", "fisheye" or "code".
+	FullScreenLyricsTheme string `json:"fullScreenLyricsTheme,omitempty"`
+	// FloatingLyricsTheme is how the floating lyrics, of the Lyrics type,
+	// show the words: "" for the line being sung, or one of the full
+	// screen's themes, "constellation", "messages", "fisheye" or "code".
+	FloatingLyricsTheme string `json:"floatingLyricsTheme,omitempty"`
 }
 
 type TrayMark string

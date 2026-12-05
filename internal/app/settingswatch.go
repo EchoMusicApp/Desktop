@@ -210,6 +210,7 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		s.FloatingLyricsSize != previous.FloatingLyricsSize || s.FloatingLyricsHideNext != previous.FloatingLyricsHideNext ||
 		s.FloatingLyricsFont != previous.FloatingLyricsFont || s.FloatingLyricsWide != previous.FloatingLyricsWide ||
 		s.FloatingLyricsLayout != previous.FloatingLyricsLayout || s.FloatingLyricsStill != previous.FloatingLyricsStill ||
+		s.FloatingLyricsTheme != previous.FloatingLyricsTheme ||
 		s.FloatingLyricsNoHover != previous.FloatingLyricsNoHover || s.FloatingLyricsVoiceOff != previous.FloatingLyricsVoiceOff ||
 		s.FloatingLyricsCardLook != previous.FloatingLyricsCardLook || s.FloatingLyricsSeeThrough != previous.FloatingLyricsSeeThrough ||
 		s.DiscordPresence != previous.DiscordPresence ||
@@ -218,9 +219,9 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		a.syncSystemMedia()
 	}
 	if s.FloatingLyricsSize != previous.FloatingLyricsSize || s.FloatingLyricsWide != previous.FloatingLyricsWide ||
-		s.FloatingLyricsLayout != previous.FloatingLyricsLayout ||
+		s.FloatingLyricsLayout != previous.FloatingLyricsLayout || s.FloatingLyricsTheme != previous.FloatingLyricsTheme ||
 		s.FloatingLyricsCardWidth != previous.FloatingLyricsCardWidth || s.FloatingLyricsCardHeight != previous.FloatingLyricsCardHeight {
-		a.fitFloatingLyrics(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
+		a.fitFloatingLyrics(floatingShape(s), s.FloatingLyricsSize, s.FloatingLyricsWide)
 	}
 	if s.GlobalShortcut != previous.GlobalShortcut {
 		a.syncShortcut()

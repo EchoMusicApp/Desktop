@@ -14,6 +14,7 @@ import (
 
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 )
 
 // Floating lyrics: a borderless window that stays above every other window
@@ -177,6 +178,15 @@ func floatingWindowSize(layout, size string, wide bool) (width, height int) {
 		narrow, long = [2]float32{400, 72}, [2]float32{640, 72}
 	case "vinyl":
 		narrow, long = [2]float32{470, 180}, [2]float32{700, 180}
+	// The lyrics in a full screen theme, which needs room around the line.
+	case "constellation":
+		narrow, long = [2]float32{460, 320}, [2]float32{660, 340}
+	case "messages":
+		narrow, long = [2]float32{340, 420}, [2]float32{460, 440}
+	case "fisheye":
+		narrow, long = [2]float32{340, 380}, [2]float32{420, 460} // a round lens
+	case "code":
+		narrow, long = [2]float32{420, 200}, [2]float32{660, 200}
 	}
 	wh := narrow
 	if wide {
@@ -200,7 +210,7 @@ func (a *app) syncFloatingLyrics() {
 		return
 	}
 	s := &a.settings
-	width, height := a.floatingSize(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
+	width, height := a.floatingSize(floatingShape(s), s.FloatingLyricsSize, s.FloatingLyricsWide)
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:     "Echo Music Lyrics",
 		Width:     width,
@@ -229,8 +239,8 @@ func (a *app) syncFloatingLyrics() {
 	// it by hand, which stays. For others, chosen while it was closed, it
 	// takes theirs where it is. On Windows, which cannot resize it by
 	// hand, it always does: the size may be from a build that could.
-	if !floatingResizable() || s.FloatingLyricsFit != floatingFit(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide) {
-		a.fitFloatingLyrics(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
+	if !floatingResizable() || s.FloatingLyricsFit != floatingFit(floatingShape(s), s.FloatingLyricsSize, s.FloatingLyricsWide) {
+		a.fitFloatingLyrics(floatingShape(s), s.FloatingLyricsSize, s.FloatingLyricsWide)
 	}
 	w.OnClose(func(e *mygo.CloseEvent) {
 		if d.quitting {
@@ -272,6 +282,21 @@ func (a *app) floatingSize(layout, size string, wide bool) (width, height int) {
 		return int(w), int(h)
 	}
 	return floatingWindowSize(layout, size, wide)
+}
+
+// floatingShape is what the window's size is fitted to: its type, or for
+// the lyrics alone in a full screen theme, the theme.
+func floatingShape(s *settings.Settings) string {
+	if s.FloatingLyricsLayout == "" && floatingThemed(s.FloatingLyricsTheme) {
+		return s.FloatingLyricsTheme
+	}
+	return s.FloatingLyricsLayout
+}
+
+// floatingThemed reports whether theme is one of the full screen's themes
+// other than the line by line one.
+func floatingThemed(theme string) bool {
+	return theme != "" && floatChosen(fullScreenThemes, theme).value == theme
 }
 
 // floatingCardBounds keeps a card's window, of width w and height h, as
@@ -415,9 +440,41 @@ func (a *app) floatingLyricsView(c *ui.Context) {
 	case "vinyl":
 		hit = a.floatingVinyl(c, sc, k)
 	default:
-		hit = a.floatingLyricsOnly(c, sc)
+		if floatingThemed(a.settings.FloatingLyricsTheme) {
+			hit = a.floatingThemedLyrics(c, k)
+		} else {
+			hit = a.floatingLyricsOnly(c, sc)
+		}
 	}
 	a.floatingInputRegion(hit.LayoutBounds())
+}
+
+// floatingThemedLyrics shows the lyrics as the full screen does in one of
+// its themes, Constellation, Messages or Fisheye, with nothing behind them,
+// as the lyrics alone are: the words read over any window by their
+// shadows. The controls come at the foot while the pointer is on it.
+func (a *app) floatingThemedLyrics(c *ui.Context, k float32) ui.Element {
+	panel := ui.Column(c.Key("float-theme")).Fill().DragWindow().Label("Floating lyrics")
+	a.floatingOpensApp(panel)
+	hovered := panel.Hovered()
+	fade := floatingFade(panel, hovered)
+	panel.Children(func() {
+		switch a.settings.FloatingLyricsTheme {
+		case "constellation":
+			a.constellationLyrics(c, true)
+		case "messages":
+			w, _ := c.Size()
+			a.messagesPage(c, messagesRoom{size: 14 * k, width: w - 28*k, top: 14 * k, side: 14 * k, bottom: true, shadow: true})
+		case "fisheye":
+			a.fisheyeLyrics(c, true)
+		case "code":
+			a.codeLyrics(c, 19*k, true)
+		}
+		ui.Row(c.Key("float-theme-foot")).FillWidth().Shrink(0).Justify(ui.Center).Padding(0, 0, 8).Children(func() {
+			a.floatingControls(c, fade, hovered, ui.Center)
+		})
+	})
+	return panel
 }
 
 // floatingLyricsOnly shows just the words, with the controls under them
@@ -1453,10 +1510,17 @@ func (a *app) floatingLyricsCardBody(c *ui.Context) {
 		}
 		s := &a.settings
 		a.floatDropdown(c, "Type", "Just the lyrics, or with them a music card, a pill or a turning record.", "float-type", floatLayouts, &s.FloatingLyricsLayout, a.floatingLyricsResized)
-		a.floatDropdown(c, "Style", "How the words look.", "float-style", floatStyles, &s.FloatingLyricsStyle, a.floatingLyricsChanged)
-		a.floatDropdown(c, "Font", "A font your computer lacks falls back to the app font.", "float-font", floatFonts, &s.FloatingLyricsFont, a.floatingLyricsChanged)
-		a.floatDropdown(c, "Animation", "How each new line comes in. Cascade and Wave bring the words in one by one.", "float-animation", floatAnimations, &s.FloatingLyricsAnimation, a.floatingLyricsChanged)
+		themed := false
 		if s.FloatingLyricsLayout == "" {
+			a.floatDropdown(c, "Lyrics theme", "The line being sung, or the full screen's Constellation, Messages, Fisheye or Code.", "float-theme", fullScreenThemes, &s.FloatingLyricsTheme, a.floatingLyricsResized)
+			themed = floatingThemed(s.FloatingLyricsTheme)
+		}
+		if !themed {
+			a.floatDropdown(c, "Style", "How the words look.", "float-style", floatStyles, &s.FloatingLyricsStyle, a.floatingLyricsChanged)
+			a.floatDropdown(c, "Font", "A font your computer lacks falls back to the app font.", "float-font", floatFonts, &s.FloatingLyricsFont, a.floatingLyricsChanged)
+			a.floatDropdown(c, "Animation", "How each new line comes in. Cascade and Wave bring the words in one by one.", "float-animation", floatAnimations, &s.FloatingLyricsAnimation, a.floatingLyricsChanged)
+		}
+		if s.FloatingLyricsLayout == "" && !themed {
 			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 				settingLabel(c, "Words follow the voice", "The word being sung swells and lifts as the singer sings it, bigger as they sing louder.").Grow(1)
 				on := !s.FloatingLyricsVoiceOff
@@ -1504,7 +1568,7 @@ func (a *app) floatingLyricsCardBody(c *ui.Context) {
 				}
 			})
 		}
-		if s.FloatingLyricsLayout != "pill" {
+		if s.FloatingLyricsLayout != "pill" && !themed {
 			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 				settingLabel(c, "Show next line", "Preview the line that comes next, smaller, under the current one.").Grow(1)
 				on := !s.FloatingLyricsHideNext
@@ -1616,7 +1680,7 @@ func (a *app) floatingLyricsChanged() {
 // width, and saves it.
 func (a *app) floatingLyricsResized() {
 	s := &a.settings
-	a.fitFloatingLyrics(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
+	a.fitFloatingLyrics(floatingShape(s), s.FloatingLyricsSize, s.FloatingLyricsWide)
 	a.floatingLyricsChanged()
 }
 

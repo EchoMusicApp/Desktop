@@ -679,3 +679,116 @@ func TestTheCardStaysLiftedAtItsEdge(t *testing.T) {
 		}
 	}
 }
+
+// The Lyrics type shows the words in each full screen theme too, in a
+// window sized for it, with the controls while the pointer is on it.
+func TestFloatingLyricsTakeTheFullScreenThemes(t *testing.T) {
+	for _, theme := range fullScreenThemes[1:] {
+		a := floatingTestApp(t)
+		s := &a.settings
+		s.FloatingLyricsTheme = theme.value
+		if floatingShape(s) != theme.value {
+			t.Fatalf("%s: the window is not fitted to the theme", theme.label)
+		}
+		plainW, plainH := floatingWindowSize("", "", false)
+		w, h := floatingWindowSize(floatingShape(s), "", false)
+		if w*h <= plainW*plainH {
+			t.Fatalf("%s: the window is %dx%d, no larger than the line's %dx%d", theme.label, w, h, plainW, plainH)
+		}
+		a.resumeID = a.current.VideoID
+		a.scrub = 1.2 // "Hello" at 0 s, "there" at 1 s
+		tt := ui.NewTester(a.floatingLyricsView, w, h)
+		for i := 0; i < 20; i++ {
+			tt.Advance(50 * time.Millisecond)
+		}
+		// Messages types each word into its bubble, the words to come there but
+		// not yet seen.
+		if theme.value == "fisheye" { // letter by letter through the lens, the line named for a screen reader
+			if !tt.HasText("Hello there world") || !tt.HasText("H") {
+				t.Fatalf("fisheye: the line being sung is missing: %q", tt.Texts())
+			}
+			continue
+		}
+		if theme.value == "code" { // typed letter by letter
+			if !tt.HasText("Hello th") {
+				t.Fatalf("code: at 1.2 s \"Hello th\" should be typed: %q", tt.Texts())
+			}
+			continue
+		}
+		if !tt.HasText("Hello") || !tt.HasText("there") || theme.value != "messages" && tt.HasText("world") {
+			t.Fatalf("%s: at 1.2 s the window should show \"Hello there\" so far: %q", theme.label, tt.Texts())
+		}
+		if theme.value == "messages" && !tt.HasText(a.current.Title) {
+			t.Fatalf("messages: the song is not named: %q", tt.Texts())
+		}
+		for _, word := range []string{"Hello", "there"} {
+			box, _ := tt.Find(word)
+			if box.X < 0 || box.Y < 0 || box.X+box.W > float32(w) || box.Y+box.H > float32(h) {
+				t.Fatalf("%s: %q is at %+v, out of the %dx%d window", theme.label, word, box, w, h)
+			}
+		}
+		// Style, font and animation are the line's; the theme has its own.
+		s.FloatingLyricsTheme = ""
+		if floatingShape(s) != "" {
+			t.Fatal("the line by line lyrics keep a theme's window")
+		}
+		s.FloatingLyricsLayout, s.FloatingLyricsTheme = "card", theme.value
+		if floatingShape(s) != "card" {
+			t.Fatal("a theme changes the music card's window")
+		}
+	}
+}
+
+// In the floating window the Constellation's words keep clear of each
+// other, every line of the song, and stay in the window.
+func TestThePinnedConstellationsWordsDoNotOverlap(t *testing.T) {
+	a := floatingTestApp(t)
+	a.settings.FloatingLyricsTheme = "constellation"
+	texts := []string{
+		"Oh I think they call this love",
+		"but nobody told me so",
+		"stars are falling on the city lights tonight",
+		"and morning comes around again",
+	}
+	var lines []lyrics.Line
+	for i, text := range texts {
+		lines = append(lines, lyrics.Line{At: time.Duration(i) * 4 * time.Second, Text: text})
+	}
+	l := &a.nowPlaying.lyrics
+	l.synced = lines
+	a.resumeID = a.current.VideoID
+	w, h := floatingWindowSize(floatingShape(&a.settings), "", false)
+	tt := ui.NewTester(a.floatingLyricsView, w, h)
+	for i, text := range texts {
+		a.scrub = float64(i*4) + 3.9 // the line's last word being sung
+		tt.Frame()
+		for k := 0; k < 30; k++ {
+			tt.Advance(50 * time.Millisecond)
+		}
+		words := strings.Fields(text)
+		var boxes []ui.Rect
+		for _, word := range words {
+			box, ok := tt.Find(word)
+			if !ok {
+				t.Fatalf("line %d: %q is missing: %q", i, word, tt.Texts())
+			}
+			if box.X < 0 || box.Y < 0 || box.X+box.W > float32(w) || box.Y+box.H > float32(h) {
+				t.Fatalf("line %d: %q is at %+v, out of the %dx%d window", i, word, box, w, h)
+			}
+			// The text in the box, without the room under its letters.
+			box.Y, box.H = box.Y+box.H*0.15, box.H*0.7
+			box.W = wordWidth(word, box.H/0.7/1.3) * 0.85
+			boxes = append(boxes, box)
+		}
+		for j := range boxes {
+			for k := 0; k < j; k++ {
+				p, q := boxes[j], boxes[k]
+				ow := min(p.X+p.W, q.X+q.W) - max(p.X, q.X)
+				oh := min(p.Y+p.H, q.Y+q.H) - max(p.Y, q.Y)
+				if ow > 2 && oh > 2 {
+					t.Fatalf("line %d: %q (%+v) runs into %q (%+v)", i, words[j], p, words[k], q)
+				}
+			}
+		}
+	}
+}

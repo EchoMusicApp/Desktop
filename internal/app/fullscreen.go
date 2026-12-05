@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -13,12 +14,27 @@ type fullScreenState struct {
 	open         bool
 	lyricsMode   bool
 	cover        coverState
+	backdrop     coverState // the Classic lyrics' blurred artwork
 	lyricsScroll ui.ScrollState
 	followed     int
 	center       bool
 	artColor     ui.Color
 	artColorFor  string
 	artColorOK   bool
+	// themeMenu is whether the menu of lyrics themes is open; sky is the
+	// playing song's constellations.
+	themeMenu bool
+	sky       *starSky
+	pinnedSky *starSky // the floating lyrics' smaller constellations
+	// fish and pinnedFish are the song's page for the Fisheye theme, full
+	// screen and in the floating lyrics.
+	fish, pinnedFish *fishPage
+	// split is whether the Classic lyrics show beside the song, its controls
+	// with it, rather than at the bottom.
+	split bool
+	// controls is whether the playback controls show: only while the
+	// pointer is near them, at the bottom of the screen.
+	controls bool
 }
 
 // loadFullScreenLyrics keeps the full-screen lyrics view on the track that
@@ -35,6 +51,10 @@ func (a *app) loadFullScreenLyrics(changed bool) {
 	}
 	a.loadLyrics()
 }
+
+// fullScreenControlsZone is how near the bottom of the full screen, in
+// DIPs, the pointer brings up the playback controls.
+const fullScreenControlsZone = 190
 
 func (a *app) openFullScreen() {
 	a.fullScreen.open = true
@@ -86,13 +106,35 @@ func (a *app) fullScreenView(c *ui.Context) {
 		return
 	}
 
+	// The Constellation theme's lyrics are stars in a night sky.
+	starry := a.fullScreen.lyricsMode && a.settings.FullScreenLyricsTheme == "constellation"
+	// The Code theme's, code in a dark editor lit blue and red.
+	coded := a.fullScreen.lyricsMode && a.settings.FullScreenLyricsTheme == "code"
+	var voice float32
+	if starry {
+		voice = a.fullScreenVoice()
+	}
+	// The split Classic lyrics' background is their artwork, blurred.
+	fw, fh := c.Size()
+	classic := a.fullScreenSplits(fw)
 	root := ui.Column(c.Key("fullscreen-player")).Absolute().Fill().
-		Background(ui.RGB(10, 10, 14)).Label("Full screen player")
+		Background(pick(starry, ui.RGB(3, 3, 6), ui.RGB(10, 10, 14))).Label("Full screen player")
 	root.Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
+		switch {
+		case classic:
+			return
+		case coded: // still: drawn again only as the page changes
+			drawCodeBackdrop(p, r)
+			return
+		}
 		p.AnimationFrameRate(30)
+		if starry {
+			drawNightSky(p, r, sc.Primary, voice)
+			return
+		}
 		t := float64(p.Now().UnixNano()) / 1e9
 		p.FillRadialGradient(r, ui.RadialGradient{
 			Center: ui.Point{
@@ -135,6 +177,9 @@ func (a *app) fullScreenView(c *ui.Context) {
 	})
 
 	root.Children(func() {
+		if classic {
+			a.fullScreenClassicBackdrop(c, fw, fh)
+		}
 		ui.Row(c.Key("fs-topbar")).FillWidth().Padding(20, 28, 8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if m3.IconButton(c, m3.IconButtonSpec{
 				Icon: m3.IconFullscreenExit, Label: "Exit full screen", Kind: m3.TonalIcon, Size: m3.Small40, Key: "fs-exit",
@@ -146,95 +191,136 @@ func (a *app) fullScreenView(c *ui.Context) {
 			if a.fullScreen.lyricsMode {
 				picked = 1
 			}
-			if m3.ButtonGroup(c, "fs-mode", &picked, []string{"Music art", "Lyrics"}, nil) {
-				a.fullScreen.lyricsMode = picked == 1
+			ui.Row(c.Key("fs-modes")).Gap(12).AlignItems(ui.Center).Children(func() {
 				if a.fullScreen.lyricsMode {
-					a.fullScreen.followed = -1
-					a.fullScreen.center = true
-					a.loadLyrics()
+					a.fullScreenThemePicker(c)
 				}
-			}
+				if m3.ButtonGroup(c, "fs-mode", &picked, []string{"Music art", "Lyrics"}, nil) {
+					a.fullScreen.lyricsMode = picked == 1
+					if a.fullScreen.lyricsMode {
+						a.fullScreen.followed = -1
+						a.fullScreen.center = true
+						a.loadLyrics()
+					}
+				}
+			})
 		})
 
 		if a.fullScreen.lyricsMode {
 			a.fullScreenLyrics(c)
-			return
+		} else {
+			a.fullScreenArt(c)
 		}
+		// The controls come up only while the pointer is near the bottom,
+		// or while the song is being seeked; otherwise they are not there.
+		_, py, over := root.PointerPosition()
+		_, h := c.Size()
+		a.fullScreen.controls = !a.fullScreen.split && (over && py > h-fullScreenControlsZone || a.scrubbing)
+		if a.fullScreen.controls {
+			a.fullScreenControls(c)
+		}
+	})
+}
 
-		w, h := c.Size()
-		ui.Column(c.Key("fs-art-wrap")).Grow(1).MinHeight(0).FillWidth().Center().Padding(0, pageGutter, 40).Gap(22).Children(func() {
-			artRadius := float32(24)
+// fullScreenControls are the full screen's playback controls, over the
+// bottom of the music art or the lyrics in every theme: where the song
+// is, to seek, and play, pause and skip. They rise and fade in as they
+// come, and sink and fade as they go, over a shade for them to read on.
+func (a *app) fullScreenControls(c *ui.Context) {
+	ui.Column(c.Key("fs-controls")).Absolute().Left(0).Right(0).Bottom(0).AlignItems(ui.Center).
+		Padding(56, 28, 22).Label("Playback controls").
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			p.FillGradient(r, ui.LinearGradient{Angle: 180, Oklab: true, Stops: []ui.GradientStop{
+				{Color: ui.Transparent, At: 0}, {Color: ui.RGB(0, 0, 0).Alpha(0.55), At: 1},
+			}}, 0)
+		}).
+		Transition(ui.ElementTransition{
+			Duration: 220 * time.Millisecond, Ease: ui.EaseOut,
+			Enter: &ui.Motion{Y: 28}, Exit: &ui.Motion{Y: 28}, ExitDuration: 260 * time.Millisecond,
+		}).Children(func() {
+		ui.Column(c.Key("fs-controls-body")).FillWidth().MaxWidth(640).Gap(6).Children(func() {
+			a.scrubber(c)
+			a.transport(c, 56, 12)
+		})
+	})
+}
+
+// fullScreenArt is the full screen's music art mode: the song's artwork,
+// its title and artist.
+func (a *app) fullScreenArt(c *ui.Context) {
+	w, h := c.Size()
+	ui.Column(c.Key("fs-art-wrap")).Grow(1).MinHeight(0).FillWidth().Center().Padding(0, pageGutter, 40).Gap(22).Children(func() {
+		artRadius := float32(24)
+		if a.current.IsWide() {
+			artRadius = 20
+		}
+		artBox := ui.Box(c.Key("fs-art-hover")).Radius(artRadius).Clip().Cursor(ui.CursorPointer)
+		px, py, hovered := artBox.PointerPosition()
+		bounds := artBox.Bounds()
+		targetScale, targetShine := float32(1.0), float32(0)
+		targetRX, targetRY := float32(0), float32(0)
+		shineX, shineY := float32(0.5), float32(0.5)
+		if hovered && bounds.W > 0 && bounds.H > 0 {
+			targetScale, targetShine = 1.05, 1
+			nx := min(max(px/bounds.W, 0), 1)
+			ny := min(max(py/bounds.H, 0), 1)
+			shineX, shineY = nx, ny
+			targetRY = (nx - 0.5) * 14
+			targetRX = (0.5 - ny) * 14
+		}
+		scale := m3.Animate(artBox, "fs-hover-scale", targetScale, m3.SpatialDefault)
+		shine := m3.Animate(artBox, "fs-hover-shine", targetShine, m3.EffectsDefault)
+		rx := m3.Animate(artBox, "fs-hover-rx", targetRX, m3.SpatialFast)
+		ry := m3.Animate(artBox, "fs-hover-ry", targetRY, m3.SpatialFast)
+		sx := m3.Animate(artBox, "fs-shine-x", shineX, m3.SpatialFast)
+		sy := m3.Animate(artBox, "fs-shine-y", shineY, m3.SpatialFast)
+		artBox.Perspective(900).TransformOrigin(0.5, 0.5).RotateX(rx).RotateY(ry).Scale(scale, scale)
+		m3.Elevation(c, artBox, 4)
+
+		artBox.Children(func() {
 			if a.current.IsWide() {
-				artRadius = 20
-			}
-			artBox := ui.Box(c.Key("fs-art-hover")).Radius(artRadius).Clip().Cursor(ui.CursorPointer)
-			px, py, hovered := artBox.PointerPosition()
-			bounds := artBox.Bounds()
-			targetScale, targetShine := float32(1.0), float32(0)
-			targetRX, targetRY := float32(0), float32(0)
-			shineX, shineY := float32(0.5), float32(0.5)
-			if hovered && bounds.W > 0 && bounds.H > 0 {
-				targetScale, targetShine = 1.05, 1
-				nx := min(max(px/bounds.W, 0), 1)
-				ny := min(max(py/bounds.H, 0), 1)
-				shineX, shineY = nx, ny
-				targetRY = (nx - 0.5) * 14
-				targetRX = (0.5 - ny) * 14
-			}
-			scale := m3.Animate(artBox, "fs-hover-scale", targetScale, m3.SpatialDefault)
-			shine := m3.Animate(artBox, "fs-hover-shine", targetShine, m3.EffectsDefault)
-			rx := m3.Animate(artBox, "fs-hover-rx", targetRX, m3.SpatialFast)
-			ry := m3.Animate(artBox, "fs-hover-ry", targetRY, m3.SpatialFast)
-			sx := m3.Animate(artBox, "fs-shine-x", shineX, m3.SpatialFast)
-			sy := m3.Animate(artBox, "fs-shine-y", shineY, m3.SpatialFast)
-			artBox.Perspective(900).TransformOrigin(0.5, 0.5).RotateX(rx).RotateY(ry).Scale(scale, scale)
-			m3.Elevation(c, artBox, 4)
-
-			artBox.Children(func() {
-				if a.current.IsWide() {
-					wideW := min(max(w*0.52, 320), 720)
-					wideH := wideW * 9 / 16
-					if wideH > h*0.58 {
-						wideH = max(h*0.58, 180)
-						wideW = wideH * 16 / 9
-					}
-					a.playerArtworkRect(&a.fullScreen.cover, c, a.current.Thumbnail, 1024, wideW, wideH, artRadius)
-				} else {
-					artSize := min(min(w*0.42, h*0.54), 460)
-					artSize = max(artSize, 200)
-					a.playerArtwork(&a.fullScreen.cover, c, a.current.Thumbnail, 1024, artSize, artRadius)
+				wideW := min(max(w*0.52, 320), 720)
+				wideH := wideW * 9 / 16
+				if wideH > h*0.58 {
+					wideH = max(h*0.58, 180)
+					wideW = wideH * 16 / 9
 				}
-				if shine > 0.01 {
-					ui.Box(c.Key("fs-art-shine")).Absolute().Fill().Radius(artRadius).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
-						p.Clip(r, artRadius, func() {
-							p.FillRadialGradient(r, ui.RadialGradient{
-								Center: ui.Point{X: sx, Y: sy},
-								Radius: max(r.W, r.H) * 0.72,
-								Oklab:  true,
-								Stops: []ui.GradientStop{
-									{Color: ui.RGB(255, 255, 255).Alpha(0.32 * shine), At: 0},
-									{Color: ui.RGB(255, 255, 255).Alpha(0.10 * shine), At: 0.42},
-									{Color: ui.Transparent, At: 1},
-								},
-							}, artRadius)
-							p.FillGradient(r, ui.LinearGradient{
-								Angle: 130,
-								Oklab: true,
-								Stops: []ui.GradientStop{
-									{Color: ui.RGB(255, 255, 255).Alpha(0.16 * shine), At: 0},
-									{Color: ui.Transparent, At: 0.55},
-								},
-							}, artRadius)
-							p.Stroke(r, ui.RGB(255, 255, 255).Alpha(0.35*shine), artRadius, 1.5)
-						})
+				a.playerArtworkRect(&a.fullScreen.cover, c, a.current.Thumbnail, 1024, wideW, wideH, artRadius)
+			} else {
+				artSize := min(min(w*0.42, h*0.54), 460)
+				artSize = max(artSize, 200)
+				a.playerArtwork(&a.fullScreen.cover, c, a.current.Thumbnail, 1024, artSize, artRadius)
+			}
+			if shine > 0.01 {
+				ui.Box(c.Key("fs-art-shine")).Absolute().Fill().Radius(artRadius).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+					p.Clip(r, artRadius, func() {
+						p.FillRadialGradient(r, ui.RadialGradient{
+							Center: ui.Point{X: sx, Y: sy},
+							Radius: max(r.W, r.H) * 0.72,
+							Oklab:  true,
+							Stops: []ui.GradientStop{
+								{Color: ui.RGB(255, 255, 255).Alpha(0.32 * shine), At: 0},
+								{Color: ui.RGB(255, 255, 255).Alpha(0.10 * shine), At: 0.42},
+								{Color: ui.Transparent, At: 1},
+							},
+						}, artRadius)
+						p.FillGradient(r, ui.LinearGradient{
+							Angle: 130,
+							Oklab: true,
+							Stops: []ui.GradientStop{
+								{Color: ui.RGB(255, 255, 255).Alpha(0.16 * shine), At: 0},
+								{Color: ui.Transparent, At: 0.55},
+							},
+						}, artRadius)
+						p.Stroke(r, ui.RGB(255, 255, 255).Alpha(0.35*shine), artRadius, 1.5)
 					})
-				}
-			})
+				})
+			}
+		})
 
-			ui.Column(c).AlignItems(ui.Center).Gap(4).MaxWidth(640).Children(func() {
-				m3.EmphasizedText(c, m3.HeadlineSmall, a.current.Title).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).MaxLines(2)
-				m3.Text(c, m3.BodyLarge, shownArtist(a.current)).TextColor(ui.RGB(255, 255, 255).Alpha(0.72)).TextAlign(ui.Center).SingleLine()
-			})
+		ui.Column(c).AlignItems(ui.Center).Gap(4).MaxWidth(640).Children(func() {
+			m3.EmphasizedText(c, m3.HeadlineSmall, a.current.Title).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).MaxLines(2)
+			m3.Text(c, m3.BodyLarge, shownArtist(a.current)).TextColor(ui.RGB(255, 255, 255).Alpha(0.72)).TextAlign(ui.Center).SingleLine()
 		})
 	})
 }
@@ -242,6 +328,7 @@ func (a *app) fullScreenView(c *ui.Context) {
 func (a *app) fullScreenLyrics(c *ui.Context) {
 	l := &a.nowPlaying.lyrics
 	fs := &a.fullScreen
+	fs.split = false
 	white := ui.RGB(255, 255, 255)
 	if l.load.busy() || l.videoID != a.current.VideoID && l.err == "" {
 		ui.Column(c).Grow(1).Center().Children(func() {
@@ -249,6 +336,45 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 		})
 		return
 	}
+	if len(l.synced) > 0 && a.settings.FullScreenLyricsTheme == "constellation" {
+		a.constellationLyrics(c, false)
+		return
+	}
+	if len(l.synced) > 0 && a.settings.FullScreenLyricsTheme == "messages" {
+		a.messagesLyrics(c)
+		return
+	}
+	if len(l.synced) > 0 && a.settings.FullScreenLyricsTheme == "fisheye" {
+		a.fisheyeLyrics(c, false)
+		return
+	}
+	if len(l.synced) > 0 && a.settings.FullScreenLyricsTheme == "code" {
+		w, _ := c.Size()
+		a.codeLyrics(c, min(max(w*0.025, 22), 42), false)
+		return
+	}
+	// Classic: the song and its controls on the left, the lyrics on the
+	// right, on a screen wide enough for both.
+	if w, _ := c.Size(); a.fullScreenSplits(w) {
+		fs.split = true
+		ui.Row(c.Key("fs-classic")).Grow(1).MinHeight(0).FillWidth().Children(func() {
+			a.fullScreenNowPlaying(c)
+			ui.Column(c.Key("fs-classic-lyrics")).Grow(1).Basis(0).MinWidth(0).FillHeight().Children(func() {
+				a.fullScreenLyricsList(c, true)
+			})
+		})
+		return
+	}
+	a.fullScreenLyricsList(c, false)
+}
+
+// fullScreenLyricsList is the Classic theme's lyrics: the line being sung
+// bold and bright, the others faint and, further from it, out of focus.
+// Beside the song, split, they keep to the left of their side.
+func (a *app) fullScreenLyricsList(c *ui.Context, split bool) {
+	l := &a.nowPlaying.lyrics
+	fs := &a.fullScreen
+	white := ui.RGB(255, 255, 255)
 	if len(l.synced) > 0 {
 		at := a.playbackPosition()
 		if a.player.Playing() {
@@ -267,8 +393,14 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 		view := ui.Scroll(c.Key("fs-lyrics")).TrackScroll(scroll).Grow(1).FillWidth()
 		viewport = view.LayoutBounds()
 		pad := max(viewport.H/2-48, 80)
-		view.Padding(pad, 64, pad).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(920).AlignSelf(ui.Center).Gap(12).Children(func() {
+		// Beside the song, the line being sung is near the top, as a tablet's
+		// music app has it.
+		top, mark := pad, viewport.H/2
+		if split {
+			top, mark = max(viewport.H*0.28-40, 60), viewport.H*0.28
+		}
+		view.Padding(top, pick[float32](split, 40, 64), pad).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(pick[float32](split, 760, 920)).AlignSelf(pick(split, ui.Start, ui.Center)).Gap(pick[float32](split, 6, 12)).Children(func() {
 				for i, line := range l.synced {
 					text := line.Text
 					if text == "" {
@@ -279,6 +411,10 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 						distance = -distance
 					}
 					opacity, scale := lyricLook(distance)
+					if split {
+						// As one line among the others, faint but for the one sung.
+						opacity, scale = pick[float32](distance == 0, 1, 0.42), 1
+					}
 					targetGlow := float32(0)
 					if i == now {
 						targetGlow = 1
@@ -292,13 +428,17 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 						scale = m3.Animate(row, "fs-lyric-scale", scale, lyricLineSpring)
 						glow = m3.Animate(row, "fs-lyric-glow", targetGlow, lyricFadeSpring)
 					}
-					row.Opacity(opacity).TransformOrigin(0, 0.5).Scale(scale, scale).Children(func() {
+					row.Opacity(opacity).TransformOrigin(0, 0.5).Scale(scale, scale)
+					if split {
+						row.Blur(min(max(float32(distance)-1, 0)*1.8, 6)) // further lines out of focus
+					}
+					row.Children(func() {
 						if len(line.Words) > 0 {
 							m3.EmphasizedRichText(c, m3.DisplayMedium, lyricWords(line, at, white, white.Alpha(0.6*glow))...).
-								FontSize(44).FontWeight(800).LineHeight(1.24).TextAlign(ui.Start)
+								FontSize(pick[float32](split, 36, 44)).FontWeight(800).LineHeight(1.24).TextAlign(ui.Start)
 						} else {
 							txt := m3.EmphasizedText(c, m3.DisplayMedium, text).
-								FontSize(44).FontWeight(800).LineHeight(1.24).TextAlign(ui.Start).TextColor(white)
+								FontSize(pick[float32](split, 36, 44)).FontWeight(800).LineHeight(1.24).TextAlign(ui.Start).TextColor(white)
 							if glow > 0.02 {
 								txt.TextShadow(0, 0, 20*glow, white.Alpha(0.45*glow))
 							}
@@ -310,7 +450,7 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 					if i == now && fs.center && viewport.H > 0 {
 						bounds := row.LayoutBounds()
 						if bounds.H > 0 {
-							off := (bounds.Y + bounds.H/2) - (viewport.Y + viewport.H/2)
+							off := (bounds.Y + bounds.H/2) - (viewport.Y + mark)
 							if max(off, -off) > centeredWithinDIPs {
 								scroll.ScrollTo(0, scroll.Y+off, lyricScroll)
 							}
