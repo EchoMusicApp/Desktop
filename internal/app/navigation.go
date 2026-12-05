@@ -151,10 +151,12 @@ func (a *app) loadPage(r *route, id string) {
 	client := a.client()
 	path := a.path()
 	p := a.page
+	hadCache := false
 	if a.desktop != nil && isCachedFeedRoute(r.id) {
 		if cached := readFeedCache(path); cached != nil {
 			a.applyPage(p, r, path, client, cached, false)
 			a.warmFeedThumbnails(cached)
+			hadCache = true
 		} else {
 			p.feed.loading, p.feed.err, p.feed.offline = true, "", false
 		}
@@ -187,7 +189,15 @@ func (a *app) loadPage(r *route, id string) {
 		if err != nil {
 			p.rowsDirty = true
 			feed.loading, feed.partial = false, false
-			feed.err, feed.offline = failure(err)
+			// A cached feed is better than a blocking error: keep showing it
+			// and report the failure as a soft, offline notice instead.
+			if hadCache && len(feed.sections) > 0 {
+				feed.err = ""
+				feed.offline = true
+				a.notice = "Could not refresh this page. Showing the saved copy."
+			} else {
+				feed.err, feed.offline = failure(err)
+			}
 			if cur := a.account.session; errors.Is(err, youtube.ErrUnauthorized) && cur != nil && cur.client == client {
 				a.checkSession()
 			}

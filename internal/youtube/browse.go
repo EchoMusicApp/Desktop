@@ -69,7 +69,34 @@ func (c *Client) GetHomeFeed(ctx context.Context) (*BrowseResult, error) {
 }
 
 func (c *Client) GetPodcasts(ctx context.Context) (*BrowseResult, error) {
-	return c.browse(ctx, "FEmusic_podcasts")
+	result, err := c.browse(ctx, "FEmusic_podcasts")
+	if err == nil && len(result.Sections) > 0 {
+		return result, nil
+	}
+	// YouTube sometimes answers the dedicated podcasts tab with an empty or
+	// unreadable response. The home and library feeds still carry the podcast
+	// shelves, so use those before giving up.
+	for _, browseID := range []string{"FEmusic_home", "FEmusic_library_landing"} {
+		fallback, fallbackErr := c.browse(ctx, browseID)
+		if fallbackErr != nil {
+			continue
+		}
+		var podcasts []MusicSection
+		for _, section := range fallback.Sections {
+			value := strings.ToLower(section.Title + " " + section.Kind)
+			if strings.Contains(value, "podcast") || strings.Contains(value, "episode") {
+				podcasts = append(podcasts, section)
+			}
+		}
+		if len(podcasts) > 0 {
+			fallback.Sections = podcasts
+			return fallback, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (c *Client) GetExplore(ctx context.Context) (*BrowseResult, error) {
