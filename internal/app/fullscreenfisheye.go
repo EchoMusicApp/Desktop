@@ -220,7 +220,10 @@ func (a *app) fisheyeLyrics(c *ui.Context, pinned bool) {
 					Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Enter: &ui.Motion{Scale: 0.85}, Exit: &ui.Motion{Scale: 0.9}})
 				if pinned {
 					t.TextShadow(0, 1, 3, floatShadow.Alpha(0.85*alpha))
-					shown = rectAround(shown, ui.Rect{X: b.X + ox + fx*round - lw/2, Y: b.Y + oy + fy*round - lh/2, W: lw, H: lh})
+					// The letter as the lens shows it: enlarged, and squeezed
+					// along the way to the middle.
+					box := lensBox(ui.Point{X: b.X + ox + fx*round, Y: b.Y + oy + fy*round}, lw, lh, turn, radial, round)
+					shown = rectAround(shown, rectAcross(box, b))
 				}
 			}
 			// The words take the mouse in the floating lyrics' window, and
@@ -228,6 +231,25 @@ func (a *app) fisheyeLyrics(c *ui.Context, pinned bool) {
 			a.floatHit(shown)
 		}
 	})
+}
+
+// lensBox is the box around a w by h box centered at mid, turned by
+// -turn degrees, scaled radial by round, and turned back, as a letter
+// through the lens is drawn.
+func lensBox(mid ui.Point, w, h, turn, radial, round float32) ui.Rect {
+	sin, cos := math.Sincos(float64(turn) * math.Pi / 180)
+	s, k := float32(sin), float32(cos)
+	lo, hi := ui.Point{X: mid.X, Y: mid.Y}, ui.Point{X: mid.X, Y: mid.Y}
+	for _, corner := range [][2]float32{{-w / 2, -h / 2}, {w / 2, -h / 2}, {-w / 2, h / 2}, {w / 2, h / 2}} {
+		x, y := corner[0], corner[1]
+		// Turned by -turn, scaled, turned back by turn.
+		x, y = x*k+y*s, -x*s+y*k
+		x, y = x*radial, y*round
+		x, y = x*k-y*s, x*s+y*k
+		lo.X, lo.Y = min(lo.X, mid.X+x), min(lo.Y, mid.Y+y)
+		hi.X, hi.Y = max(hi.X, mid.X+x), max(hi.Y, mid.Y+y)
+	}
+	return ui.Rect{X: lo.X, Y: lo.Y, W: hi.X - lo.X, H: hi.Y - lo.Y}
 }
 
 // needsShaping reports whether word is written in letters that join or

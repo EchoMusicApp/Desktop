@@ -42,6 +42,9 @@ type fullScreenState struct {
 	seek               float64
 	seeking            bool
 	seekSong, seekPeer string
+	// seekDrawn is whether the Classic seek bar was drawn this frame: one
+	// gone from sight ends its drag, seeking nowhere.
+	seekDrawn bool
 	// code is the Code theme's rows of the song, made once for its lyrics.
 	code *codeCache
 }
@@ -77,6 +80,8 @@ func (a *app) openFullScreen() {
 
 func (a *app) closeFullScreen() {
 	a.fullScreen.open = false
+	a.fullScreen.seeking = false // a drag on the Classic bar ends, seeking nowhere
+	a.endScrubBy("full-screen")
 	if a.desktop != nil && a.desktop.win != nil && a.desktop.win.IsFullScreen() {
 		a.desktop.win.SetFullScreen(false)
 	}
@@ -109,6 +114,11 @@ func (a *app) fullScreenView(c *ui.Context) {
 	fsTheme := m3.New(m3.Config{Seed: seed, Mode: m3.Dark, Style: m3.Vibrant, Font: base.Font}, true)
 	m3.Provide(c, fsTheme)
 	sc := fsTheme.Scheme
+	if fs := &a.fullScreen; !fs.seekDrawn {
+		fs.seeking = false
+	} else {
+		fs.seekDrawn = false
+	}
 
 	if c.Shortcut(0, ui.KeyEscape) {
 		a.closeFullScreen()

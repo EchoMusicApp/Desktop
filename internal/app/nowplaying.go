@@ -181,6 +181,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	a.nowPlaying.playerShown = true
 	if a.nowPlaying.closing && lift >= riseDistance-0.5 {
 		a.nowPlaying.open, a.nowPlaying.closing = false, false
+		a.endScrubBy("now-playing")
 		if a.nowPlaying.navigateToSet {
 			part := a.nowPlaying.navigateTo
 			a.nowPlaying.navigateToSet = false

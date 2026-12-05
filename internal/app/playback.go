@@ -27,6 +27,8 @@ type playback struct {
 	scrubOwner          string    // the position slider being dragged, the one to seek as it lets go
 	scrubSong           string    // the song it was dragged on
 	scrubPeer           string    // and the Echo Connect device
+	scrubDropped        bool      // a drag another song or device ended, still held
+	scrubDroppedBy      string    // by this slider
 	lanPosFrom          float64   // where the device Echo Connect controls was at lanPosAt,
 	lanPosAt            time.Time // to run on from there while it plays
 	seekTarget          time.Duration
@@ -460,7 +462,7 @@ func (a *app) poll() {
 		// last said it was, by the clock.
 		switch {
 		case a.scrubbing:
-		case !a.effectivePlaying() || a.lanPosAt.IsZero():
+		case a.lanPosAt.IsZero():
 			a.lanMark(a.scrub) // it plays on from here
 		default:
 			a.scrub = a.lanPosition()

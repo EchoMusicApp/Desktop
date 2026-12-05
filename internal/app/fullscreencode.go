@@ -350,23 +350,26 @@ func (a *app) codeLyrics(c *ui.Context, size float32, pinned bool) {
 			row(codeKey{line: r.line, part: r.part}, 0, func() ui.Element {
 				// The finished row and its cursor, unseen, size the box the row
 				// is typed into from its left, for it to end where it is
-				// centered.
-				return ui.Box(c.Key("typing")).Shrink(0).PassThrough().Children(func() {
+				// centered. What is typed, and its cursor, is what shows.
+				var typed ui.Element
+				ui.Box(c.Key("typing")).Shrink(0).PassThrough().Children(func() {
 					ui.Row(c.Key("size")).AlignItems(ui.Center).Opacity(0).Children(func() {
 						ui.Text(c.Key("text"), final).Font(codeFamily).FontSize(font).FontWeight(600).SingleLine().Shrink(0)
 						a.codeCursor(c, font, true)
 					})
-					ui.Row(c.Key("typed")).Absolute().Left(0).Top(0).Bottom(0).AlignItems(ui.Center).Children(func() {
+					typed = ui.Row(c.Key("typed")).Absolute().Left(0).Top(0).Bottom(0).AlignItems(ui.Center)
+					typed.Children(func() {
 						if done {
 							ui.RichText(c.Key("text"), codeSpans(r.words, r.shape, typing, typing.Alpha(0.7), white)...).
 								Font(codeFamily).FontSize(font).FontWeight(600).SingleLine().Shrink(0).TextShadow(0, 1, 5, shadow)
-						} else if typed := codeTyped(r.words, whole, letters); typed != "" {
-							ui.Text(c.Key("text"), typed).Font(codeFamily).FontSize(font).FontWeight(600).TextColor(typing).
+						} else if text := codeTyped(r.words, whole, letters); text != "" {
+							ui.Text(c.Key("text"), text).Font(codeFamily).FontSize(font).FontWeight(600).TextColor(typing).
 								SingleLine().Shrink(0).TextShadow(0, 1, 5, shadow)
 						}
 						a.codeCursor(c, font, !done)
 					})
 				})
+				return typed
 			})
 		})
 	})

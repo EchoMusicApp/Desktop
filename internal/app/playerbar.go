@@ -93,22 +93,42 @@ func (a *app) barScrubber(c *ui.Context) {
 // dragged and let go, or moved by the keyboard. Dragging it holds the
 // position where it is, a.scrubbing; only the slider being dragged seeks
 // when it lets go, and only if the song and the device it was dragged on
-// still play: else it lets the position follow playback again.
+// still play: another coming on ends the drag there, for good, and lets
+// the position follow playback again.
 func (a *app) scrubWith(slider ui.Element, owner string) {
 	pressed := slider.Pressed()
+	mine := a.scrubbing && a.scrubOwner == owner
 	switch {
-	case pressed && (!a.scrubbing || a.scrubOwner != owner):
-		a.scrubbing, a.scrubOwner = true, owner
-		a.scrubSong, a.scrubPeer = a.current.VideoID, a.lanActivePeerID
-	case a.scrubbing && a.scrubOwner == owner && !pressed:
-		a.scrubbing, a.scrubOwner = false, ""
-		if a.scrubSong == a.current.VideoID && a.scrubPeer == a.lanActivePeerID {
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		} else {
+	case mine && (a.scrubSong != a.current.VideoID || a.scrubPeer != a.playTarget()):
+		a.scrubFromPlayback()
+		a.scrubDropped = pressed && owner != ""
+		a.scrubDroppedBy = owner
+	case a.scrubDropped && a.scrubDroppedBy == owner:
+		// Held still after another song or device came on: it seeks nowhere
+		// until it is let go.
+		if !pressed {
+			a.scrubDropped, a.scrubDroppedBy = false, ""
 			a.scrub = a.effectivePosition().Seconds()
 		}
+	case pressed && !mine:
+		a.scrubbing, a.scrubOwner = true, owner
+		a.scrubSong, a.scrubPeer = a.current.VideoID, a.playTarget()
+	case mine && !pressed:
+		a.scrubbing, a.scrubOwner = false, ""
+		a.seek(time.Duration(a.scrub * float64(time.Second)))
 	case slider.Changed() && !pressed && !a.scrubbing:
 		a.seek(time.Duration(a.scrub * float64(time.Second)))
+	}
+}
+
+// endScrubBy ends a drag on the position slider owner as it goes from
+// sight, seeking nowhere; a drag on another is left as it is.
+func (a *app) endScrubBy(owner string) {
+	if a.scrubbing && a.scrubOwner == owner {
+		a.scrubFromPlayback()
+	}
+	if a.scrubDroppedBy == owner {
+		a.scrubDropped, a.scrubDroppedBy = false, ""
 	}
 }
 

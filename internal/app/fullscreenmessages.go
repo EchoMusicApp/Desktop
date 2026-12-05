@@ -111,18 +111,22 @@ func (a *app) messagesPage(c *ui.Context, o messagesRoom) {
 	cur := threadAt(l.synced, thread, at)
 	page := ui.Column(c.Key("fs-messages")).Grow(1).FillWidth().MinHeight(0).Padding(o.top, o.side, 8).
 		AlignItems(ui.Center).Label("Messages lyrics")
-	var head, room, talk ui.Element
+	var head, room ui.Element
+	var parts []ui.Element
 	page.Children(func() {
 		head = a.messagesHeader(c, o.size, o.shadow)
 		room = ui.Column(c.Key("fs-thread-room")).Grow(1).MinHeight(0).FillWidth().Justify(pick(o.bottom, ui.End, ui.Center)).
 			AlignItems(ui.Center).Clip()
-		room.Children(func() { talk = a.messagesThread(c, l.synced, thread, cur, at, o.size, o.width, o.shadow) })
+		room.Children(func() { parts = a.messagesThread(c, l.synced, thread, cur, at, o.size, o.width, o.shadow) })
 	})
 	if o.shadow {
-		// Over any window, in the floating lyrics: the song's name and the
-		// conversation, as far as it shows, take the mouse there.
+		// Over any window, in the floating lyrics: the song's name, the time
+		// and the bubbles, as far as they show, take the mouse there, and
+		// not the room beside a short bubble.
 		a.floatHit(head.LayoutBounds())
-		a.floatHit(rectAcross(talk.LayoutBounds(), room.LayoutBounds()))
+		for _, part := range parts {
+			a.floatHit(rectAcross(part.LayoutBounds(), room.LayoutBounds()))
+		}
 	}
 }
 
@@ -142,26 +146,28 @@ func (a *app) messagesHeader(c *ui.Context, size float32, shadow bool) ui.Elemen
 }
 
 // messagesThread is the verse being sung as a conversation, up to the
-// message being sung, cur, under the time.
-func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []threadMessage, cur int, at time.Duration, size, width float32, shadow bool) ui.Element {
+// message being sung, cur, under the time: what shows of it, the time and
+// each bubble.
+func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []threadMessage, cur int, at time.Duration, size, width float32, shadow bool) []ui.Element {
 	white := ui.RGB(255, 255, 255)
 	if cur < 0 {
-		return ui.Element{}
+		return nil
 	}
+	var parts []ui.Element
 	verse := thread[cur].verse
 	first := cur
 	for first > 0 && thread[first-1].verse == verse && cur-first+1 < threadShown {
 		first--
 	}
 	move := &ui.Animation{Spring: ui.SpringOptions{Duration: 420 * time.Millisecond, Bounce: 0.12}}
-	return ui.Column(c.Key(threadKey{verse: verse})).Width(width).Shrink(0).Gap(size * 0.22).
+	ui.Column(c.Key(threadKey{verse: verse})).Width(width).Shrink(0).Gap(size * 0.22).
 		Transition(ui.ElementTransition{
 			Animation: move, Enter: &ui.Motion{Y: 12}, Exit: &ui.Motion{Y: -12, Scale: 0.97, Blur: 10},
 			ExitDuration: 500 * time.Millisecond,
 		}).Children(func() {
 		stamp := "Today " + c.Now().Format("3:04")
-		ui.Text(c.Key("stamp"), stamp).FontSize(size*0.58).FontWeight(600).TextColor(white.Alpha(0.55)).
-			TextShadow(0, 1, 4, pick(shadow, floatShadow, ui.Transparent)).AlignSelf(ui.Center).Margin(0, 0, size*0.35)
+		parts = append(parts, ui.Text(c.Key("stamp"), stamp).FontSize(size*0.58).FontWeight(600).TextColor(white.Alpha(0.55)).
+			TextShadow(0, 1, 4, pick(shadow, floatShadow, ui.Transparent)).AlignSelf(ui.Center).Margin(0, 0, size*0.35))
 		for i := first; i <= cur; i++ {
 			m := thread[i]
 			line := lines[m.line]
@@ -171,9 +177,10 @@ func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []thread
 			}
 			last := i == cur || thread[i+1].sent != m.sent
 			turn := i > first && thread[i-1].sent != m.sent
-			messageBubble(c, i, lineWords(line, end), at, size, width*0.8, m.sent, last, turn, move)
+			parts = append(parts, messageBubble(c, i, lineWords(line, end), at, size, width*0.8, m.sent, last, turn, move))
 		}
 	})
+	return parts
 }
 
 // threadKey keys a verse's thread, or a message of it.
@@ -185,7 +192,8 @@ type threadKey struct{ verse, message int }
 // in as they are sung, each popping up from small, the bubble wide enough
 // from the first for all of them. A new message swooshes up from below,
 // large and blurred as if moving fast, sharpening as it settles.
-func messageBubble(c *ui.Context, i int, words []starWord, at time.Duration, size, maxW float32, sent, last, turn bool, move *ui.Animation) {
+func messageBubble(c *ui.Context, i int, words []starWord, at time.Duration, size, maxW float32, sent, last, turn bool, move *ui.Animation) ui.Element {
+	var bubble ui.Element
 	white := ui.RGB(255, 255, 255)
 	bg := pick(sent, sentBubble, receivedBubble)
 	row := ui.Row(c.Key(threadKey{-1, i})).FillWidth().Shrink(0).Justify(pick(sent, ui.End, ui.Start)).
@@ -214,6 +222,7 @@ func messageBubble(c *ui.Context, i int, words []starWord, at time.Duration, siz
 		} else {
 			b.Radius(r)
 		}
+		bubble = b
 		b.Children(func() {
 			pop := ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond, Bounce: 0.45}}
 			for j, w := range words {
@@ -225,6 +234,7 @@ func messageBubble(c *ui.Context, i int, words []starWord, at time.Duration, siz
 			}
 		})
 	})
+	return bubble
 }
 
 // drawBubbleTail draws the tail curling out of the bottom corner of the

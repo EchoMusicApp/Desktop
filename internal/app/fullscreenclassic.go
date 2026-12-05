@@ -122,6 +122,7 @@ func fullScreenBar(c *ui.Context, key, label string, value *float64, lo, hi floa
 // key seeks at once.
 func (a *app) fullScreenSeek(c *ui.Context) {
 	fs := &a.fullScreen
+	fs.seekDrawn = true
 	white := ui.RGB(255, 255, 255)
 	known := a.total > 0
 	total, pos := a.total.Seconds(), &fs.seek
@@ -140,9 +141,9 @@ func (a *app) fullScreenSeek(c *ui.Context) {
 		fs.seeking = known && dragging
 		switch {
 		case fs.seeking && !was:
-			fs.seekSong, fs.seekPeer = a.current.VideoID, a.lanActivePeerID
+			fs.seekSong, fs.seekPeer = a.current.VideoID, a.playTarget()
 		case !known || fs.seeking:
-		case was && (fs.seekSong != a.current.VideoID || fs.seekPeer != a.lanActivePeerID):
+		case was && (fs.seekSong != a.current.VideoID || fs.seekPeer != a.playTarget()):
 			// Another song, or device, came on while it was dragged: the place
 			// was in the one before.
 			fs.seek = min(max(a.effectivePosition().Seconds(), 0), total)

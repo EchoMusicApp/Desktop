@@ -217,6 +217,7 @@ func TestThePillShowsALongLine(t *testing.T) {
 	long := "This line goes on and on far past the end of the pill and then some more words still"
 	// Untimed, so that it looks the same all the while it is sung: all that
 	// changes is where it is.
+	var end ui.Rect // the line's end, as far as the pill shows it, late in the line
 	shots := func(text string) (early, late *image.RGBA, lastWord ui.Rect, lastWordLate ui.Rect) {
 		a.nowPlaying.lyrics.synced = []lyrics.Line{{At: 0, Text: text}, {At: 10 * time.Second, Text: "Next"}}
 		last := strings.Fields(text)[len(strings.Fields(text))-1]
@@ -235,6 +236,17 @@ func TestThePillShowsALongLine(t *testing.T) {
 			shot := image.NewRGBA(img.Rect)
 			copy(shot.Pix, img.Pix)
 			imgs = append(imgs, shot)
+			// The last word, or, drawn whole, the line ending with it, as far
+			// as the pill shows it.
+			name := last
+			if _, ok := tt.Find(last); !ok {
+				for _, s := range tt.Texts() {
+					if strings.HasSuffix(s, last) {
+						name = s
+					}
+				}
+			}
+			end, _ = tt.Find(name)
 			box, _ := tt.Find(last)
 			boxes = append(boxes, box)
 		}
@@ -258,10 +270,9 @@ func TestThePillShowsALongLine(t *testing.T) {
 		if n := differ(early, late); n < 200 {
 			t.Fatalf("%s: the long line did not move as it was sung (%d pixels changed)", animation.label, n)
 		}
-		// Drawn word by word, its last word comes into the pill from its
-		// right.
-		if word != (ui.Rect{}) && word.H > 0 && wordLate.W <= 0 {
-			t.Fatalf("%s: the long line's last word never shows: %+v, then %+v", animation.label, word, wordLate)
+		// Late in the line its end is in the pill.
+		if end.W <= 0 || end.H <= 0 || end.X < 0 || end.X+end.W > 300 {
+			t.Fatalf("%s: the long line's end does not show late in it: %+v", animation.label, end)
 		}
 		if word.W > 0 && word.X+word.W < 300 && word.X < 200 && wordLate.W > 0 && wordLate.X >= word.X {
 			t.Fatalf("%s: the long line's last word did not move left: %+v, then %+v", animation.label, word, wordLate)
@@ -903,6 +914,8 @@ func TestUnpinningEndsADragOnTheCardsBar(t *testing.T) {
 	a := floatingTestApp(t)
 	a.settings.FloatingLyricsLayout = "card"
 	a.resumeID = a.current.VideoID
+	// Dragged on the song playing, on this device, as the bar is.
+	a.floatUI.scrubSong, a.floatUI.scrubPeer = a.current.VideoID, a.playTarget()
 	a.floatUI.scrubbing, a.floatUI.scrub = true, a.total.Seconds()*0.8
 	a.setFloatingLyrics(false)
 	a.setFloatingLyrics(true)
@@ -1041,5 +1054,29 @@ func TestTheControlledDevicesPositionRunsOnBetweenUpdates(t *testing.T) {
 	a.lanPosAt = a.lanPosAt.Add(-5 * time.Second)
 	if got := a.effectivePosition().Seconds(); got != 30 {
 		t.Fatalf("paused at 30 s, the device is at %.2fs", got)
+	}
+}
+
+// Stars timed out of order all show once sung: at 3.5 s, of words sung at
+// 0, 3, 2 and 9 s, the first three show and the last does not yet.
+func TestTheConstellationShowsStarsSungOutOfOrder(t *testing.T) {
+	a := floatingTestApp(t)
+	a.settings.FloatingLyricsTheme = "constellation"
+	a.nowPlaying.lyrics.synced = []lyrics.Line{{At: 0, Text: "one two three four", Words: []lyrics.Word{
+		{At: 0, Text: "one "}, {At: 3 * time.Second, Text: "two "}, {At: 2 * time.Second, Text: "three "}, {At: 9 * time.Second, Text: "four"},
+	}}}
+	a.resumeID, a.scrub = a.current.VideoID, 3.5
+	w, h := floatingWindowSize(floatingShape(&a.settings), "", false)
+	tt := ui.NewTester(a.floatingLyricsView, w, h)
+	for i := 0; i < 20; i++ {
+		tt.Advance(50 * time.Millisecond)
+	}
+	for _, word := range []string{"one", "two", "three"} {
+		if _, ok := tt.Find(word); !ok {
+			t.Fatalf("%q, sung, is missing: %q", word, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("four"); ok {
+		t.Fatalf("\"four\", sung at 9 s, shows at 3.5 s: %q", tt.Texts())
 	}
 }

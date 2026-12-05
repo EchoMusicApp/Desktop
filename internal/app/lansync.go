@@ -417,14 +417,39 @@ func (a *app) lanMark(at float64) {
 // seconds: where it last was, as it said or was told, and as long since as
 // it has played; while a slider is dragged, where it is dragged to.
 func (a *app) lanPosition() float64 {
-	if a.scrubbing || a.lanPosAt.IsZero() || !a.effectivePlaying() {
+	switch {
+	case a.scrubbing || a.lanPosAt.IsZero():
 		return a.scrub
+	case !a.effectivePlaying():
+		return a.lanPosFrom
 	}
 	at := a.lanPosFrom + time.Since(a.lanPosAt).Seconds()
 	if a.total > 0 {
 		at = min(at, a.total.Seconds())
 	}
 	return max(at, 0)
+}
+
+// playTarget names the device a seek goes to: the Echo Connect device
+// being controlled, or "" for this one.
+func (a *app) playTarget() string {
+	if peer, ok := a.activeLANPeer(); ok {
+		return peer.ID
+	}
+	return ""
+}
+
+// scrubFromPlayback ends a drag on a position slider, seeking nowhere, and
+// puts the position back where playback is: for the device being
+// controlled, where it last said it was, not where the slider was dragged.
+func (a *app) scrubFromPlayback() {
+	a.scrubbing, a.scrubOwner = false, ""
+	if _, remote := a.activeLANPeer(); remote && a.lanPosAt.IsZero() {
+		if st, ok := a.lanRemoteStates[a.lanActivePeerID]; ok {
+			a.lanMark(float64(st.PositionMs) / 1000)
+		}
+	}
+	a.scrub = a.effectivePosition().Seconds()
 }
 
 func (a *app) attachLANControllerByID(peerID string) {
@@ -575,6 +600,7 @@ func (a *app) sendHandoffToPeer(peer lansync.Peer) {
 	}
 	a.lanActivePeerID = peer.ID
 	a.lanSuppressUntil = time.Now().Add(1800 * time.Millisecond)
+	a.lanPosAt = time.Time{} // where this device was is not where the other is
 	st := a.buildLANPeerState()
 	payload := lansync.HandoffPayload{
 		Items:           st.Queue,

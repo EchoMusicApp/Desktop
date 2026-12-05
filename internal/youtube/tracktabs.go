@@ -179,8 +179,12 @@ func (c *Client) trackTabBrowseID(ctx context.Context, videoID string, pageTypes
 			return browseID, nil
 		}
 	}
-	return "", fmt.Errorf("youtube: track response has no %s tab", strings.Join(pageTypes, " or "))
+	return "", fmt.Errorf("youtube: track response has no %s tab: %w", strings.Join(pageTypes, " or "), ErrNoTab)
 }
+
+// ErrNoTab is the error for a track without the tab asked for, as a song
+// without lyrics: looking again finds none either.
+var ErrNoTab = errors.New("no such tab")
 
 func musicTabBrowseID(root any, pageType string) string {
 	var walk func(any, []any) string

@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -73,6 +74,7 @@ func (a *app) loadLyrics() {
 		l.rev++
 		switch {
 		case l.text != "" || len(l.synced) > 0:
+			l.err = ""
 		case err != nil:
 			l.err, l.videoID = "Couldn't load lyrics. Try again in a moment.", ""
 		default:
@@ -168,8 +170,15 @@ func findLyrics(ctx context.Context, lookup lyrics.Source, client *youtube.Clien
 			}
 		case ctx.Err() != nil:
 			return found, ctx.Err()
-		case plain.text == "":
-			found.footer = footer
+		default:
+			if plain.text == "" {
+				found.footer = footer
+			}
+			// YouTube Music could not be reached: a retry may find lyrics
+			// there, which a song without a lyrics tab has none of.
+			if lookupErr == nil && !errors.Is(err, youtube.ErrNoTab) {
+				lookupErr = err
+			}
 		}
 	}
 	found.text = plain.text

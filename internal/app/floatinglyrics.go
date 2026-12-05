@@ -90,6 +90,9 @@ type floatingUI struct {
 	// scrubSong and scrubPeer are the song, and the device, the bar was
 	// dragged on: it seeks there as it lets go only if they still play.
 	scrubSong, scrubPeer string
+	// barDrawn is whether the card's progress bar was drawn this frame: one
+	// gone from sight, as the card goes, ends its drag, seeking nowhere.
+	barDrawn bool
 	// seeing is set while the transparency slider is dragged, which saves
 	// the setting once it lets go.
 	seeing bool
@@ -481,6 +484,10 @@ func (a *app) floatingLyricsView(c *ui.Context) {
 	c.Root().Background(ui.Transparent)
 	sc := theme.Scheme
 	k := floatingScale(a.settings.FloatingLyricsSize)
+	if !a.floatUI.barDrawn {
+		a.floatUI.scrubbing = false
+	}
+	a.floatUI.barDrawn = false
 	var hit ui.Element
 	switch a.settings.FloatingLyricsLayout {
 	case "card":
@@ -502,7 +509,29 @@ func (a *app) floatingLyricsView(c *ui.Context) {
 	}
 	if b := hit.LayoutBounds(); b.W > 0 && b.H > 0 {
 		a.floatingInputRegion(b)
+	} else {
+		// Not measured yet, as just after the themes gave way to it: the
+		// window takes the mouse all over until it is, next frame.
+		a.floatUI.hits = a.floatUI.hits[:0]
+		if a.floatingWholeWindow() {
+			c.AnimationFrame()
+		}
 	}
+}
+
+// floatingWholeWindow lets the floating window take the mouse all over,
+// reporting whether it did not before.
+func (a *app) floatingWholeWindow() bool {
+	d := a.desktop
+	if d == nil {
+		return false
+	}
+	if w := d.floating.win.Load(); w != nil && d.floating.region != nil {
+		d.floating.region = nil
+		w.SetInputRegion(nil)
+		return true
+	}
+	return false
 }
 
 // floatingThemedLyrics shows the lyrics as the full screen does in one of
@@ -848,6 +877,7 @@ func (a *app) floatingArt(c *ui.Context, st *coverState, size, radius float32) u
 // The bar can be clicked or dragged to play from elsewhere in the song.
 func (a *app) floatingProgress(c *ui.Context, sc m3.Scheme, k float32) {
 	u := &a.floatUI
+	u.barDrawn = true
 	white := sc.OnSurface
 	known := a.total > 0
 	total, pos := a.total.Seconds(), &u.scrub
@@ -868,9 +898,9 @@ func (a *app) floatingProgress(c *ui.Context, sc m3.Scheme, k float32) {
 		u.scrubbing = known && dragging
 		switch {
 		case u.scrubbing && !was:
-			u.scrubSong, u.scrubPeer = a.current.VideoID, a.lanActivePeerID
+			u.scrubSong, u.scrubPeer = a.current.VideoID, a.playTarget()
 		case !known || u.scrubbing:
-		case was && (u.scrubSong != a.current.VideoID || u.scrubPeer != a.lanActivePeerID):
+		case was && (u.scrubSong != a.current.VideoID || u.scrubPeer != a.playTarget()):
 			// Another song, or device, came on while it was dragged: the place
 			// was in the one before.
 			u.scrub = min(max(a.effectivePosition().Seconds(), 0), total)

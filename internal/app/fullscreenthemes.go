@@ -271,15 +271,25 @@ func skyFrameIn(stars []skyStar, first int, w, h, unit float32, pinned bool) (ox
 
 // skyLit is how much star i shines as the one being sung, from 0 to 1, at
 // the song's time at with star cur sung last: all of it while it is, its
-// glow going over skyFadeOut once the next word is.
+// glow going over skyFadeOut once the word sung next after it, by time, is.
 func skyLit(stars []skyStar, i, cur int, at time.Duration) float32 {
 	switch {
 	case i == cur:
 		return 1
-	case i > cur || i+1 >= len(stars):
+	case stars[i].at > at:
 		return 0
 	}
-	gone := float64(at-stars[i+1].at) / float64(skyFadeOut)
+	then, found := time.Duration(0), false
+	for j, s := range stars {
+		after := s.at > stars[i].at || s.at == stars[i].at && j > i
+		if j != i && after && (!found || s.at < then) {
+			then, found = s.at, true
+		}
+	}
+	if !found {
+		return 0
+	}
+	gone := float64(at-then) / float64(skyFadeOut)
 	return float32(1 - min(max(gone, 0), 1))
 }
 
@@ -288,15 +298,27 @@ func skyLit(stars []skyStar, i, cur int, at time.Duration) float32 {
 // out as the word is sung, quick at first and slowing as it nears it.
 // next is -1 when cur is its constellation's last.
 func skyTrace(stars []skyStar, cur int, at time.Duration) (next int, part float32) {
-	if cur < 0 || cur+1 >= len(stars) || stars[cur+1].section != stars[cur].section {
+	if cur < 0 {
 		return -1, 0
 	}
-	gap := stars[cur+1].at - stars[cur].at
+	// The next star of the constellation sung after it: one timed before
+	// it is sung already.
+	next = -1
+	for j := cur + 1; j < len(stars) && stars[j].section == stars[cur].section; j++ {
+		if stars[j].at >= stars[cur].at {
+			next = j
+			break
+		}
+	}
+	if next < 0 {
+		return -1, 0
+	}
+	gap := stars[next].at - stars[cur].at
 	if gap <= 0 {
-		return cur + 1, 1
+		return next, 1
 	}
 	t := min(max(float64(at-stars[cur].at)/float64(gap), 0), 1)
-	return cur + 1, float32(1 - (1-t)*(1-t))
+	return next, float32(1 - (1-t)*(1-t))
 }
 
 // buildStarSky makes constellations of a song's words in the order they
@@ -512,9 +534,25 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 		return
 	}
 	section := stars[cur].section
-	first := cur
+	first, last := cur, cur
 	for first > 0 && stars[first-1].section == section {
 		first--
+	}
+	for last+1 < len(stars) && stars[last+1].section == section {
+		last++
+	}
+	// The stars sung so far, by their times, in order or not.
+	sung := func(i int) bool { return i >= first && stars[i].at <= at }
+	// Whole words in sight, clear of the top bar and the song's name.
+	within := ui.Rect{X: b.W * 0.03, Y: b.H * 0.02, W: b.W * 0.94, H: b.H * 0.88}
+	if pinned {
+		within = ui.Rect{X: 2, Y: 2, W: b.W - 4, H: b.H - 4}
+	}
+	// The widest word of the constellation, at a size of 1: a word too
+	// wide for the room at the least size it gets is drawn smaller.
+	var widest float32
+	for i := first; i <= last; i++ {
+		widest = max(widest, wordWidth(stars[i].text, 1))
 	}
 	// The words' sizes at a scale: as large beside the stars as they are
 	// full screen, pinned, for them to have the room around them the sky
@@ -523,19 +561,19 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 	sizes := func(scale float32) (small, big float32) {
 		if pinned {
 			small = min(max(15*scale/86, 10.5), 18)
-			return small, small * 1.75
+			big = small * 1.75
+		} else {
+			small = min(max(15*scale/(min(b.W, b.H)*0.12), 12.5), 22)
+			big = min(max(small*2.3, 30), 60)
 		}
-		small = min(max(15*scale/(min(b.W, b.H)*0.12), 12.5), 22)
-		return small, min(max(small*2.3, 30), 60)
+		if fits := within.W * 0.9 / max(widest, 1e-3); big > fits {
+			big, small = fits, min(small, fits)
+		}
+		return small, big
 	}
 	ox, oy, scale := skyFrame(stars, first, b.W, b.H)
 	if pinned {
 		ox, oy, scale = skyFrameIn(stars, first, b.W, b.H, skyPinUnit, true)
-	}
-	// Whole words in sight, clear of the top bar and the song's name.
-	within := ui.Rect{X: b.W * 0.03, Y: b.H * 0.02, W: b.W * 0.94, H: b.H * 0.88}
-	if pinned {
-		within = ui.Rect{X: 2, Y: 2, W: b.W - 4, H: b.H - 4}
 	}
 	ox, oy, scale = skyFit(stars, first, within, ox, oy, scale, sizes)
 	small, big := sizes(scale)
@@ -569,12 +607,15 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 			// The lines: those to the stars sung so far thin and faint, the
 			// one into the star being sung brighter, and the one drawing on
 			// to the next star brightest at its tip.
-			for i := first; i <= cur; i++ {
+			for i := first; i <= last; i++ {
+				if !sung(i) {
+					continue
+				}
 				s, lit := stars[i], skyLit(stars, i, cur, at)
-				if s.from >= first {
+				if s.from >= 0 && sung(s.from) {
 					starLine(p, pt(s.from), pt(i), 1, 1, white.Alpha(0.2+0.3*lit))
 				}
-				if s.link >= first {
+				if s.link >= 0 && sung(s.link) {
 					starLine(p, pt(s.link), pt(i), out(i, skyLinkGrows), 1, white.Alpha(0.16))
 				}
 			}
@@ -596,7 +637,10 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 				}, 0)
 				drawDiamond(p, to, 3.4*come, white.Alpha(0.95))
 			}
-			for i := first; i <= cur; i++ {
+			for i := first; i <= last; i++ {
+				if !sung(i) {
+					continue
+				}
 				q, come, lit := pt(i), out(i, skyPopIn), skyLit(stars, i, cur, at)
 				rest := pick[float32](stars[i].line == stars[cur].line, 5.5, 4.5)
 				if lit <= 0 {
@@ -623,7 +667,10 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 		})
 		sky.Children(func() {
 			grow := ui.Animation{Spring: ui.SpringOptions{Duration: 480 * time.Millisecond, Bounce: 0.25}}
-			for i := first; i <= cur; i++ {
+			for i := first; i <= last; i++ {
+				if !sung(i) {
+					continue
+				}
 				s := stars[i]
 				t := ui.Text(c.Key(i), s.text).SingleLine().PassThrough().Absolute()
 				sameLine := s.line == stars[cur].line
