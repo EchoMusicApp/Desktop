@@ -57,11 +57,51 @@ func TestEqualizerShapesTheChosenFrequency(t *testing.T) {
 	flatOutput := filteredPCM(t, base, flat)
 	boostedOutput := filteredPCM(t, base, boosted)
 	nearbyOutput := filteredPCM(t, nearby, boosted)
-	if got, want := rmsPCM(boostedOutput), rmsPCM(flatOutput); math.Abs(got-want) > want*0.12 {
-		t.Errorf("headroom-compensated 500 Hz RMS = %v, flat = %v", got, want)
+	// A +6 dB band doubles the level of its own frequency: boosts are no longer
+	// offset by turning the whole signal down.
+	if got, want := rmsPCM(boostedOutput), 2*rmsPCM(flatOutput); math.Abs(got-want) > want*0.08 {
+		t.Errorf("boosted 500 Hz RMS = %v, want about twice flat (%v)", got, want)
 	}
 	if target, other := rmsPCM(boostedOutput), rmsPCM(nearbyOutput); target < other*1.8 {
 		t.Errorf("boosted 500 Hz RMS = %v, 2 kHz RMS = %v, want the selected band to stand out", target, other)
+	}
+}
+
+func TestBigBoostsAreSoftLimitedInsteadOfClipped(t *testing.T) {
+	gains := make([]float64, EQBandCount)
+	gains[1] = 12
+	output := filteredPCM(t, sinePCM(62, time.Second), gains)
+	pinned := 0
+	for offset := 0; offset+1 < len(output); offset += bytesPerSample {
+		sample := int16(uint16(output[offset]) | uint16(output[offset+1])<<8)
+		if sample == math.MaxInt16 || sample == math.MinInt16 {
+			pinned++
+		}
+	}
+	if pinned > 0 {
+		t.Errorf("%d samples were pinned at full scale, want the limiter to keep peaks below it", pinned)
+	}
+	if rms := rmsPCM(output); rms < 0.5 {
+		t.Errorf("a +12 dB bass boost gave RMS %v, want it clearly louder than the 0.26 input", rms)
+	}
+}
+
+func TestSoftLimitLeavesQuietSamplesAlone(t *testing.T) {
+	for _, x := range []float64{0, 0.3, -0.5, eqLimitKnee, -eqLimitKnee} {
+		if got := softLimit(x); got != x {
+			t.Errorf("softLimit(%v) = %v, want it unchanged", x, got)
+		}
+	}
+	previous := softLimit(eqLimitKnee)
+	for x := eqLimitKnee + 0.01; x < 4; x += 0.01 {
+		got := softLimit(x)
+		if got < previous || got > eqLimitCeiling {
+			t.Fatalf("softLimit(%v) = %v after %v, want it rising and at most %v", x, got, previous, eqLimitCeiling)
+		}
+		if softLimit(-x) != -got {
+			t.Fatalf("softLimit is not symmetric at %v", x)
+		}
+		previous = got
 	}
 }
 

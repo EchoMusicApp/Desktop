@@ -9,6 +9,13 @@ import (
 const (
 	eqTransitionFrames = sampleRate / 20
 	eqBlockFrames      = 128
+
+	// eqQ is the bandwidth of every band, matching the Android app's 1.41.
+	eqQ = 1.41
+	// eqLimitKnee is where the soft limiter starts to bend peaks (about -1 dBFS),
+	// and eqLimitCeiling the level it approaches but never reaches.
+	eqLimitKnee    = 0.89
+	eqLimitCeiling = 0.98
 )
 
 type biquad struct {
@@ -37,12 +44,12 @@ func (e *equalizer) Set(gains []float64) {
 		config.bands[i] = biquad{b0: 1}
 	}
 	if len(gains) == EQBandCount {
-		boost := 0.0
+		// Like the Android app, boosts are not offset by cutting the whole
+		// signal (preamp 0 dB), so a bass boost really adds bass. Peaks that
+		// would clip are caught by the soft limiter in process instead.
 		for i, gain := range gains {
 			config.bands[i] = peakingEQ(EQFrequencies[i], gain)
-			boost = max(boost, gain)
 		}
-		config.gain = math.Pow(10, -boost/20)
 	}
 	e.target.Store(config)
 }
@@ -53,7 +60,7 @@ func peakingEQ(frequency, gainDB float64) biquad {
 	}
 	a := math.Pow(10, gainDB/40)
 	w := 2 * math.Pi * frequency / sampleRate
-	alpha := math.Sin(w) / (2 * 1.4)
+	alpha := math.Sin(w) / (2 * eqQ)
 	cos := math.Cos(w)
 	a0 := 1 + alpha/a
 	return biquad{
@@ -182,7 +189,7 @@ func (r *eqReader) process(pcm []byte) {
 					state.z2[channel] = coeff.b2*value - coeff.a2*output
 					value = output
 				}
-				value *= r.gain
+				value = softLimit(value * r.gain)
 				scaled := int(math.Round(value * 32768))
 				scaled = min(max(scaled, math.MinInt16), math.MaxInt16)
 				pcm[offset], pcm[offset+1] = byte(scaled), byte(scaled>>8)
@@ -197,4 +204,16 @@ func (r *eqReader) process(pcm []byte) {
 			}
 		}
 	}
+}
+
+// softLimit leaves samples below the knee untouched and bends louder ones
+// smoothly towards just under full scale, so EQ boosts never hard-clip.
+func softLimit(x float64) float64 {
+	magnitude := math.Abs(x)
+	if magnitude <= eqLimitKnee {
+		return x
+	}
+	headroom := eqLimitCeiling - eqLimitKnee
+	limited := eqLimitKnee + headroom*math.Tanh((magnitude-eqLimitKnee)/headroom)
+	return math.Copysign(limited, x)
 }
