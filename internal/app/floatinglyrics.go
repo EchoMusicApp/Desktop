@@ -226,6 +226,9 @@ func (a *app) syncFloatingLyrics() {
 		w.Invalidate()
 		return
 	}
+	// Opening, it shows the song's lyrics, a song paused since the app
+	// started too: looked up once, unless they are already.
+	a.loadFloatingLyrics()
 	s := &a.settings
 	width, height := a.floatingSize(floatingShape(s), s.FloatingLyricsSize, s.FloatingLyricsWide)
 	w := mygo.NewWindow(mygo.WindowOptions{

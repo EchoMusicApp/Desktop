@@ -35,6 +35,9 @@ type lyricsState struct {
 	text    string
 	synced  []lyrics.Line
 	rev     int // counts the lyrics stored, for what is made of them to follow new ones
+	// tried is the song last looked up, kept when a lookup that failed
+	// clears videoID for Retry.
+	tried   string
 	footer  string
 	err     string
 	lyricsFollow
@@ -66,7 +69,7 @@ func (a *app) loadLyrics() {
 	if item.Artist == "" {
 		item = a.withKnownCredits(item)
 	}
-	l.videoID, l.total = id, total
+	l.videoID, l.tried, l.total = id, id, total
 	startTask(a, &l.load, panelTimeout, func(ctx context.Context) (loadedLyrics, error) {
 		return findLyrics(ctx, a.lyricsSource, client, item, total)
 	}, func(found loadedLyrics, err error) {
@@ -85,7 +88,9 @@ func (a *app) loadLyrics() {
 
 func (a *app) refreshLyrics() {
 	l := &a.nowPlaying.lyrics
-	lookedUpWithoutLength := l.videoID == a.current.VideoID && l.total <= 0
+	// Found, or failed and not looked up again since.
+	looked := l.videoID == a.current.VideoID || l.err != "" && l.tried == a.current.VideoID
+	lookedUpWithoutLength := looked && l.total <= 0
 	lengthNowKnown := a.total > 0
 	if !lookedUpWithoutLength || !lengthNowKnown {
 		return

@@ -253,13 +253,16 @@ func lensBox(mid ui.Point, w, h, turn, radial, round float32) ui.Rect {
 }
 
 // needsShaping reports whether word is written in letters that join or
-// stack, and change their shapes as they do, so that it reads only drawn
-// whole: with marks over or under its letters, or in Arabic, Syriac, the
-// scripts of India, Thai, Lao, Tibetan, Myanmar, Khmer or Mongolian.
+// stack, and change their shapes as they do, or are written from right to
+// left, so that it reads only drawn whole: with marks over or under its
+// letters, or in Hebrew, Arabic, Syriac, the scripts of India, Thai, Lao,
+// Tibetan, Myanmar, Khmer or Mongolian.
 func needsShaping(word string) bool {
 	for _, r := range word {
 		switch {
 		case unicode.In(r, unicode.M), // marks over or under letters
+			r >= 0x0590 && r <= 0x05FF, // Hebrew, right to left
+			r >= 0xFB1D && r <= 0xFB4F, // Hebrew's joined forms
 			r >= 0x0600 && r <= 0x08FF, // Arabic, Syriac, Thaana, N'Ko and the rest
 			r >= 0x0900 && r <= 0x0DFF, // the scripts of India and Sri Lanka
 			r >= 0x0E00 && r <= 0x0FFF, // Thai, Lao and Tibetan

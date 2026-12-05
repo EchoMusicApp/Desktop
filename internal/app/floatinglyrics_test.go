@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1078,5 +1079,58 @@ func TestTheConstellationShowsStarsSungOutOfOrder(t *testing.T) {
 	}
 	if _, ok := tt.Find("four"); ok {
 		t.Fatalf("\"four\", sung at 9 s, shows at 3.5 s: %q", tt.Texts())
+	}
+}
+
+// Hebrew reads right to left, so the Fisheye theme draws it whole, as it
+// draws joined scripts; English it draws letter by letter.
+func TestTheFisheyeDrawsHebrewWhole(t *testing.T) {
+	if !needsShaping("שלום") || needsShaping("hello") {
+		t.Fatal("Hebrew should be drawn whole, English letter by letter")
+	}
+}
+
+// Lyrics whose lookup failed before the song's length came are looked up
+// again, once, when it does.
+func TestAFailedLookupIsTriedAgainWithTheSongsLength(t *testing.T) {
+	a := floatingTestApp(t)
+	l := &a.nowPlaying.lyrics
+	asked := 0
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		asked++
+		return lyrics.Result{Synced: floatingTestLines(0)}, nil
+	}
+	l.videoID, l.tried, l.total, l.err, l.synced = "", a.current.VideoID, 0, "Couldn't load lyrics. Try again in a moment.", nil
+	a.total = 50 * time.Second
+	a.refreshLyrics()
+	a.refreshLyrics()
+	if asked != 1 {
+		t.Fatalf("looked up %d times once the length came, want 1", asked)
+	}
+}
+
+// In the floating window, a verse of long messages taller than the window
+// keeps its newest bubble in sight.
+func TestTheNewestMessageShowsInALongThread(t *testing.T) {
+	a := floatingTestApp(t)
+	a.settings.FloatingLyricsTheme = "messages"
+	var lines []lyrics.Line
+	for i := 0; i < 6; i++ {
+		text := "this is a rather long message that wraps over several lines of its bubble number " + strconv.Itoa(i)
+		if i == 5 {
+			text += " zebra"
+		}
+		lines = append(lines, lyrics.Line{At: time.Duration(i) * time.Second, Text: text})
+	}
+	a.nowPlaying.lyrics.synced = lines
+	a.resumeID, a.scrub = a.current.VideoID, 9.9
+	w, h := floatingWindowSize(floatingShape(&a.settings), "", false)
+	tt := ui.NewTester(a.floatingLyricsView, w, h)
+	for i := 0; i < 30; i++ {
+		tt.Advance(50 * time.Millisecond)
+	}
+	box, ok := tt.Find("zebra")
+	if !ok || box.H <= 0 || box.Y < 0 || box.Y+box.H > float32(h) {
+		t.Fatalf("the newest message's last word is at %+v, not in the %dx%d window", box, w, h)
 	}
 }

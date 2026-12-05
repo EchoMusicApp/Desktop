@@ -82,6 +82,10 @@ func (a *app) closeFullScreen() {
 	a.fullScreen.open = false
 	a.fullScreen.seeking = false // a drag on the Classic bar ends, seeking nowhere
 	a.endScrubBy("full-screen")
+	if a.nowPlaying.volumeHeld { // a volume dragged as it closes is kept
+		a.nowPlaying.volumeHeld = false
+		a.saveSettings()
+	}
 	if a.desktop != nil && a.desktop.win != nil && a.desktop.win.IsFullScreen() {
 		a.desktop.win.SetFullScreen(false)
 	}
@@ -247,6 +251,10 @@ func (a *app) fullScreenView(c *ui.Context) {
 		fs.focusIn = stop.Focused()
 		if fs.controls {
 			fs.focusIn = a.fullScreenControls(c).FocusWithin() || fs.focusIn
+		} else {
+			// Gone, as beside the split Classic lyrics: a drag on their bar
+			// ends, seeking nowhere.
+			a.endScrubBy("full-screen")
 		}
 	})
 }

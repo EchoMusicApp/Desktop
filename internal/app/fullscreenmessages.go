@@ -117,7 +117,8 @@ func (a *app) messagesPage(c *ui.Context, o messagesRoom) {
 		head = a.messagesHeader(c, o.size, o.shadow)
 		room = ui.Column(c.Key("fs-thread-room")).Grow(1).MinHeight(0).FillWidth().Justify(pick(o.bottom, ui.End, ui.Center)).
 			AlignItems(ui.Center).Clip()
-		room.Children(func() { parts = a.messagesThread(c, l.synced, thread, cur, at, o.size, o.width, o.shadow) })
+		roomH := room.LayoutBounds().H
+		room.Children(func() { parts = a.messagesThread(c, l.synced, thread, cur, at, o.size, o.width, o.shadow, roomH) })
 	})
 	if o.shadow {
 		// Over any window, in the floating lyrics: the song's name, the time
@@ -147,8 +148,10 @@ func (a *app) messagesHeader(c *ui.Context, size float32, shadow bool) ui.Elemen
 
 // messagesThread is the verse being sung as a conversation, up to the
 // message being sung, cur, under the time: what shows of it, the time and
-// each bubble.
-func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []threadMessage, cur int, at time.Duration, size, width float32, shadow bool) []ui.Element {
+// each bubble. Taller than room, as long messages
+// make it, it rises by as much: the newest bubble shows, and the oldest go
+// off the top.
+func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []threadMessage, cur int, at time.Duration, size, width float32, shadow bool, room float32) []ui.Element {
 	white := ui.RGB(255, 255, 255)
 	if cur < 0 {
 		return nil
@@ -160,7 +163,11 @@ func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []thread
 		first--
 	}
 	move := &ui.Animation{Spring: ui.SpringOptions{Duration: 420 * time.Millisecond, Bounce: 0.12}}
-	ui.Column(c.Key(threadKey{verse: verse})).Width(width).Shrink(0).Gap(size * 0.22).
+	talk := ui.Column(c.Key(threadKey{verse: verse})).Width(width).Shrink(0).Gap(size * 0.22)
+	if h := talk.LayoutBounds().H; room > 0 && h > room {
+		talk.Margin(room-h, 0, 0)
+	}
+	talk.
 		Transition(ui.ElementTransition{
 			Animation: move, Enter: &ui.Motion{Y: 12}, Exit: &ui.Motion{Y: -12, Scale: 0.97, Blur: 10},
 			ExitDuration: 500 * time.Millisecond,
