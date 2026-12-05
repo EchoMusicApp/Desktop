@@ -1,0 +1,88 @@
+From b5885ddf5b94ee5c477464d7dc35d0d2b06184a8 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sat, 5 Dec 2026 09:51:15 +0100
+Subject: [PATCH 36/36] fix(podcasts): fall back to cached feed and podcast
+ shelves on load errors
+
+---
+ internal/app/navigation.go | 12 +++++++++++-
+ internal/youtube/browse.go | 29 ++++++++++++++++++++++++++++-
+ 2 files changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/internal/app/navigation.go b/internal/app/navigation.go
+index 08ade0d..98b55f0 100644
+--- a/internal/app/navigation.go
++++ b/internal/app/navigation.go
+@@ -151,10 +151,12 @@ func (a *app) loadPage(r *route, id string) {
+ 	client := a.client()
+ 	path := a.path()
+ 	p := a.page
++	hadCache := false
+ 	if a.desktop != nil && isCachedFeedRoute(r.id) {
+ 		if cached := readFeedCache(path); cached != nil {
+ 			a.applyPage(p, r, path, client, cached, false)
+ 			a.warmFeedThumbnails(cached)
++			hadCache = true
+ 		} else {
+ 			p.feed.loading, p.feed.err, p.feed.offline = true, "", false
+ 		}
+@@ -187,7 +189,15 @@ func (a *app) loadPage(r *route, id string) {
+ 		if err != nil {
+ 			p.rowsDirty = true
+ 			feed.loading, feed.partial = false, false
+-			feed.err, feed.offline = failure(err)
++			// A cached feed is better than a blocking error: keep showing it
++			// and report the failure as a soft, offline notice instead.
++			if hadCache && len(feed.sections) > 0 {
++				feed.err = ""
++				feed.offline = true
++				a.notice = "Could not refresh this page. Showing the saved copy."
++			} else {
++				feed.err, feed.offline = failure(err)
++			}
+ 			if cur := a.account.session; errors.Is(err, youtube.ErrUnauthorized) && cur != nil && cur.client == client {
+ 				a.checkSession()
+ 			}
+diff --git a/internal/youtube/browse.go b/internal/youtube/browse.go
+index 123d34f..159f953 100644
+--- a/internal/youtube/browse.go
++++ b/internal/youtube/browse.go
+@@ -69,7 +69,34 @@ func (c *Client) GetHomeFeed(ctx context.Context) (*BrowseResult, error) {
+ }
+ 
+ func (c *Client) GetPodcasts(ctx context.Context) (*BrowseResult, error) {
+-	return c.browse(ctx, "FEmusic_podcasts")
++	result, err := c.browse(ctx, "FEmusic_podcasts")
++	if err == nil && len(result.Sections) > 0 {
++		return result, nil
++	}
++	// YouTube sometimes answers the dedicated podcasts tab with an empty or
++	// unreadable response. The home and library feeds still carry the podcast
++	// shelves, so use those before giving up.
++	for _, browseID := range []string{"FEmusic_home", "FEmusic_library_landing"} {
++		fallback, fallbackErr := c.browse(ctx, browseID)
++		if fallbackErr != nil {
++			continue
++		}
++		var podcasts []MusicSection
++		for _, section := range fallback.Sections {
++			value := strings.ToLower(section.Title + " " + section.Kind)
++			if strings.Contains(value, "podcast") || strings.Contains(value, "episode") {
++				podcasts = append(podcasts, section)
++			}
++		}
++		if len(podcasts) > 0 {
++			fallback.Sections = podcasts
++			return fallback, nil
++		}
++	}
++	if err != nil {
++		return nil, err
++	}
++	return result, nil
+ }
+ 
+ func (c *Client) GetExplore(ctx context.Context) (*BrowseResult, error) {
+-- 
+2.56.0.windows.2
+

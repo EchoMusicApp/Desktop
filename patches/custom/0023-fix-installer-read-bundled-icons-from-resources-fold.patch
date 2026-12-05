@@ -1,7 +1,7 @@
 From 8b8124014098a26db2604508608ba59fde532764 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Mon, 30 Nov 2026 15:48:45 +0100
-Subject: [PATCH 23/34] fix(installer): read bundled icons from resources
+Subject: [PATCH 23/36] fix(installer): read bundled icons from resources
  folder
 
 ---

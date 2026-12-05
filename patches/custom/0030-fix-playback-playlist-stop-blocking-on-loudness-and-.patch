@@ -1,7 +1,7 @@
 From 280d60f82625cd7c47616831d0e82947405b0da5 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 4 Dec 2026 12:04:24 +0100
-Subject: [PATCH 30/34] fix(playback,playlist): stop blocking on loudness and
+Subject: [PATCH 30/36] fix(playback,playlist): stop blocking on loudness and
  load every playlist page
 
 ---

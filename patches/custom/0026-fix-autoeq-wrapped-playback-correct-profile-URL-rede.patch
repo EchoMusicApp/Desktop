@@ -1,7 +1,7 @@
 From 772cff97c9e9deaab65d7478351bfe6df8322185 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 4 Dec 2026 11:25:43 +0100
-Subject: [PATCH 26/34] fix(autoeq,wrapped,playback): correct profile URL,
+Subject: [PATCH 26/36] fix(autoeq,wrapped,playback): correct profile URL,
  redesign stories, find tools reliably
 
 ---

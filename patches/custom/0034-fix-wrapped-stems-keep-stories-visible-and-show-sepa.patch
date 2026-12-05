@@ -1,7 +1,7 @@
 From 103cd9c83cde727387e49f34b9425a5fbbbd8774 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sat, 5 Dec 2026 09:23:51 +0100
-Subject: [PATCH 34/34] fix(wrapped,stems): keep stories visible and show
+Subject: [PATCH 34/36] fix(wrapped,stems): keep stories visible and show
  separation progress bars
 
 ---

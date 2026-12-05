@@ -1,7 +1,7 @@
 From 64b58e8bce1bc9b311b44f1a2fd8bf1922c0084b Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 27 Nov 2026 15:48:22 +0100
-Subject: [PATCH 03/34] feat(stems): provider and folder pickers plus global
+Subject: [PATCH 03/36] feat(stems): provider and folder pickers plus global
  batch feedback
 
 ---

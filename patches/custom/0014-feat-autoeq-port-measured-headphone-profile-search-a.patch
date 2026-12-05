@@ -1,7 +1,7 @@
 From fe9eb0a8ffb3f6b7c4a99c948837bcb2928f0028 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sun, 29 Nov 2026 15:48:09 +0100
-Subject: [PATCH 14/34] feat(autoeq): port measured headphone profile search
+Subject: [PATCH 14/36] feat(autoeq): port measured headphone profile search
  and apply
 
 ---
