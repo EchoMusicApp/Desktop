@@ -513,11 +513,12 @@ func (p *Player) decode(ctx context.Context, ffmpeg, url string, at time.Duratio
 		return nil, fmt.Errorf("player: start ffmpeg: %w", err)
 	}
 	_ = writer.Close()
+	buffered := newReadAhead(pipe, readAheadBytes)
 	s := &session{
-		url: url, cmd: cmd, pipe: pipe, stderr: stderr,
+		url: url, cmd: cmd, pipe: buffered, stderr: stderr,
 		offset: at, speed: speed, done: make(chan struct{}), quit: make(chan struct{}), eq: newEqualizer(eq),
 	}
-	s.fade = newFadeReader(newEQReader(pipe, s.eq), func() *session { return p.upcoming(s) })
+	s.fade = newFadeReader(newEQReader(buffered, s.eq), func() *session { return p.upcoming(s) })
 	s.source = newCountingReader(s.fade, func() io.Reader { return p.handoff(s) })
 	go p.reap(s)
 	return s, nil
@@ -532,7 +533,11 @@ func streamArgs(url string, at time.Duration, ranged bool, speed float64) []stri
 			"-rw_timeout", strconv.FormatInt(httpReadTimeout.Microseconds(), 10),
 			"-user_agent", userAgent,
 		)
-		if ranged {
+		// Bounded requests suit YouTube, which throttles open-ended ones.
+		// Other hosts, such as an add-on relay, get one open-ended request:
+		// each new request there waits on the upstream again, and the 10 MB
+		// boundaries were heard as buffering in lossless streams.
+		if ranged && isYouTubeMedia(url) {
 			args = append(args, "-request_size", strconv.Itoa(remoteRequestBytes))
 		}
 	}
@@ -558,6 +563,17 @@ func tempoFilter(speed float64) string {
 		return format(maxAtempoFactor) + "," + format(speed/maxAtempoFactor)
 	}
 	return format(speed)
+}
+
+// isYouTubeMedia reports whether rawURL is a YouTube media server address.
+func isYouTubeMedia(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "googlevideo.com" || strings.HasSuffix(host, ".googlevideo.com") ||
+		strings.HasSuffix(host, ".youtube.com") || host == "youtube.com"
 }
 
 func isHTTP(rawURL string) bool {
