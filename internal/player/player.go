@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -555,7 +556,7 @@ func streamArgs(url string, at time.Duration, ranged bool, speed float64) []stri
 		args = append(args,
 			"-protocol_whitelist", "http,https,httpproxy,tcp,tls,crypto",
 			"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-			"-rw_timeout", strconv.FormatInt(httpReadTimeout.Microseconds(), 10),
+			"-rw_timeout", strconv.FormatInt(readTimeout(url).Microseconds(), 10),
 			"-user_agent", userAgent,
 		)
 		// Bounded requests suit YouTube, which throttles open-ended ones.
@@ -588,6 +589,22 @@ func tempoFilter(speed float64) string {
 		return format(maxAtempoFactor) + "," + format(speed/maxAtempoFactor)
 	}
 	return format(speed)
+}
+
+// localReadTimeout is how long ffmpeg waits on a stream served from this
+// machine, such as the add-on stream cache. That server rides out network
+// trouble itself, and the read-ahead buffer keeps playing meanwhile, so
+// ffmpeg giving up after httpReadTimeout would only restart the song.
+const localReadTimeout = 60 * time.Second
+
+func readTimeout(rawURL string) time.Duration {
+	parsed, err := url.Parse(rawURL)
+	if err == nil {
+		if ip := net.ParseIP(parsed.Hostname()); ip != nil && ip.IsLoopback() {
+			return localReadTimeout
+		}
+	}
+	return httpReadTimeout
 }
 
 // isYouTubeMedia reports whether rawURL is a YouTube media server address.

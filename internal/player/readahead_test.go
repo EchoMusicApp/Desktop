@@ -169,3 +169,14 @@ func TestOnlyYouTubeGetsBoundedRequests(t *testing.T) {
 		t.Error("bounded requests were used where ffmpeg does not support them")
 	}
 }
+
+func TestLocalStreamsGetMorePatienceThanRemoteOnes(t *testing.T) {
+	if got := readTimeout("http://127.0.0.1:52000/token/song"); got != localReadTimeout {
+		t.Errorf("loopback timeout = %v, want %v", got, localReadTimeout)
+	}
+	for _, remote := range []string{"https://rr1---sn.googlevideo.com/videoplayback", "https://addon.example.workers.dev/play/x"} {
+		if got := readTimeout(remote); got != httpReadTimeout {
+			t.Errorf("%s timeout = %v, want %v", remote, got, httpReadTimeout)
+		}
+	}
+}

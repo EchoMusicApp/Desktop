@@ -27,6 +27,9 @@ type fakeRelay struct {
 	failEvery int64
 	// bytesPerSec limits throughput; 0 is unlimited.
 	bytesPerSec int
+	// hangFirst makes the first request go silent, without closing, after
+	// a third of its body.
+	hangFirst bool
 
 	requests atomic.Int64
 	mu       sync.Mutex
@@ -49,6 +52,10 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upstream busy", http.StatusServiceUnavailable)
 		return
 	}
+	hangAfter := int64(-1)
+	if f.hangFirst && n == 1 {
+		hangAfter = (end - start + 1) / 3
+	}
 	dropAfter := int64(-1)
 	if f.failEvery > 0 && n%f.failEvery == 0 {
 		dropAfter = (end - start + 1) / 3
@@ -62,6 +69,13 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sent := int64(0)
 	for pos := start; pos <= end; {
 		chunk := min(int64(32<<10), end-pos+1)
+		if hangAfter >= 0 && sent >= hangAfter {
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done() // silent until the client hangs up
+			return
+		}
 		if dropAfter >= 0 && sent >= dropAfter {
 			// Drop the connection mid-body.
 			if hj, ok := w.(http.Hijacker); ok {
@@ -370,5 +384,27 @@ func TestTheEndWaitsForTheStartUnlessAskedFor(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
 		t.Errorf("the end took %v", elapsed)
+	}
+}
+
+func TestASilentConnectionIsDroppedAndTheSongCarriesOn(t *testing.T) {
+	old := silenceTimeout
+	silenceTimeout = 300 * time.Millisecond
+	defer func() { silenceTimeout = old }()
+	relay := &fakeRelay{data: testData(2 << 20), hangFirst: true}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	local, _ := p.Open("song", server.URL, "")
+	started := time.Now()
+	body, _ := get(t, local, "")
+	if !bytes.Equal(body, relay.data) {
+		t.Fatalf("got %d bytes, want the whole file after the stuck connection", len(body))
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Errorf("the song waited %v on a silent connection", elapsed)
+	}
+	if relay.requests.Load() < 2 {
+		t.Error("the stuck connection was never replaced")
 	}
 }

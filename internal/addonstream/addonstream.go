@@ -65,6 +65,14 @@ const (
 	giveUpAfter = 20 * time.Second
 )
 
+// silenceTimeout drops a connection that sends nothing for this long. The
+// relay's first byte takes 1-3 s, so 8 s means it is stuck. A variable for
+// tests.
+var silenceTimeout = 8 * time.Second
+
+// errSilent ends a connection that stopped sending.
+var errSilent = errors.New("the add-on stopped sending; reconnecting")
+
 // ErrFailed means the add-on could not deliver the file.
 var ErrFailed = errors.New("addonstream: the add-on could not deliver this song")
 
@@ -512,6 +520,14 @@ func (f *file) reserveLocked(start int64) func() {
 // fetch downloads [from, to] (to < 0: to the end) and stores it. main marks
 // the main download, which moves the head as it goes.
 func (f *file) fetch(ctx context.Context, remote string, from, to int64, main bool) (int64, error) {
+	// A relay connection can go silent without closing, when its upstream
+	// stalls. Reading it would then wait forever and the song would stop, so
+	// a connection that sends nothing for silenceTimeout is dropped and the
+	// download resumes on a new one.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	silence := time.AfterFunc(silenceTimeout, func() { cancel(errSilent) })
+	defer silence.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remote, nil)
 	if err != nil {
 		return 0, err
@@ -523,6 +539,9 @@ func (f *file) fetch(ctx context.Context, remote string, from, to int64, main bo
 	}
 	resp, err := f.proxy.client.Do(req)
 	if err != nil {
+		if context.Cause(ctx) == errSilent {
+			return 0, errSilent
+		}
 		return 0, err
 	}
 	defer resp.Body.Close()
@@ -559,6 +578,7 @@ func (f *file) fetch(ctx context.Context, remote string, from, to int64, main bo
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			silence.Reset(silenceTimeout)
 			if _, err := f.data.WriteAt(buf[:n], pos); err != nil {
 				return written, err
 			}
@@ -576,6 +596,9 @@ func (f *file) fetch(ctx context.Context, remote string, from, to int64, main bo
 			return written, nil
 		}
 		if readErr != nil {
+			if context.Cause(ctx) == errSilent {
+				return written, errSilent
+			}
 			return written, readErr
 		}
 	}
