@@ -265,3 +265,110 @@ func TestParseRange(t *testing.T) {
 		}
 	}
 }
+
+func (f *fakeRelay) rangesSeen() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ranges...)
+}
+
+func headOf(p *Proxy, key string) int64 {
+	p.mu.Lock()
+	f := p.files[key]
+	p.mu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.head
+}
+
+// readSome plays the start of a song: it reads n bytes, then hangs up, as
+// ffmpeg does when the song is skipped.
+func readSome(t *testing.T, local string, n int) {
+	t.Helper()
+	resp, err := http.Get(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(resp.Body, make([]byte, n)); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}
+
+func TestASkippedSongStopsDownloading(t *testing.T) {
+	relay := &fakeRelay{data: testData(8 << 20), bytesPerSec: 1 << 20}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	first, _ := p.Open("first", server.URL+"/1", "")
+	readSome(t, first, 100<<10)
+	p.Open("second", server.URL+"/2", "") // the user skips
+	time.Sleep(200 * time.Millisecond)
+	parked := headOf(p, "first")
+	time.Sleep(600 * time.Millisecond)
+	if moved := headOf(p, "first") - parked; moved > 0 {
+		t.Errorf("the skipped song kept downloading (%d more bytes), slowing the new one", moved)
+	}
+	if headOf(p, "second") == 0 {
+		t.Error("the new song is not downloading")
+	}
+	// Going back resumes it, keeping what was there.
+	again, _ := p.Open("first", server.URL+"/1", "")
+	body, _ := get(t, again, "bytes=0-199999")
+	if !bytes.Equal(body, relay.data[:200_000]) {
+		t.Error("the resumed song's bytes differ")
+	}
+}
+
+func TestABackgroundCopyNeitherKeepsNorRestartsADownload(t *testing.T) {
+	relay := &fakeRelay{data: testData(8 << 20), bytesPerSec: 1 << 20}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	first, _ := p.Open("first", server.URL+"/1", "")
+	// The song cache starts copying the playing song in the background.
+	copyDone := make(chan struct{})
+	go func() {
+		defer close(copyDone)
+		resp, err := http.Get(BackgroundCopy(first))
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	readSome(t, first, 100<<10)
+	p.Open("second", server.URL+"/2", "")
+	time.Sleep(200 * time.Millisecond)
+	parked := headOf(p, "first")
+	time.Sleep(600 * time.Millisecond)
+	if moved := headOf(p, "first") - parked; moved > 0 {
+		t.Errorf("a background copy kept the skipped song downloading (%d more bytes)", moved)
+	}
+	p.Close()
+	<-copyDone
+}
+
+func TestTheEndWaitsForTheStartUnlessAskedFor(t *testing.T) {
+	size := 8 << 20
+	relay := &fakeRelay{data: testData(size), bytesPerSec: 1 << 20}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	local, _ := p.Open("song", server.URL, "")
+	readSome(t, local, 64<<10)
+	time.Sleep(500 * time.Millisecond) // about 0.5 MB in, under tailAfter
+	for _, r := range relay.rangesSeen() {
+		if r != "bytes=0-" {
+			t.Fatalf("requested %q while the start was still coming in; want only the start", r)
+		}
+	}
+	// ffmpeg starting part-way asks for the end: it comes at once.
+	started := time.Now()
+	body, _ := get(t, local, fmt.Sprintf("bytes=%d-", size-4096))
+	if !bytes.Equal(body, relay.data[size-4096:]) {
+		t.Fatal("the end's bytes differ")
+	}
+	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+		t.Errorf("the end took %v", elapsed)
+	}
+}

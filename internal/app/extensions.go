@@ -51,6 +51,16 @@ func closeAddonStreams() {
 	}
 }
 
+// cacheSource is the address the song cache copies a song from. An add-on
+// song comes from the local stream cache, marked as a background copy so it
+// never keeps a skipped song downloading.
+func cacheSource(url string) string {
+	if strings.HasPrefix(url, "http://127.0.0.1:") {
+		return addonstream.BackgroundCopy(url)
+	}
+	return url
+}
+
 // addonContentType is the MIME type for an add-on's stream format.
 func addonContentType(format string) string {
 	switch strings.ToLower(format) {

@@ -180,7 +180,7 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 	}
 	a.playing = playingAudio{videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec}
 	if !found.fromCache {
-		cache.Add(item.VideoID, found.url)
+		cache.Add(item.VideoID, cacheSource(found.url))
 	}
 	a.warmNext()
 }
