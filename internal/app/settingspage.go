@@ -228,10 +228,11 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Appearance",
-		subtitle: "Customize theme mode, dynamic colors, player progress bar, and UI zoom.",
+		subtitle: "Customize theme mode, dynamic colors, player progress bar, UI zoom, and floating lyrics.",
 		icon:     m3.IconPalette,
 		render: func(a *app, c *ui.Context) {
 			a.appearanceCard(c)
+			a.floatingLyricsCard(c)
 		},
 	},
 	{

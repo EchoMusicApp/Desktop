@@ -84,20 +84,57 @@ func (a *app) barScrubber(c *ui.Context) {
 		slider := m3.Slider(c, position, 0, total, m3.SliderSpec{
 			Label: "Position", Key: "scrubber", Thickness: 3, Wavy: a.settings.WavyProgress, Waving: a.effectivePlaying(), Disabled: !known,
 		})
-		if slider.Pressed() {
-			a.scrubbing = true
-		}
-		if a.scrubbing && !slider.Pressed() {
-			a.scrubbing = false
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		} else if slider.Changed() && !slider.Pressed() {
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		}
+		a.scrubWith(slider, "bar")
 		m3.Text(c, m3.LabelSmall, clock(a.total)).MinWidth(34).NoWrap().Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
 	})
 }
 
-func (a *app) scrubber(c *ui.Context) {
+// scrubWith seeks as the position slider owner, bound to a.scrub, is
+// dragged and let go, or moved by the keyboard. Dragging it holds the
+// position where it is, a.scrubbing; only the slider being dragged seeks
+// when it lets go, and only if the song and the device it was dragged on
+// still play: another coming on ends the drag there, for good, and lets
+// the position follow playback again.
+func (a *app) scrubWith(slider ui.Element, owner string) {
+	pressed := slider.Pressed()
+	mine := a.scrubbing && a.scrubOwner == owner
+	switch {
+	case mine && (a.scrubSong != a.current.VideoID || a.scrubPeer != a.playTarget()):
+		a.scrubFromPlayback()
+		a.scrubDropped = pressed && owner != ""
+		a.scrubDroppedBy = owner
+	case a.scrubDropped && a.scrubDroppedBy == owner:
+		// Held still after another song or device came on: it seeks nowhere
+		// until it is let go.
+		if !pressed {
+			a.scrubDropped, a.scrubDroppedBy = false, ""
+			a.scrub = a.effectivePosition().Seconds()
+		}
+	case pressed && !mine:
+		a.scrubbing, a.scrubOwner = true, owner
+		a.scrubSong, a.scrubPeer = a.current.VideoID, a.playTarget()
+	case mine && !pressed:
+		a.scrubbing, a.scrubOwner = false, ""
+		a.seek(time.Duration(a.scrub * float64(time.Second)))
+	case slider.Changed() && !pressed && !a.scrubbing:
+		a.seek(time.Duration(a.scrub * float64(time.Second)))
+	}
+}
+
+// endScrubBy ends a drag on the position slider owner as it goes from
+// sight, seeking nowhere; a drag on another is left as it is.
+func (a *app) endScrubBy(owner string) {
+	if a.scrubbing && a.scrubOwner == owner {
+		a.scrubFromPlayback()
+	}
+	if a.scrubDroppedBy == owner {
+		a.scrubDropped, a.scrubDroppedBy = false, ""
+	}
+}
+
+// scrubber is the position slider with its times, owner naming the place
+// it is in.
+func (a *app) scrubber(c *ui.Context, owner string) {
 	sc := m3.Of(c).Scheme
 	known := a.total > 0
 	total := a.total.Seconds()
@@ -114,15 +151,7 @@ func (a *app) scrubber(c *ui.Context) {
 		slider := m3.Slider(c, position, 0, total, m3.SliderSpec{
 			Label: "Position", Key: "scrubber", Wavy: a.settings.WavyProgress, Waving: a.effectivePlaying(), Disabled: !known,
 		})
-		if slider.Pressed() {
-			a.scrubbing = true
-		}
-		if a.scrubbing && !slider.Pressed() {
-			a.scrubbing = false
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		} else if slider.Changed() && !slider.Pressed() {
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		}
+		a.scrubWith(slider, owner)
 		m3.Text(c, m3.LabelMedium, clock(a.total)).MinWidth(40).NoWrap().Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
 	})
 }
@@ -450,6 +479,7 @@ func (a *app) playerBar(c *ui.Context) {
 			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconQueue, Label: "Up next", Key: "bar-queue"}).Clicked() {
 				a.openPlayer(tabQueue, true)
 			}
+			a.floatingLyricsButton(c, "bar-float-lyrics")
 			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconFullscreen, Label: "Full screen", Key: "bar-fullscreen"}).Clicked() {
 				a.openFullScreen()
 			}

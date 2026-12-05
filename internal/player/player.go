@@ -405,6 +405,19 @@ func (p *Player) Position() time.Duration {
 	return at
 }
 
+// Voice is how loudly the singer sings in the audio heard now, from 0 to 1,
+// against how loud they get in the song; ok is false while nothing has been
+// heard.
+func (p *Player) Voice() (level float32, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.session
+	if s == nil || s.meter == nil || s.out == nil {
+		return 0, false
+	}
+	return s.meter.at(max(s.source.read.Load()-int64(s.out.BufferedSize()), 0))
+}
+
 func (s *session) played() time.Duration {
 	played := max(s.source.read.Load()-int64(s.out.BufferedSize()), 0)
 	return s.offset + time.Duration(float64(played)*s.speed*float64(time.Second)/bytesPerSecond)
@@ -518,7 +531,8 @@ func (p *Player) decode(ctx context.Context, ffmpeg, url string, at time.Duratio
 		offset: at, speed: speed, done: make(chan struct{}), quit: make(chan struct{}), eq: newEqualizer(eq),
 	}
 	s.fade = newFadeReader(newEQReader(pipe, s.eq), func() *session { return p.upcoming(s) })
-	s.source = newCountingReader(s.fade, func() io.Reader { return p.handoff(s) })
+	s.meter = newVoiceMeter(s.fade)
+	s.source = newCountingReader(s.meter, func() io.Reader { return p.handoff(s) })
 	go p.reap(s)
 	return s, nil
 }
@@ -804,6 +818,7 @@ type session struct {
 	source *countingReader
 	eq     *equalizer
 	fade   *fadeReader
+	meter  *voiceMeter
 	out    output
 	done   chan struct{}
 	quit   chan struct{}

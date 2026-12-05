@@ -55,7 +55,7 @@ func (a *app) miniPlayer(c *ui.Context) {
 					}
 				})
 				ui.Row(c.Key("mini-scrubber")).Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Children(func() {
-					a.scrubber(c)
+					a.scrubber(c, "mini")
 				})
 				ui.Row(c.Key("mini-transport")).Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Children(func() {
 					a.transport(c, 36, 4)

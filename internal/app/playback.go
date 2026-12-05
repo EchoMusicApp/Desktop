@@ -24,6 +24,13 @@ type playback struct {
 	total               time.Duration
 	scrub               float64
 	scrubbing           bool
+	scrubOwner          string    // the position slider being dragged, the one to seek as it lets go
+	scrubSong           string    // the song it was dragged on
+	scrubPeer           string    // and the Echo Connect device
+	scrubDropped        bool      // a drag another song or device ended, still held
+	scrubDroppedBy      string    // by this slider
+	lanPosFrom          float64   // where the device Echo Connect controls was at lanPosAt,
+	lanPosAt            time.Time // to run on from there while it plays
 	seekTarget          time.Duration
 	seekVersion         uint64
 	volume              float64
@@ -451,12 +458,14 @@ func (a *app) poll() {
 		return
 	}
 	if a.lanActivePeerID != "" {
-		if a.effectivePlaying() && !a.scrubbing {
-			next := a.scrub + 0.25
-			if a.total > 0 {
-				next = min(next, a.total.Seconds())
-			}
-			a.scrub = next
+		// The device controlled plays on between what it says, from where it
+		// last said it was, by the clock.
+		switch {
+		case a.scrubbing:
+		case a.lanPosAt.IsZero():
+			a.lanMark(a.scrub) // it plays on from here
+		default:
+			a.scrub = a.lanPosition()
 		}
 		return
 	}
@@ -544,6 +553,7 @@ func (a *app) previousLocal() {
 func (a *app) seek(position time.Duration) {
 	if peer, ok := a.activeLANPeer(); ok {
 		a.scrub = position.Seconds()
+		a.lanMark(a.scrub)
 		a.sendRemoteControl(peer, lansync.ControlCommand{Action: "seek", PositionMs: position.Milliseconds()})
 		return
 	}

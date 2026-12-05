@@ -201,11 +201,33 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		a.keyboard.keys = nil
 		a.keyboard.problem = ""
 	}
+	if s.FloatingLyrics && !previous.FloatingLyrics {
+		a.loadFloatingLyrics()
+	}
 	if s.ShowTray != previous.ShowTray || s.TrayMark != previous.TrayMark || s.ShowNotch != previous.ShowNotch ||
+		s.FloatingLyrics != previous.FloatingLyrics ||
+		s.FloatingLyricsStyle != previous.FloatingLyricsStyle || s.FloatingLyricsAnimation != previous.FloatingLyricsAnimation ||
+		s.FloatingLyricsSize != previous.FloatingLyricsSize || s.FloatingLyricsHideNext != previous.FloatingLyricsHideNext ||
+		s.FloatingLyricsFont != previous.FloatingLyricsFont || s.FloatingLyricsWide != previous.FloatingLyricsWide ||
+		s.FloatingLyricsLayout != previous.FloatingLyricsLayout || s.FloatingLyricsStill != previous.FloatingLyricsStill ||
+		s.FloatingLyricsTheme != previous.FloatingLyricsTheme ||
+		s.FloatingLyricsNoHover != previous.FloatingLyricsNoHover || s.FloatingLyricsVoiceOff != previous.FloatingLyricsVoiceOff ||
+		s.FloatingLyricsCardLook != previous.FloatingLyricsCardLook || s.FloatingLyricsSeeThrough != previous.FloatingLyricsSeeThrough ||
 		s.DiscordPresence != previous.DiscordPresence ||
 		s.Volume != previous.Volume || s.NormalizeLoudness != previous.NormalizeLoudness ||
 		s.LogVolume != previous.LogVolume {
 		a.syncSystemMedia()
+	}
+	rescaled := s.FloatingLyricsSize != previous.FloatingLyricsSize || s.FloatingLyricsWide != previous.FloatingLyricsWide
+	if rescaled && s.FloatingLyricsCardWidth == previous.FloatingLyricsCardWidth && s.FloatingLyricsCardHeight == previous.FloatingLyricsCardHeight {
+		// A new text size or width, as in the app, forgets the size the card
+		// was dragged to, unless the file gives it another.
+		s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight = 0, 0
+	}
+	if rescaled ||
+		s.FloatingLyricsLayout != previous.FloatingLyricsLayout || s.FloatingLyricsTheme != previous.FloatingLyricsTheme ||
+		s.FloatingLyricsCardWidth != previous.FloatingLyricsCardWidth || s.FloatingLyricsCardHeight != previous.FloatingLyricsCardHeight {
+		a.fitFloatingLyrics(floatingShape(s), s.FloatingLyricsSize, s.FloatingLyricsWide)
 	}
 	if s.GlobalShortcut != previous.GlobalShortcut {
 		a.syncShortcut()

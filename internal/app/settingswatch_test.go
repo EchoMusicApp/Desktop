@@ -455,3 +455,36 @@ func TestColourSourceSwitchesBetweenFixedArtworkAndMatugen(t *testing.T) {
 		}
 	}
 }
+
+// A text size or width changed in settings.json forgets the size the card
+// was dragged to, as changing them in the app does; other changes keep it,
+// and so does a card size the file gives with them.
+func TestAReloadedTextSizeForgetsTheCardsDraggedSize(t *testing.T) {
+	a := notchTestApp(t)
+	s := &a.settings
+	s.FloatingLyricsLayout, s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight = "card", 500, 320
+	previous := *s
+	s.FloatingLyricsTheme = "messages"
+	a.applyReloadedSettings(previous)
+	if s.FloatingLyricsCardWidth != 500 || s.FloatingLyricsCardHeight != 320 {
+		t.Fatalf("another change forgot the card's size: %dx%d", s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight)
+	}
+	for _, change := range []func(){
+		func() { s.FloatingLyricsSize = "large" },
+		func() { s.FloatingLyricsWide = true },
+	} {
+		s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight = 500, 320
+		previous = *s
+		change()
+		a.applyReloadedSettings(previous)
+		if s.FloatingLyricsCardWidth != 0 || s.FloatingLyricsCardHeight != 0 {
+			t.Fatalf("a new text size or width kept the card's dragged size: %dx%d", s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight)
+		}
+	}
+	previous = *s
+	s.FloatingLyricsSize, s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight = "small", 420, 260
+	a.applyReloadedSettings(previous)
+	if s.FloatingLyricsCardWidth != 420 || s.FloatingLyricsCardHeight != 260 {
+		t.Fatalf("the card size the file gave was forgotten: %dx%d", s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight)
+	}
+}

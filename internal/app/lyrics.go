@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -33,6 +34,10 @@ type lyricsState struct {
 	total   time.Duration
 	text    string
 	synced  []lyrics.Line
+	rev     int // counts the lyrics stored, for what is made of them to follow new ones
+	// tried is the song last looked up, kept when a lookup that failed
+	// clears videoID for Retry.
+	tried   string
 	footer  string
 	err     string
 	lyricsFollow
@@ -55,6 +60,7 @@ func (a *app) loadLyrics() {
 	}
 	if again := l.videoID == id; !again {
 		l.text, l.footer, l.err, l.synced = "", "", "", nil
+		l.rev++
 		l.lyricsFollow.reset(&a.nowPlaying.lyricsScroll)
 		l.mini.reset(&a.nowPlaying.miniLyricsScroll)
 	}
@@ -63,13 +69,15 @@ func (a *app) loadLyrics() {
 	if item.Artist == "" {
 		item = a.withKnownCredits(item)
 	}
-	l.videoID, l.total = id, total
+	l.videoID, l.tried, l.total = id, id, total
 	startTask(a, &l.load, panelTimeout, func(ctx context.Context) (loadedLyrics, error) {
 		return findLyrics(ctx, a.lyricsSource, client, item, total)
 	}, func(found loadedLyrics, err error) {
 		l.text, l.footer, l.synced = found.text, found.footer, found.synced
+		l.rev++
 		switch {
 		case l.text != "" || len(l.synced) > 0:
+			l.err = ""
 		case err != nil:
 			l.err, l.videoID = "Couldn't load lyrics. Try again in a moment.", ""
 		default:
@@ -80,7 +88,9 @@ func (a *app) loadLyrics() {
 
 func (a *app) refreshLyrics() {
 	l := &a.nowPlaying.lyrics
-	lookedUpWithoutLength := l.videoID == a.current.VideoID && l.total <= 0
+	// Found, or failed and not looked up again since.
+	looked := l.videoID == a.current.VideoID || l.err != "" && l.tried == a.current.VideoID
+	lookedUpWithoutLength := looked && l.total <= 0
 	lengthNowKnown := a.total > 0
 	if !lookedUpWithoutLength || !lengthNowKnown {
 		return
@@ -165,8 +175,15 @@ func findLyrics(ctx context.Context, lookup lyrics.Source, client *youtube.Clien
 			}
 		case ctx.Err() != nil:
 			return found, ctx.Err()
-		case plain.text == "":
-			found.footer = footer
+		default:
+			if plain.text == "" {
+				found.footer = footer
+			}
+			// YouTube Music could not be reached: a retry may find lyrics
+			// there, which a song without a lyrics tab has none of.
+			if lookupErr == nil && !errors.Is(err, youtube.ErrNoTab) {
+				lookupErr = err
+			}
 		}
 	}
 	found.text = plain.text
@@ -194,9 +211,7 @@ func (a *app) lyricsView(c *ui.Context, compact bool) {
 	default:
 		timed := len(l.synced) > 0
 		synced := timed && !a.settings.StaticLyrics
-		if timed {
-			a.lyricsModes(c, synced)
-		}
+		a.lyricsModes(c, timed, synced)
 		if synced {
 			a.syncedLyrics(c, compact)
 			return
@@ -212,22 +227,28 @@ func (a *app) lyricsView(c *ui.Context, compact bool) {
 	}
 }
 
-func (a *app) lyricsModes(c *ui.Context, synced bool) {
+// lyricsModes is the header over the lyrics, timed or not: the switch
+// between synced and static lyrics for timed ones, and the pin.
+func (a *app) lyricsModes(c *ui.Context, timed, synced bool) {
 	sc := m3.Of(c).Scheme
 	l := &a.nowPlaying.lyrics
 	ui.Row(c).Padding(0, 16, 4).Gap(18).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, m3.IconSchedule).FontSize(18).TextColor(sc.OnSurfaceVariant)
-		on := synced
-		if m3.CompactSwitch(c, &on, "Synced lyrics").Tooltip("Synced lyrics").Changed() {
-			a.settings.StaticLyrics = !on
-			if !a.settings.StaticLyrics {
-				l.followed, l.settled = -1, false
-				l.mini.followed, l.mini.settled = -1, false
+		if timed {
+			ui.Icon(c, m3.IconSchedule).FontSize(18).TextColor(sc.OnSurfaceVariant)
+			on := synced
+			if m3.CompactSwitch(c, &on, "Synced lyrics").Tooltip("Synced lyrics").Changed() {
+				a.settings.StaticLyrics = !on
+				if !a.settings.StaticLyrics {
+					l.followed, l.settled = -1, false
+					l.mini.followed, l.mini.settled = -1, false
+				}
+				a.saveSettings()
 			}
-			a.saveSettings()
 		}
 		ui.Box(c).Grow(1)
-		if l.footer != "" {
+		a.floatingLyricsButton(c, "lyrics-float")
+		// Plain lyrics name their source under them instead.
+		if timed && l.footer != "" {
 			if m3.IconButton(c, m3.IconButtonSpec{
 				Icon: m3.IconHelp, Label: "Where these lyrics come from", Key: "lyrics-source",
 			}).Clicked() {

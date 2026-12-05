@@ -75,6 +75,47 @@ type Settings struct {
 	PairedPeerID       string            `json:"pairedPeerId,omitempty"`
 	PairedPeerName     string            `json:"pairedPeerName,omitempty"`
 	PairToken          string            `json:"pairToken,omitempty"`
+
+	// Floating lyrics: pinned above all windows, with its type, style,
+	// animation, font and text size ("" for lyrics alone, classic, slide,
+	// the app font and medium), whether its window is wide rather than
+	// narrow, and whether it hides the next line.
+	FloatingLyrics          bool   `json:"floatingLyrics,omitempty"`
+	FloatingLyricsLayout    string `json:"floatingLyricsLayout,omitempty"`
+	FloatingLyricsStyle     string `json:"floatingLyricsStyle,omitempty"`
+	FloatingLyricsAnimation string `json:"floatingLyricsAnimation,omitempty"`
+	FloatingLyricsFont      string `json:"floatingLyricsFont,omitempty"`
+	FloatingLyricsSize      string `json:"floatingLyricsSize,omitempty"`
+	FloatingLyricsWide      bool   `json:"floatingLyricsWide,omitempty"`
+	FloatingLyricsHideNext  bool   `json:"floatingLyricsHideNext,omitempty"`
+	// FloatingLyricsFit is the type, text size and width the floating
+	// lyrics window's remembered size was fitted to.
+	FloatingLyricsFit string `json:"floatingLyricsFit,omitempty"`
+	// FloatingLyricsStill keeps the colors of the floating music card and
+	// pill from drifting, and FloatingLyricsNoHover them from lighting up
+	// under the pointer; FloatingLyricsCardWidth and CardHeight are the
+	// size the card was dragged to, 0 for its size for the text size and
+	// width.
+	FloatingLyricsStill      bool `json:"floatingLyricsStill,omitempty"`
+	FloatingLyricsNoHover    bool `json:"floatingLyricsNoHover,omitempty"`
+	FloatingLyricsCardWidth  int  `json:"floatingLyricsCardWidth,omitempty"`
+	FloatingLyricsCardHeight int  `json:"floatingLyricsCardHeight,omitempty"`
+	// FloatingLyricsVoiceOff keeps the words of the floating lyrics from
+	// following the singer's voice.
+	FloatingLyricsVoiceOff bool `json:"floatingLyricsVoiceOff,omitempty"`
+	// FloatingLyricsCardLook is the floating music card's background: ""
+	// for the album's colors, "artwork", "vivid", "glass" or "dark".
+	FloatingLyricsCardLook string `json:"floatingLyricsCardLook,omitempty"`
+	// FloatingLyricsSeeThrough is how see-through the floating card's and
+	// pill's background is, in percent: 0 for solid.
+	FloatingLyricsSeeThrough int `json:"floatingLyricsSeeThrough,omitempty"`
+	// FullScreenLyricsTheme is how the full screen shows the lyrics: ""
+	// for the scrolling list, "constellation", "messages", "fisheye" or "code".
+	FullScreenLyricsTheme string `json:"fullScreenLyricsTheme,omitempty"`
+	// FloatingLyricsTheme is how the floating lyrics, of the Lyrics type,
+	// show the words: "" for the line being sung, or one of the full
+	// screen's themes, "constellation", "messages", "fisheye" or "code".
+	FloatingLyricsTheme string `json:"floatingLyricsTheme,omitempty"`
 }
 
 type TrayMark string

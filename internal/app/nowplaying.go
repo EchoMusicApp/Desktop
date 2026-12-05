@@ -90,7 +90,8 @@ func (a *app) setMiniShown(open bool) {
 }
 
 func (a *app) loadPanel() {
-	if a.notch.expanded {
+	fullScreenLyrics := a.fullScreen.open && a.fullScreen.lyricsMode
+	if a.notch.expanded || ((a.floatingLyricsOn() || fullScreenLyrics) && !a.current.IsEpisode()) {
 		a.loadLyrics()
 	}
 	if !a.nowPlaying.open && !a.nowPlaying.miniOpen {
@@ -180,6 +181,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	a.nowPlaying.playerShown = true
 	if a.nowPlaying.closing && lift >= riseDistance-0.5 {
 		a.nowPlaying.open, a.nowPlaying.closing = false, false
+		a.endScrubBy("now-playing")
 		if a.nowPlaying.navigateToSet {
 			part := a.nowPlaying.navigateTo
 			a.nowPlaying.navigateToSet = false
@@ -274,7 +276,7 @@ func (a *app) nowPlayingMain(c *ui.Context, windowWidth, windowHeight float32) {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				a.trackLineCentered(c, m3.TitleLarge, m3.BodyMedium, true).Grow(1)
 			})
-			a.scrubber(c)
+			a.scrubber(c, "now-playing")
 			ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(transportGap).Children(func() {
 				a.likeButton(c)
 				a.transport(c, transportSize, transportGap)
