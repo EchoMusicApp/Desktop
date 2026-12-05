@@ -33,6 +33,7 @@ type lyricsState struct {
 	total   time.Duration
 	text    string
 	synced  []lyrics.Line
+	rev     int // counts the lyrics stored, for what is made of them to follow new ones
 	footer  string
 	err     string
 	lyricsFollow
@@ -55,6 +56,7 @@ func (a *app) loadLyrics() {
 	}
 	if again := l.videoID == id; !again {
 		l.text, l.footer, l.err, l.synced = "", "", "", nil
+		l.rev++
 		l.lyricsFollow.reset(&a.nowPlaying.lyricsScroll)
 		l.mini.reset(&a.nowPlaying.miniLyricsScroll)
 	}
@@ -68,6 +70,7 @@ func (a *app) loadLyrics() {
 		return findLyrics(ctx, a.lyricsSource, client, item, total)
 	}, func(found loadedLyrics, err error) {
 		l.text, l.footer, l.synced = found.text, found.footer, found.synced
+		l.rev++
 		switch {
 		case l.text != "" || len(l.synced) > 0:
 		case err != nil:

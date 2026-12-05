@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -69,11 +70,7 @@ type fishPage struct {
 // width.
 func (a *app) fishPageFor(c *ui.Context, lines []lyrics.Line, size, width float32, pinned bool) *fishPage {
 	l, fs := &a.nowPlaying.lyrics, &a.fullScreen
-	key := l.videoID
-	if len(lines) > 0 {
-		key += "|" + lines[0].Text + "|" + lines[len(lines)-1].Text
-	}
-	key += "|" + time.Duration(size*1000).String() + "|" + time.Duration(width*1000).String()
+	key := lyricsKey(l) + "|" + time.Duration(size*1000).String() + "|" + time.Duration(width*1000).String()
 	cache := &fs.fish
 	if pinned {
 		cache = &fs.pinnedFish
@@ -192,8 +189,20 @@ func (a *app) fisheyeLyrics(c *ui.Context, pinned bool) {
 			font := size * w.scale
 			lh := font * 1.3
 			left := -w.edges[len(w.edges)-1] / 2
-			for i, letter := range []rune(w.text) {
-				fx := left + (w.edges[i]+w.edges[i+1])/2
+			// A word whose letters join or stack, as Arabic's or Hindi's do,
+			// is bent as one: drawn letter by letter they would come apart.
+			pieces := []rune(w.text)
+			whole := needsShaping(w.text)
+			if whole {
+				pieces = pieces[:1]
+			}
+			var shown ui.Rect // where the word shows, in the window
+			for i := range pieces {
+				text, from, to := string(pieces[i]), w.edges[i], w.edges[i+1]
+				if whole {
+					text, from, to = w.text, 0, w.edges[len(w.edges)-1]
+				}
+				fx := left + (from+to)/2
 				fy := w.y - cy
 				r := float32(math.Hypot(float64(fx), float64(fy)))
 				d, radial, round := fishLens(r, R)
@@ -203,18 +212,43 @@ func (a *app) fisheyeLyrics(c *ui.Context, pinned bool) {
 				// Faint toward the rim, as a lens darkens at its edge.
 				alpha := tone * min(max((fishRim-d/R)/0.3, 0), 1)
 				turn := float32(math.Atan2(float64(fy), float64(fx)) * 180 / math.Pi)
-				lw := w.edges[i+1] - w.edges[i] + font*0.3
-				t := ui.Text(c.Key(fishKey{k, i}), string(letter)).FontSize(font).FontWeight(800).LineHeight(1.3).
+				lw := to - from + font*0.3
+				t := ui.Text(c.Key(fishKey{k, i}), text).FontSize(font).FontWeight(800).LineHeight(1.3).
 					SingleLine().TextAlign(ui.Center).Absolute().Left(ox+fx*round-lw/2).Top(oy+fy*round-lh/2).
 					Width(lw).Height(lh).TextColor(white.Alpha(alpha)).PassThrough().TransformOrigin(0.5, 0.5).
 					Transform(ui.Rotation(-turn).Then(ui.Scaling(radial, round)).Then(ui.Rotation(turn))).
 					Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Enter: &ui.Motion{Scale: 0.85}, Exit: &ui.Motion{Scale: 0.9}})
 				if pinned {
 					t.TextShadow(0, 1, 3, floatShadow.Alpha(0.85*alpha))
+					shown = rectAround(shown, ui.Rect{X: b.X + ox + fx*round - lw/2, Y: b.Y + oy + fy*round - lh/2, W: lw, H: lh})
 				}
 			}
+			// The words take the mouse in the floating lyrics' window, and
+			// nothing else of the lens.
+			a.floatHit(shown)
 		}
 	})
+}
+
+// needsShaping reports whether word is written in letters that join or
+// stack, and change their shapes as they do, so that it reads only drawn
+// whole: with marks over or under its letters, or in Arabic, Syriac, the
+// scripts of India, Thai, Lao, Tibetan, Myanmar, Khmer or Mongolian.
+func needsShaping(word string) bool {
+	for _, r := range word {
+		switch {
+		case unicode.In(r, unicode.M), // marks over or under letters
+			r >= 0x0600 && r <= 0x08FF, // Arabic, Syriac, Thaana, N'Ko and the rest
+			r >= 0x0900 && r <= 0x0DFF, // the scripts of India and Sri Lanka
+			r >= 0x0E00 && r <= 0x0FFF, // Thai, Lao and Tibetan
+			r >= 0x1000 && r <= 0x109F, // Myanmar
+			r >= 0x1780 && r <= 0x18AF, // Khmer and Mongolian
+			r >= 0xFB50 && r <= 0xFDFF, // Arabic's joined forms
+			r >= 0xFE70 && r <= 0xFEFF:
+			return true
+		}
+	}
+	return false
 }
 
 // fishWake asks for the Fisheye theme to be drawn again when the next word

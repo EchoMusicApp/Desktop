@@ -222,6 +222,25 @@ type codeKey struct {
 	prompt     bool
 }
 
+// A codeCache holds the rows of code made of the lyrics keyed by key, for
+// them not to be cut again every frame.
+type codeCache struct {
+	key  string
+	rows []codeRow
+}
+
+// codeRowsFor are the rows of code of the lyrics l, cut once for each
+// lyrics stored and kept while they play.
+func (a *app) codeRowsFor(l *lyricsState) []codeRow {
+	key := lyricsKey(l)
+	cache := a.fullScreen.code
+	if cache == nil || cache.key != key {
+		cache = &codeCache{key: key, rows: codeRows(l.synced)}
+		a.fullScreen.code = cache
+	}
+	return cache.rows
+}
+
 // codeNow is the row being sung at the song's time at, the line being
 // sung index: the last of its rows to start, or -1 before its first starts
 // or when it has no words.
@@ -252,7 +271,7 @@ func (a *app) codeLyrics(c *ui.Context, size float32, pinned bool) {
 		c.After(codeBlink) // the cursor blinks on
 	}
 	index := lyrics.IndexAt(l.synced, at)
-	rows := codeRows(l.synced)
+	rows := a.codeRowsFor(l)
 	cur := codeNow(rows, index, at)
 	// Pale blue, as code in a dark editor, the row being typed brighter.
 	name, typing := codeName, codeName.Mix(white, 0.3)
@@ -278,7 +297,7 @@ func (a *app) codeLyrics(c *ui.Context, size float32, pinned bool) {
 			AlignItems(ui.Center).Gap(size * 0.55).Clip()
 		stack.Children(func() {
 			move := &ui.Animation{Spring: ui.SpringOptions{Duration: 460 * time.Millisecond, Bounce: 0.1}}
-			row := func(key codeKey, depth int, content func()) {
+			row := func(key codeKey, depth int, content func() ui.Element) {
 				r := ui.Row(c.Key(key)).Justify(ui.Center).FillWidth().Shrink(0).PassThrough().
 					Transition(ui.ElementTransition{
 						Animation: move, Enter: &ui.Motion{Y: size * 0.8, Blur: 4},
@@ -289,7 +308,14 @@ func (a *app) codeLyrics(c *ui.Context, size float32, pinned bool) {
 				// Each row as large as the next, the older ones fading and the
 				// oldest out of focus.
 				r.Opacity(1 - 0.26*min(d, 1) - 0.4*min(max(d-1, 0), 1)).Blur(max(d-1, 0) * 2.6)
-				r.Children(content)
+				r.Children(func() {
+					shown := content()
+					if pinned {
+						// The row's code, as far as it shows, takes the mouse in the
+						// floating lyrics' window, and nothing else of the room.
+						a.floatHit(rectAcross(shown.LayoutBounds(), stack.LayoutBounds()))
+					}
+				})
 			}
 			// The rows before, oldest first, up to the one being sung or, at a
 			// pause, up to the line being sung.
@@ -305,8 +331,8 @@ func (a *app) codeLyrics(c *ui.Context, size float32, pinned bool) {
 			for i := max(last-codeShown+1, 0); i <= last; i++ {
 				r := rows[i]
 				font := codeFit(size, codeText(r.words, r.shape), width)
-				row(codeKey{line: r.line, part: r.part}, last-i+1, func() {
-					ui.RichText(c.Key("text"), codeSpans(r.words, r.shape, name, name.Alpha(0.7), white)...).
+				row(codeKey{line: r.line, part: r.part}, last-i+1, func() ui.Element {
+					return ui.RichText(c.Key("text"), codeSpans(r.words, r.shape, name, name.Alpha(0.7), white)...).
 						Font(codeFamily).FontSize(font).FontWeight(600).SingleLine().Shrink(0).
 						TextShadow(0, 1, 5, shadow).PassThrough()
 				})
@@ -314,18 +340,18 @@ func (a *app) codeLyrics(c *ui.Context, size float32, pinned bool) {
 			if cur < 0 {
 				// Before the first line, at a pause and between a line's start
 				// and its first word, the cursor waits.
-				row(codeKey{line: index, prompt: true}, 0, func() { a.codeCursor(c, size, false) })
+				row(codeKey{line: index, prompt: true}, 0, func() ui.Element { return a.codeCursor(c, size, false) })
 				return
 			}
 			r := rows[cur]
 			whole, letters, done := codeTyping(r.words, at, r.end)
 			final := codeText(r.words, r.shape)
 			font := codeFit(size, final, width)
-			row(codeKey{line: r.line, part: r.part}, 0, func() {
+			row(codeKey{line: r.line, part: r.part}, 0, func() ui.Element {
 				// The finished row and its cursor, unseen, size the box the row
 				// is typed into from its left, for it to end where it is
 				// centered.
-				ui.Box(c.Key("typing")).Shrink(0).PassThrough().Children(func() {
+				return ui.Box(c.Key("typing")).Shrink(0).PassThrough().Children(func() {
 					ui.Row(c.Key("size")).AlignItems(ui.Center).Opacity(0).Children(func() {
 						ui.Text(c.Key("text"), final).Font(codeFamily).FontSize(font).FontWeight(600).SingleLine().Shrink(0)
 						a.codeCursor(c, font, true)
@@ -348,9 +374,9 @@ func (a *app) codeLyrics(c *ui.Context, size float32, pinned bool) {
 
 // codeCursor is the red block the row is typed under: solid while it
 // types, blinking while it waits.
-func (a *app) codeCursor(c *ui.Context, font float32, typing bool) {
+func (a *app) codeCursor(c *ui.Context, font float32, typing bool) ui.Element {
 	on := typing || c.Now().UnixMilli()/codeBlink.Milliseconds()%2 == 0
-	ui.Box(c.Key("cursor")).Size(font*0.55, font*1.05).Shrink(0).Margin(0, 0, 0, font*0.08).
+	return ui.Box(c.Key("cursor")).Size(font*0.55, font*1.05).Shrink(0).Margin(0, 0, 0, font*0.08).
 		Background(codeCursor.Alpha(pick[float32](on, 1, 0))).PassThrough()
 }
 

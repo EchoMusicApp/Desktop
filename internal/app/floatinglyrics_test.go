@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"image"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EchoMusicApp/Echo-Music/internal/artwork"
 	"github.com/EchoMusicApp/Echo-Music/internal/lansync"
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
@@ -206,24 +209,66 @@ func TestLineProgressFollowsTheSinging(t *testing.T) {
 	}
 }
 
-// A line far too long for the pill still draws, in every animation, and the
-// pill takes the album's colors as they come.
+// A line far too long for the pill still draws, in every animation, and
+// slides along as it is sung to show its end; a line that fits stays put.
 func TestThePillShowsALongLine(t *testing.T) {
 	a := floatingTestApp(t)
 	a.settings.FloatingLyricsLayout = "pill"
 	long := "This line goes on and on far past the end of the pill and then some more words still"
-	var words []lyrics.Word
-	for i, w := range strings.Fields(long) {
-		words = append(words, lyrics.Word{At: time.Duration(i) * 200 * time.Millisecond, Text: w + " "})
+	// Untimed, so that it looks the same all the while it is sung: all that
+	// changes is where it is.
+	shots := func(text string) (early, late *image.RGBA, lastWord ui.Rect, lastWordLate ui.Rect) {
+		a.nowPlaying.lyrics.synced = []lyrics.Line{{At: 0, Text: text}, {At: 10 * time.Second, Text: "Next"}}
+		last := strings.Fields(text)[len(strings.Fields(text))-1]
+		var imgs []*image.RGBA
+		var boxes []ui.Rect
+		for _, at := range []float64{0.5, 9.5} {
+			a.scrub = at
+			a.resumeID = a.current.VideoID
+			tt := ui.NewTester(a.floatingLyricsView, 300, 72)
+			tt.Advance(300 * time.Millisecond)
+			tt.Frame()
+			if !tt.HasText(last) {
+				t.Fatalf("the line %q is missing", text)
+			}
+			img := tt.Image()
+			shot := image.NewRGBA(img.Rect)
+			copy(shot.Pix, img.Pix)
+			imgs = append(imgs, shot)
+			box, _ := tt.Find(last)
+			boxes = append(boxes, box)
+		}
+		return imgs[0], imgs[1], boxes[0], boxes[1]
 	}
-	a.nowPlaying.lyrics.synced = []lyrics.Line{{At: 0, Text: long, Words: words}}
+	differ := func(p, q *image.RGBA) int {
+		n := 0
+		for i := 0; i+3 < len(p.Pix); i += 4 {
+			for k := 0; k < 3; k++ {
+				if d := int(p.Pix[i+k]) - int(q.Pix[i+k]); d > 40 || d < -40 {
+					n++
+					break
+				}
+			}
+		}
+		return n
+	}
 	for _, animation := range floatAnimations {
 		a.settings.FloatingLyricsAnimation = animation.value
-		tt := ui.NewTester(a.floatingLyricsView, 300, 72)
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-		if !tt.HasText("pill") {
-			t.Fatalf("%s: the long line is missing", animation.label)
+		early, late, word, wordLate := shots(long)
+		if n := differ(early, late); n < 200 {
+			t.Fatalf("%s: the long line did not move as it was sung (%d pixels changed)", animation.label, n)
+		}
+		// Drawn word by word, its last word comes into the pill from its
+		// right.
+		if word != (ui.Rect{}) && word.H > 0 && wordLate.W <= 0 {
+			t.Fatalf("%s: the long line's last word never shows: %+v, then %+v", animation.label, word, wordLate)
+		}
+		if word.W > 0 && word.X+word.W < 300 && word.X < 200 && wordLate.W > 0 && wordLate.X >= word.X {
+			t.Fatalf("%s: the long line's last word did not move left: %+v, then %+v", animation.label, word, wordLate)
+		}
+		early, late, _, _ = shots("Short one")
+		if n := differ(early, late); n > 0 {
+			t.Fatalf("%s: a line that fits moved as it was sung (%d pixels changed)", animation.label, n)
 		}
 	}
 }
@@ -534,8 +579,8 @@ func TestEveryCardLookFitsAndSeeks(t *testing.T) {
 	tt.Press(bar.X+bar.W*0.75, bar.Y+bar.H/2)
 	tt.Release(bar.X+bar.W*0.75, bar.Y+bar.H/2)
 	tt.Frame()
-	if a.floatUI.scrub < a.total.Seconds()*0.55 || a.floatUI.scrub > a.total.Seconds()*0.95 {
-		t.Fatalf("clicking three quarters along the bar went to %.1fs of %v", a.floatUI.scrub, a.total)
+	if got := a.seekTarget.Seconds(); got < a.total.Seconds()*0.55 || got > a.total.Seconds()*0.95 {
+		t.Fatalf("clicking three quarters along the bar played from %.1fs of %v", got, a.total)
 	}
 }
 
@@ -545,11 +590,32 @@ func TestTheCardsWordsShowOverItsBackground(t *testing.T) {
 	a := floatingTestApp(t)
 	s := &a.settings
 	s.FloatingLyricsLayout = "card"
+	// A red cover, there to be seen, for the album cover look.
+	a.thumbs = artwork.New(&http.Client{Transport: redArt{}}, func() {})
+	a.current.Thumbnail = "https://lh3.googleusercontent.com/cover=w544-h544"
+	red := func(img *image.RGBA) bool {
+		for i := 0; i+3 < len(img.Pix); i += 4 {
+			if r, g, b := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2]); r > 90 && r > 3*g && r > 3*b {
+				return true
+			}
+		}
+		return false
+	}
 	for _, look := range floatCardLooks {
 		s.FloatingLyricsCardLook = look.value
 		tt := ui.NewTester(a.floatingLyricsView, 360, 270)
 		tt.Advance(300 * time.Millisecond)
 		tt.Frame()
+		if look.value == "artwork" {
+			// The cover comes in a moment: the title is looked at over it.
+			for i := 0; i < 200 && !red(tt.Image()); i++ {
+				time.Sleep(10 * time.Millisecond)
+				tt.Advance(20 * time.Millisecond)
+			}
+			if !red(tt.Image()) {
+				t.Fatal("album cover: the cover never showed in the card")
+			}
+		}
 		title, ok := tt.Find(a.current.Title)
 		if !ok {
 			t.Fatalf("%s: no title", look.label)
@@ -790,5 +856,190 @@ func TestThePinnedConstellationsWordsDoNotOverlap(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The bar under the card seeks where it is dragged to only in the song,
+// and on the device, it was dragged on: another song coming on while it is
+// held leaves that song where it is.
+func TestTheCardsBarSeeksOnlyTheSongItWasDraggedOn(t *testing.T) {
+	for _, songChanges := range []bool{false, true} {
+		a := floatingTestApp(t)
+		a.settings.FloatingLyricsLayout = "card"
+		a.resumeID = a.current.VideoID
+		tt := ui.NewTester(a.floatingLyricsView, 360, 270)
+		tt.Advance(300 * time.Millisecond)
+		bar, ok := tt.Find("Song position")
+		if !ok {
+			t.Fatal("no progress bar")
+		}
+		y := bar.Y + bar.H/2
+		tt.Press(bar.X+bar.W*0.3, y)
+		tt.Frame()
+		tt.Move(bar.X+bar.W*0.5, y)
+		tt.Frame()
+		tt.Move(bar.X+bar.W*0.75, y)
+		tt.Frame()
+		if !a.floatUI.scrubbing {
+			t.Fatal("dragging the bar does not hold it")
+		}
+		if songChanges {
+			a.current.VideoID, a.current.Title = "another", "Another song"
+		}
+		tt.Release(bar.X+bar.W*0.75, y)
+		tt.Frame()
+		switch {
+		case songChanges && a.seekTarget != 0:
+			t.Fatalf("the place dragged to in the song before was sought in the next: %v", a.seekTarget)
+		case !songChanges && a.seekTarget.Seconds() < a.total.Seconds()*0.55:
+			t.Fatalf("letting go three quarters along played from %v of %v", a.seekTarget, a.total)
+		}
+	}
+}
+
+// Unpinning the lyrics while the card's bar is dragged ends the drag:
+// pinned again, the card seeks nowhere, and shows where the song is.
+func TestUnpinningEndsADragOnTheCardsBar(t *testing.T) {
+	a := floatingTestApp(t)
+	a.settings.FloatingLyricsLayout = "card"
+	a.resumeID = a.current.VideoID
+	a.floatUI.scrubbing, a.floatUI.scrub = true, a.total.Seconds()*0.8
+	a.setFloatingLyrics(false)
+	a.setFloatingLyrics(true)
+	tt := ui.NewTester(a.floatingLyricsView, 360, 270)
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if a.floatUI.scrubbing || a.seekTarget != 0 || a.floatUI.scrub > a.total.Seconds()*0.5 {
+		t.Fatalf("pinned again, the card kept the drag: scrubbing %v, sought %v, bar at %.1fs", a.floatUI.scrubbing, a.seekTarget, a.floatUI.scrub)
+	}
+}
+
+// The themes need lyrics timed by the line: while the lyrics load, when
+// they fail, or come untimed, or the episode has none, the window shows
+// what the lyrics alone show, plain words and Retry.
+func TestTheFloatingThemesWaitForTimedLyrics(t *testing.T) {
+	for _, theme := range fullScreenThemes[1:] {
+		a := floatingTestApp(t)
+		a.settings.FloatingLyricsTheme = theme.value
+		l := &a.nowPlaying.lyrics
+		w, h := floatingWindowSize(floatingShape(&a.settings), "", false)
+		show := func() *ui.Tester {
+			tt := ui.NewTester(a.floatingLyricsView, w, h)
+			tt.Advance(300 * time.Millisecond)
+			tt.Frame()
+			return tt
+		}
+		l.synced, l.text = nil, "Just plain words of the song"
+		if tt := show(); !tt.HasText("Just plain words") {
+			t.Fatalf("%s: untimed lyrics do not show: %q", theme.label, tt.Texts())
+		}
+		l.text, l.err = "", "No lyrics found"
+		if tt := show(); !tt.HasText("No lyrics found") {
+			t.Fatalf("%s: a failed lookup does not say so: %q", theme.label, tt.Texts())
+		}
+		l.err, l.synced = "", floatingTestLines(0)
+		l.videoID = "an earlier song"
+		if tt := show(); tt.HasText("Hello") {
+			t.Fatalf("%s: the lyrics of the song before show: %q", theme.label, tt.Texts())
+		}
+	}
+}
+
+// Over the themes, the floating window takes the mouse only where its words
+// and controls are: its empty sky lets it through to what is under it.
+func TestTheThemedFloatingLyricsLetTheMouseThroughTheirEmptySky(t *testing.T) {
+	for _, theme := range fullScreenThemes[1:] {
+		a := floatingTestApp(t)
+		a.settings.FloatingLyricsTheme = theme.value
+		a.resumeID = a.current.VideoID
+		a.scrub = 1.2
+		w, h := floatingWindowSize(floatingShape(&a.settings), "", false)
+		tt := ui.NewTester(a.floatingLyricsView, w, h)
+		for i := 0; i < 20; i++ {
+			tt.Advance(50 * time.Millisecond)
+		}
+		hits := a.floatUI.hits
+		in := func(x, y float32) bool {
+			for _, r := range hits {
+				if r.Contains(x, y) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(hits) < 2 {
+			t.Fatalf("%s: the window takes the mouse on %d places", theme.label, len(hits))
+		}
+		for _, corner := range [][2]float32{{3, 3}, {float32(w) - 3, 3}} {
+			if in(corner[0], corner[1]) {
+				t.Fatalf("%s: the empty corner at %v takes the mouse: %+v", theme.label, corner, hits)
+			}
+		}
+		next, ok := tt.Find("Next")
+		if !ok || !in(next.X+next.W/2, next.Y+next.H/2) {
+			t.Fatalf("%s: the controls do not take the mouse: %+v", theme.label, hits)
+		}
+		word := "Hello"
+		if theme.value == "fisheye" {
+			word = "H"
+		}
+		if theme.value == "code" {
+			word = "Hello th"
+			for _, s := range tt.Texts() {
+				if strings.HasPrefix(s, "Hello") {
+					word = s
+				}
+			}
+		}
+		box, ok := tt.Find(word)
+		if !ok || !in(box.X+box.W/2, box.Y+box.H/2) {
+			t.Fatalf("%s: the words (%q at %+v) do not take the mouse: %+v", theme.label, word, box, hits)
+		}
+	}
+}
+
+// When the device being controlled says how long its song is only after
+// the lyrics were looked up without it, they are looked up again, once.
+func TestTheControlledDevicesLyricsAreLookedUpAgainWithTheSongsLength(t *testing.T) {
+	a := floatingTestApp(t)
+	var asked []time.Duration
+	a.lyricsSource = func(_ context.Context, q lyrics.Query) (lyrics.Result, error) {
+		asked = append(asked, q.Duration)
+		return lyrics.Result{Synced: floatingTestLines(0)}, nil
+	}
+	a.lanActivePeerID = "phone"
+	state := lansync.PeerState{DeviceID: "phone", Playing: true, Current: &lansync.TrackDTO{VideoID: "b", Title: "Track b"}}
+	a.syncUIFromRemotePeerState(state)
+	state.DurationMs = 50_000
+	for _, ms := range []int64{1000, 2000} {
+		state.PositionMs = ms
+		a.syncUIFromRemotePeerState(state)
+	}
+	if len(asked) != 2 || asked[0] != 0 || asked[1] != 50*time.Second {
+		t.Fatalf("the lyrics were looked up with lengths %v", asked)
+	}
+}
+
+// Between what the device being controlled says, where it is runs on by the
+// clock while it plays, and stays while it is paused.
+func TestTheControlledDevicesPositionRunsOnBetweenUpdates(t *testing.T) {
+	a := floatingTestApp(t)
+	a.lan = lansync.NewManager("desktop", "Desktop", "desktop", nil)
+	a.lanPeers = []lansync.Peer{{ID: "phone", Name: "Phone"}}
+	a.lanActivePeerID = "phone"
+	state := lansync.PeerState{DeviceID: "phone", Playing: true, PositionMs: 10_000, DurationMs: 200_000,
+		Current: &lansync.TrackDTO{VideoID: a.current.VideoID, Title: a.current.Title}}
+	a.lanRemoteStates = map[string]lansync.PeerState{"phone": state}
+	a.syncUIFromRemotePeerState(state)
+	a.lanPosAt = a.lanPosAt.Add(-2 * time.Second) // two seconds on
+	if got := a.effectivePosition().Seconds(); got < 11.9 || got > 12.5 {
+		t.Fatalf("two seconds after it said 10 s, the device is at %.2fs", got)
+	}
+	state.Playing, state.PositionMs = false, 30_000
+	a.lanRemoteStates["phone"] = state
+	a.syncUIFromRemotePeerState(state)
+	a.lanPosAt = a.lanPosAt.Add(-5 * time.Second)
+	if got := a.effectivePosition().Seconds(); got != 30 {
+		t.Fatalf("paused at 30 s, the device is at %.2fs", got)
 	}
 }

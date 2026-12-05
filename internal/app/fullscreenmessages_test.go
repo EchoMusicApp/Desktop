@@ -143,7 +143,7 @@ func TestTheMessageTypesInAsItIsSung(t *testing.T) {
 	if hello.H < 10 || there.H < 10 || world.H > there.H*0.7 {
 		t.Fatalf("at 1.2 s, \"Hello there\" should be typed and \"world\" not yet: %.0f, %.0f, %.0f high", hello.H, there.H, world.H)
 	}
-	if tt.HasText("Second line") {
+	if _, sent := tt.Find("Second"); sent {
 		t.Fatal("a line yet to come is already sent")
 	}
 	a.scrub = 5.5
@@ -151,7 +151,7 @@ func TestTheMessageTypesInAsItIsSung(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		tt.Advance(50 * time.Millisecond)
 	}
-	if !tt.HasText("Second") || !tt.HasText("Hello") {
+	if _, sent := tt.Find("Second"); !sent || !tt.HasText("Hello") {
 		t.Fatal("the next line is not sent below the one before")
 	}
 }
@@ -188,5 +188,69 @@ func TestClassicShowsTheSongBesideItsLyrics(t *testing.T) {
 	narrow.Advance(500 * time.Millisecond)
 	if box, ok := narrow.Find("Hello there world"); !ok || box.X > 200 {
 		t.Fatalf("on a narrow screen the lyrics are at %+v", box)
+	}
+}
+
+// A long gap between two lines ends a verse, as a line with no words does;
+// lines close together stay in it.
+func TestALongGapEndsAVerse(t *testing.T) {
+	thread := messageThread(gapTestLines())
+	if len(thread) != 3 || thread[1].verse != thread[0].verse || thread[2].verse != thread[1].verse+1 {
+		t.Fatalf("the gap did not start another verse: %+v", thread)
+	}
+}
+
+// gapTestLines are two lines close together, then, after a long gap, one
+// more: no line without words between them.
+func gapTestLines() []lyrics.Line {
+	return []lyrics.Line{
+		{At: 0, Text: "hello there friend"},
+		{At: 3 * time.Second, Text: "how are you"},
+		{At: 20 * time.Second, Text: "much later now"},
+	}
+}
+
+// The keyboard brings the full screen's controls, with the pointer away
+// from them, and they stay while it is in them, to the position bar, which
+// its arrow keys move.
+func TestTheKeyboardBringsTheFullScreenControls(t *testing.T) {
+	a := floatingTestApp(t)
+	a.fullScreen.open = true
+	a.resumeID = a.current.VideoID
+	a.scrub = 1.2
+	tt := ui.NewTester(a.fullScreenView, 1280, 720)
+	settle := func() {
+		for i := 0; i < 10; i++ {
+			tt.Advance(50 * time.Millisecond)
+		}
+	}
+	tt.Move(640, 300)
+	settle()
+	if _, ok := tt.Find("Next"); ok {
+		t.Fatal("the controls show with the pointer away from them")
+	}
+	shown := false
+	for i := 0; i < 10 && !shown; i++ {
+		tt.Key(0, ui.KeyTab)
+		settle()
+		_, shown = tt.Find("Next")
+	}
+	if !shown {
+		t.Fatal("Tab does not bring the controls")
+	}
+	for i := 0; i < 30 && !tt.Focused("Position"); i++ {
+		tt.Key(0, ui.KeyTab)
+		settle()
+		if _, ok := tt.Find("Next"); !ok {
+			t.Fatalf("the controls went as Tab moved through them, %d presses in", i+1)
+		}
+	}
+	if !tt.Focused("Position") {
+		t.Fatal("Tab never comes to the position bar")
+	}
+	tt.Key(0, ui.KeyRight)
+	settle()
+	if a.seekTarget <= 0 {
+		t.Fatal("the right arrow on the position bar did not seek")
 	}
 }

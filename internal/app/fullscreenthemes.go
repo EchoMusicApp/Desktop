@@ -3,8 +3,10 @@ package app
 import (
 	"hash/fnv"
 	"math"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -69,7 +71,7 @@ func lineWords(line lyrics.Line, end time.Duration) []starWord {
 	switch {
 	case len(line.Words) == 0:
 		parts = []part{{line.Text, line.At, end}}
-	case !strings.ContainsAny(line.Text, " \t"):
+	case !strings.ContainsAny(line.Text, " \t") && spaceless(line.Text):
 		// A language without spaces between its words: each timed piece
 		// is one.
 		for i, w := range line.Words {
@@ -122,6 +124,47 @@ func lineWords(line lyrics.Line, end time.Duration) []starWord {
 		}
 	}
 	return words
+}
+
+// spaceless reports whether text is in a script written without spaces
+// between its words, as Chinese, Japanese or Thai, whose timed pieces are
+// its words; a word of another, as one sung in syllables, is one word.
+func spaceless(text string) bool {
+	for _, r := range text {
+		if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao,
+			unicode.Khmer, unicode.Myanmar, unicode.Tibetan) {
+			return true
+		}
+	}
+	return false
+}
+
+// sungBy is about when line i of lines has been sung: as its last timed
+// word ends, or without timed words, after about as long as its words
+// take; and no later than the next line starts.
+func sungBy(lines []lyrics.Line, i int) time.Duration {
+	line := lines[i]
+	var done time.Duration
+	if n := len(line.Words); n > 0 {
+		last := line.Words[n-1]
+		done = last.At + time.Duration(utf8.RuneCountInString(strings.TrimSpace(last.Text)))*120*time.Millisecond + 300*time.Millisecond
+	} else {
+		done = line.At + time.Duration(len(strings.Fields(line.Text)))*450*time.Millisecond + 600*time.Millisecond
+	}
+	if next, ok := lineAt(lines, i+1); ok {
+		done = min(done, next.At)
+	}
+	return done
+}
+
+// lyricsKey names the lyrics stored, for what the themes make of them to
+// be made again for others: other lyrics of the same song too.
+func lyricsKey(l *lyricsState) string {
+	key := l.videoID + "|" + strconv.Itoa(l.rev) + "|" + strconv.Itoa(len(l.synced))
+	if len(l.synced) > 0 {
+		key += "|" + l.synced[0].Text + "|" + l.synced[len(l.synced)-1].Text
+	}
+	return key
 }
 
 // starRand is a small random number generator that gives the same numbers
@@ -267,7 +310,7 @@ func buildStarSky(lines []lyrics.Line, seed uint64, most int) []skyStar {
 	rnd := starRand(seed)
 	section, start, fresh := -1, 0, true
 	heading := float64(rnd.next()) * 2 * math.Pi
-	var lastEnd time.Duration
+	var lastSung time.Duration // when the line before was sung
 	for li, line := range lines {
 		end := line.At + 4*time.Second
 		if next, ok := lineAt(lines, li+1); ok {
@@ -278,10 +321,10 @@ func buildStarSky(lines []lyrics.Line, seed uint64, most int) []skyStar {
 			fresh = true
 			continue
 		}
-		if fresh || len(stars)-start+len(words) > most || line.At-lastEnd > skyPause {
+		if fresh || len(stars)-start+len(words) > most || line.At-lastSung > skyPause {
 			section, start, fresh = section+1, len(stars), false
 		}
-		lastEnd = end
+		lastSung = sungBy(lines, li)
 		for _, w := range words {
 			s := skyStar{text: w.text, at: w.at, line: li, from: -1, link: -1, section: section}
 			if len(stars) > start {
@@ -402,13 +445,16 @@ func (a *app) starSky(pinned bool) []skyStar {
 	if pinned {
 		sky, most = &fs.pinnedSky, skyPinStars
 	}
-	key := l.videoID
-	if len(l.synced) > 0 {
-		key += "|" + l.synced[0].Text + "|" + l.synced[len(l.synced)-1].Text
-	}
+	key := lyricsKey(l)
 	if *sky == nil || (*sky).key != key {
+		// The same song makes the same sky, however often its lyrics are
+		// looked up: the stars are placed by its words, not by the lookup.
+		seed := l.videoID
+		if len(l.synced) > 0 {
+			seed += "|" + l.synced[0].Text + "|" + l.synced[len(l.synced)-1].Text
+		}
 		h := fnv.New64a()
-		h.Write([]byte(key))
+		h.Write([]byte(seed))
 		*sky = &starSky{key: key, stars: buildStarSky(l.synced, h.Sum64(), most)}
 	}
 	return (*sky).stars
@@ -451,13 +497,7 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 		c.AnimationFrame()
 	}
 	stars := a.starSky(pinned)
-	cur := -1
-	for i, s := range stars {
-		if s.at > at {
-			break
-		}
-		cur = i
-	}
+	cur := skyNow(stars, at)
 	// Between verses, and before the first, the sky is empty.
 	if line, ok := lineAt(l.synced, lyrics.IndexAt(l.synced, at)); !ok || strings.TrimSpace(line.Text) == "" || cur < 0 {
 		cur = -1
@@ -476,10 +516,29 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 	for first > 0 && stars[first-1].section == section {
 		first--
 	}
+	// The words' sizes at a scale: as large beside the stars as they are
+	// full screen, pinned, for them to have the room around them the sky
+	// was made with, the one being sung less large there, not to cover the
+	// others.
+	sizes := func(scale float32) (small, big float32) {
+		if pinned {
+			small = min(max(15*scale/86, 10.5), 18)
+			return small, small * 1.75
+		}
+		small = min(max(15*scale/(min(b.W, b.H)*0.12), 12.5), 22)
+		return small, min(max(small*2.3, 30), 60)
+	}
 	ox, oy, scale := skyFrame(stars, first, b.W, b.H)
 	if pinned {
 		ox, oy, scale = skyFrameIn(stars, first, b.W, b.H, skyPinUnit, true)
 	}
+	// Whole words in sight, clear of the top bar and the song's name.
+	within := ui.Rect{X: b.W * 0.03, Y: b.H * 0.02, W: b.W * 0.94, H: b.H * 0.88}
+	if pinned {
+		within = ui.Rect{X: 2, Y: 2, W: b.W - 4, H: b.H - 4}
+	}
+	ox, oy, scale = skyFit(stars, first, within, ox, oy, scale, sizes)
+	small, big := sizes(scale)
 	place := func(i int) ui.Point {
 		return ui.Point{X: ox + stars[i].x*scale, Y: oy + stars[i].y*scale}
 	}
@@ -492,16 +551,6 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 	// The words in the album's color, the star being sung white in a halo
 	// of another of its colors.
 	glow, accent := sc.Primary, sc.Tertiary
-	zoom := scale / (min(b.W, b.H) * 0.12)
-	small := min(max(15*zoom, 12.5), 22)
-	big := min(max(small*2.3, 30), 60)
-	if pinned {
-		// The words as large beside the stars as they are full screen, for
-		// them to have the room around them the sky was made with; the one
-		// being sung less large than there, not to cover the others.
-		small = min(max(15*scale/86, 10.5), 18)
-		big = small * 1.75
-	}
 
 	room.Children(func() {
 		sky := ui.Box(c.Key(constellationKey{section})).Absolute().Left(0).Top(0).Size(b.W, b.H).PassThrough().
@@ -592,19 +641,20 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 				case i == cur:
 					t.TextShadow(0, 0, 22, accent.Alpha(0.55))
 				}
-				q := place(i)
-				w, h := wordWidth(s.text, size), size*1.3
-				gap := 11 + size*0.12
-				t.Width(w)
+				box := skyLabel(place(i), s, size)
+				t.Left(box.X).Top(box.Y).Width(box.W)
+				if pinned {
+					// The star and its word take the mouse in the floating
+					// lyrics' window, and nothing else of the sky.
+					q := place(i)
+					a.floatHit(ui.Rect{X: b.X + q.X - 12, Y: b.Y + q.Y - 12, W: 24, H: 24})
+					a.floatHit(ui.Rect{X: b.X + box.X, Y: b.Y + box.Y, W: box.W, H: box.H})
+				}
 				switch s.side {
-				case skyRight:
-					t.Left(q.X + gap).Top(q.Y - h/2)
 				case skyLeft:
-					t.Left(q.X - gap - w).Top(q.Y - h/2).TextAlign(ui.End)
-				case skyAbove:
-					t.Left(q.X - w/2).Top(q.Y - gap - h).TextAlign(ui.Center)
-				default:
-					t.Left(q.X - w/2).Top(q.Y + gap*0.6).TextAlign(ui.Center)
+					t.TextAlign(ui.End)
+				case skyAbove, skyBelow:
+					t.TextAlign(ui.Center)
 				}
 			}
 		})
@@ -619,6 +669,85 @@ func (a *app) constellationLyrics(c *ui.Context, pinned bool) {
 		ui.Text(c.Key("fs-star-title"), title).FontSize(14).TextColor(white.Alpha(pick[float32](a.fullScreen.controls, 0, 0.5))).SingleLine().
 			Absolute().Left(0).Right(0).Bottom(28).TextAlign(ui.Center).PassThrough()
 	})
+}
+
+// skyNow is the star sung last by the song's time at: the latest at or
+// before it, of all of them, timed in order or not; -1 before the first.
+func skyNow(stars []skyStar, at time.Duration) int {
+	cur := -1
+	for i, s := range stars {
+		if s.at <= at && (cur < 0 || s.at >= stars[cur].at) {
+			cur = i
+		}
+	}
+	return cur
+}
+
+// skyLabel is where the word of star s, at q, sits at font size: on its
+// side of the star, a little way off.
+func skyLabel(q ui.Point, s skyStar, size float32) ui.Rect {
+	w, h := wordWidth(s.text, size), size*1.3
+	gap := 11 + size*0.12
+	switch s.side {
+	case skyRight:
+		return ui.Rect{X: q.X + gap, Y: q.Y - h/2, W: w, H: h}
+	case skyLeft:
+		return ui.Rect{X: q.X - gap - w, Y: q.Y - h/2, W: w, H: h}
+	case skyAbove:
+		return ui.Rect{X: q.X - w/2, Y: q.Y - gap - h, W: w, H: h}
+	}
+	return ui.Rect{X: q.X - w/2, Y: q.Y + gap*0.6, W: w, H: h}
+}
+
+// skyFit fits the constellation section starting at star first, drawn at
+// ox, oy and scale, into room with its words: each as large as it gets,
+// as sizes gives them at a scale, the way they are drawn. It shrinks the
+// section about its middle while it is too large, and then moves it into
+// room. All of the section counts, its stars to come too, for it to stay
+// still as it grows.
+func skyFit(stars []skyStar, first int, room ui.Rect, ox, oy, scale float32, sizes func(float32) (small, big float32)) (float32, float32, float32) {
+	last := first
+	for last+1 < len(stars) && stars[last+1].section == stars[first].section {
+		last++
+	}
+	bounds := func(ox, oy, scale float32) (lo, hi ui.Point) {
+		_, big := sizes(scale)
+		lo = ui.Point{X: float32(math.Inf(1)), Y: float32(math.Inf(1))}
+		hi = ui.Point{X: float32(math.Inf(-1)), Y: float32(math.Inf(-1))}
+		for i := first; i <= last; i++ {
+			q := ui.Point{X: ox + stars[i].x*scale, Y: oy + stars[i].y*scale}
+			const star = 12 // a star's halo, about
+			l := skyLabel(q, stars[i], big)
+			lo.X, lo.Y = min(lo.X, q.X-star, l.X), min(lo.Y, q.Y-star, l.Y)
+			hi.X, hi.Y = max(hi.X, q.X+star, l.X+l.W), max(hi.Y, q.Y+star, l.Y+l.H)
+		}
+		return lo, hi
+	}
+	for range 4 {
+		lo, hi := bounds(ox, oy, scale)
+		k := min(room.W/(hi.X-lo.X), room.H/(hi.Y-lo.Y))
+		if k >= 1 {
+			break
+		}
+		// About the middle, a little more than it seems to need: the words
+		// shrink less than the sky, if at all.
+		k *= 0.97
+		mx, my := (lo.X+hi.X)/2, (lo.Y+hi.Y)/2
+		ox, oy, scale = mx+(ox-mx)*k, my+(oy-my)*k, scale*k
+	}
+	lo, hi := bounds(ox, oy, scale)
+	shift := func(lo, hi, from, size float32) float32 {
+		switch {
+		case hi-lo > size:
+			return from + size/2 - (lo+hi)/2
+		case lo < from:
+			return from - lo
+		case hi > from+size:
+			return from + size - hi
+		}
+		return 0
+	}
+	return ox + shift(lo.X, hi.X, room.X, room.W), oy + shift(lo.Y, hi.Y, room.Y, room.H), scale
 }
 
 // fullScreenVoice is how loudly the singer sings now, from 0 to 1, 0 when

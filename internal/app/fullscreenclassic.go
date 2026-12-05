@@ -90,22 +90,21 @@ func (a *app) fullScreenNowPlaying(c *ui.Context) {
 	})
 }
 
-// fullScreenBar is a thin white bar, filled as far as frac, that the
-// pointer presses and drags along: set is told where, from 0 to 1, while
-// it is held. It thickens under the pointer. held reports whether it is.
-func fullScreenBar(c *ui.Context, key, label string, frac float32, set func(float32)) (held bool) {
+// fullScreenBar is a thin white bar, filled as far as *value goes from lo
+// to hi: a slider, which the pointer presses and drags along, the arrow
+// keys, Home and End move, and assistive technology reads as one. It
+// thickens under the pointer, while held and with the keyboard on it.
+func fullScreenBar(c *ui.Context, key, label string, value *float64, lo, hi float64) ui.Element {
 	white := ui.RGB(255, 255, 255)
-	bar := ui.ButtonBase(c.Key(key)).FillWidth().Height(22).Cursor(ui.CursorPointer).Label(label)
-	b := bar.LayoutBounds()
-	px, _, _ := bar.PointerPosition()
+	bar := ui.SliderBase(c.Key(key), value, lo, hi).FillWidth().Height(22).Cursor(ui.CursorPointer).Label(label)
 	_, _, dragging := bar.Dragged()
-	held = bar.Pressed() || dragging
-	if held && b.W > 0 {
-		set(min(max(px/b.W, 0), 1))
-	}
-	thick := bar.AnimateTo("thick", pick[float32](held || bar.Hovered(), 10, 6),
+	wide := dragging || bar.Pressed() || bar.Hovered() || bar.FocusVisible()
+	thick := bar.AnimateTo("thick", pick[float32](wide, 10, 6),
 		ui.Animation{Spring: ui.SpringOptions{Duration: 180 * time.Millisecond}})
-	frac = min(max(frac, 0), 1)
+	frac := float32(0)
+	if hi > lo {
+		frac = float32(min(max((*value-lo)/(hi-lo), 0), 1))
+	}
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
 		track := ui.Rect{X: r.X, Y: r.Y + (r.H-thick)/2, W: r.W, H: thick}
 		p.Fill(track, white.Alpha(0.28), thick/2)
@@ -113,29 +112,45 @@ func fullScreenBar(c *ui.Context, key, label string, frac float32, set func(floa
 		done.W = track.W * frac
 		p.Fill(done, white.Alpha(0.88), thick/2)
 	})
-	return held
+	return bar
 }
 
 // fullScreenSeek is where the song is: a bar to seek along, how far it has
-// played under its start and how long is left under its end.
+// played under its start and how long is left under its end. While it is
+// dragged it holds where it is dragged to, and seeks there as it lets go,
+// if the song and the device it was dragged on still play; a click or a
+// key seeks at once.
 func (a *app) fullScreenSeek(c *ui.Context) {
+	fs := &a.fullScreen
 	white := ui.RGB(255, 255, 255)
-	total := a.total.Seconds()
+	known := a.total > 0
+	total, pos := a.total.Seconds(), &fs.seek
+	if !known {
+		var zero float64
+		total, pos = 1, &zero
+		fs.seeking = false
+	} else if !fs.seeking {
+		fs.seek = min(max(a.effectivePosition().Seconds(), 0), total)
+	}
 	ui.Column(c.Key("fs-seek-wrap")).FillWidth().Gap(0).Margin(8, 0, 0).Children(func() {
-		frac := float32(0)
-		if total > 0 {
-			frac = float32(a.scrub / total)
+		bar := fullScreenBar(c, "fs-seek", "Position", pos, 0, total)
+		changed := bar.Changed()
+		was := fs.seeking
+		_, _, dragging := bar.Dragged()
+		fs.seeking = known && dragging
+		switch {
+		case fs.seeking && !was:
+			fs.seekSong, fs.seekPeer = a.current.VideoID, a.lanActivePeerID
+		case !known || fs.seeking:
+		case was && (fs.seekSong != a.current.VideoID || fs.seekPeer != a.lanActivePeerID):
+			// Another song, or device, came on while it was dragged: the place
+			// was in the one before.
+			fs.seek = min(max(a.effectivePosition().Seconds(), 0), total)
+		case was || changed:
+			a.scrub = fs.seek
+			a.seek(time.Duration(fs.seek * float64(time.Second)))
 		}
-		held := fullScreenBar(c, "fs-seek", "Position", frac, func(f float32) {
-			if total > 0 {
-				a.scrubbing, a.scrub = true, float64(f)*total
-			}
-		})
-		if a.scrubbing && !held {
-			a.scrubbing = false
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		}
-		played := time.Duration(a.scrub * float64(time.Second))
+		played := time.Duration(*pos * float64(time.Second))
 		ui.Row(c.Key("fs-seek-times")).FillWidth().Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c.Key("played"), clock(played)).FontSize(13).TextColor(white.Alpha(0.6)).FontFeatures("tnum")
 			ui.Text(c.Key("left"), "-"+clock(max(a.total-played, 0))).FontSize(13).TextColor(white.Alpha(0.6)).FontFeatures("tnum")
@@ -189,14 +204,20 @@ func (a *app) fullScreenVolume(c *ui.Context) {
 	ui.Row(c.Key("fs-volume")).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, m3.IconVolumeDown).FontSize(18).TextColor(white.Alpha(0.6)).Shrink(0)
 		ui.Row(c.Key("fs-volume-bar")).Grow(1).MinWidth(0).Children(func() {
-			held := fullScreenBar(c, "fs-volume-slider", "Volume", float32(a.volume/100), func(f float32) {
-				a.setVolume(float64(f) * 100)
-			})
+			a.nowPlaying.volumeDraft = a.volume
+			bar := fullScreenBar(c, "fs-volume-slider", "Volume", &a.nowPlaying.volumeDraft, 0, 100)
+			changed := bar.Changed()
+			if changed {
+				a.setVolume(a.nowPlaying.volumeDraft)
+			}
+			_, _, dragging := bar.Dragged()
 			switch {
-			case held:
+			case dragging || bar.Pressed():
 				a.nowPlaying.volumeHeld = true
 			case a.nowPlaying.volumeHeld:
 				a.nowPlaying.volumeHeld = false
+				a.saveSettings()
+			case changed: // by the keyboard
 				a.saveSettings()
 			}
 		})

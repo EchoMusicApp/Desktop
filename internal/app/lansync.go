@@ -402,9 +402,29 @@ func (a *app) effectivePlaying() bool {
 // whose position the app follows, or else this one.
 func (a *app) effectivePosition() time.Duration {
 	if _, ok := a.activeLANPeer(); ok {
-		return time.Duration(a.scrub * float64(time.Second))
+		return time.Duration(a.lanPosition() * float64(time.Second))
 	}
 	return a.playbackPosition()
+}
+
+// lanMark takes at, in seconds, as where the device Echo Connect controls
+// is now, for its position to run on from there while it plays.
+func (a *app) lanMark(at float64) {
+	a.lanPosFrom, a.lanPosAt = at, time.Now()
+}
+
+// lanPosition is where the device Echo Connect controls is about now, in
+// seconds: where it last was, as it said or was told, and as long since as
+// it has played; while a slider is dragged, where it is dragged to.
+func (a *app) lanPosition() float64 {
+	if a.scrubbing || a.lanPosAt.IsZero() || !a.effectivePlaying() {
+		return a.scrub
+	}
+	at := a.lanPosFrom + time.Since(a.lanPosAt).Seconds()
+	if a.total > 0 {
+		at = min(at, a.total.Seconds())
+	}
+	return max(at, 0)
 }
 
 func (a *app) attachLANControllerByID(peerID string) {
@@ -423,6 +443,7 @@ func (a *app) attachLANControllerByID(peerID string) {
 func (a *app) attachLANController(peer lansync.Peer) {
 	a.lanActivePeerID = peer.ID
 	a.lanSuppressUntil = time.Now().Add(1500 * time.Millisecond)
+	a.lanPosAt = time.Time{} // where another device was is not where this one is
 	a.pauseLocal()
 	a.lanStatus = "Controlling " + peer.Name
 	if st, ok := a.lanRemoteStates[peer.ID]; ok {
@@ -458,10 +479,17 @@ func (a *app) syncUIFromRemotePeerState(st lansync.PeerState) {
 			// it, as a song starting here does, now that its length is
 			// known.
 			a.loadPanel()
+		} else {
+			// Its length may have come only now: lyrics looked up without
+			// it are looked up again.
+			a.refreshLyrics()
 		}
 	}
+	// Where it is runs on from here while it plays; a slider dragged keeps
+	// where it is dragged to.
+	a.lanMark(float64(st.PositionMs) / 1000.0)
 	if !a.scrubbing {
-		a.scrub = float64(st.PositionMs) / 1000.0
+		a.scrub = a.lanPosFrom
 	}
 	a.shuffle = st.Shuffle
 	switch st.Repeat {

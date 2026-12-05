@@ -84,20 +84,37 @@ func (a *app) barScrubber(c *ui.Context) {
 		slider := m3.Slider(c, position, 0, total, m3.SliderSpec{
 			Label: "Position", Key: "scrubber", Thickness: 3, Wavy: a.settings.WavyProgress, Waving: a.effectivePlaying(), Disabled: !known,
 		})
-		if slider.Pressed() {
-			a.scrubbing = true
-		}
-		if a.scrubbing && !slider.Pressed() {
-			a.scrubbing = false
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		} else if slider.Changed() && !slider.Pressed() {
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		}
+		a.scrubWith(slider, "bar")
 		m3.Text(c, m3.LabelSmall, clock(a.total)).MinWidth(34).NoWrap().Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
 	})
 }
 
-func (a *app) scrubber(c *ui.Context) {
+// scrubWith seeks as the position slider owner, bound to a.scrub, is
+// dragged and let go, or moved by the keyboard. Dragging it holds the
+// position where it is, a.scrubbing; only the slider being dragged seeks
+// when it lets go, and only if the song and the device it was dragged on
+// still play: else it lets the position follow playback again.
+func (a *app) scrubWith(slider ui.Element, owner string) {
+	pressed := slider.Pressed()
+	switch {
+	case pressed && (!a.scrubbing || a.scrubOwner != owner):
+		a.scrubbing, a.scrubOwner = true, owner
+		a.scrubSong, a.scrubPeer = a.current.VideoID, a.lanActivePeerID
+	case a.scrubbing && a.scrubOwner == owner && !pressed:
+		a.scrubbing, a.scrubOwner = false, ""
+		if a.scrubSong == a.current.VideoID && a.scrubPeer == a.lanActivePeerID {
+			a.seek(time.Duration(a.scrub * float64(time.Second)))
+		} else {
+			a.scrub = a.effectivePosition().Seconds()
+		}
+	case slider.Changed() && !pressed && !a.scrubbing:
+		a.seek(time.Duration(a.scrub * float64(time.Second)))
+	}
+}
+
+// scrubber is the position slider with its times, owner naming the place
+// it is in.
+func (a *app) scrubber(c *ui.Context, owner string) {
 	sc := m3.Of(c).Scheme
 	known := a.total > 0
 	total := a.total.Seconds()
@@ -114,15 +131,7 @@ func (a *app) scrubber(c *ui.Context) {
 		slider := m3.Slider(c, position, 0, total, m3.SliderSpec{
 			Label: "Position", Key: "scrubber", Wavy: a.settings.WavyProgress, Waving: a.effectivePlaying(), Disabled: !known,
 		})
-		if slider.Pressed() {
-			a.scrubbing = true
-		}
-		if a.scrubbing && !slider.Pressed() {
-			a.scrubbing = false
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		} else if slider.Changed() && !slider.Pressed() {
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		}
+		a.scrubWith(slider, owner)
 		m3.Text(c, m3.LabelMedium, clock(a.total)).MinWidth(40).NoWrap().Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
 	})
 }

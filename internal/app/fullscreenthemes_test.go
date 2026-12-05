@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -235,5 +236,113 @@ func TestShootingStarsFallAcrossTheNightSky(t *testing.T) {
 	}
 	if len(meteorsAt(sky, 7*time.Hour+13*time.Second)) > 3 {
 		t.Fatal("too many shooting stars fall at once")
+	}
+}
+
+// A line of one word, its syllables timed, is the one word, not a word for
+// each syllable; a line in a language without spaces keeps its timed
+// pieces as its words.
+func TestASingleWordLineKeepsItsSyllablesTogether(t *testing.T) {
+	word := lyrics.Line{At: 0, Text: "Hallelujah", Words: []lyrics.Word{
+		{At: 0, Text: "Hal"}, {At: 300 * time.Millisecond, Text: "le"},
+		{At: 600 * time.Millisecond, Text: "lu"}, {At: 900 * time.Millisecond, Text: "jah"},
+	}}
+	if got := lineWords(word, 2*time.Second); len(got) != 1 || got[0] != (starWord{"Hallelujah", 0}) {
+		t.Fatalf("a one word line made %v", got)
+	}
+	cjk := lyrics.Line{At: 0, Text: "星の歌", Words: []lyrics.Word{
+		{At: 0, Text: "星"}, {At: 300 * time.Millisecond, Text: "の"}, {At: 600 * time.Millisecond, Text: "歌"},
+	}}
+	if got := lineWords(cjk, 2*time.Second); len(got) != 3 || got[2] != (starWord{"歌", 600 * time.Millisecond}) {
+		t.Fatalf("timed pieces without spaces made %v", got)
+	}
+}
+
+// A long pause starts another constellation, without a line with no words
+// before it.
+func TestALongPauseStartsAnotherConstellation(t *testing.T) {
+	stars := buildStarSky(gapTestLines(), 7, skyMaxStars)
+	byWord := map[string]skyStar{}
+	for _, s := range stars {
+		byWord[s.text] = s
+	}
+	how, much := byWord["how"], byWord["much"]
+	if how.section != byWord["hello"].section || much.section != how.section+1 || much.from != -1 {
+		t.Fatalf("the pause did not start another constellation: %+v", stars)
+	}
+}
+
+// Other lyrics of the same song, its first and last lines the same, make a
+// sky of their own; the same lyrics looked up again make the same sky.
+func TestOtherLyricsOfTheSameSongMakeAnotherSky(t *testing.T) {
+	a := floatingTestApp(t)
+	l := &a.nowPlaying.lyrics
+	lines := func(middle string) []lyrics.Line {
+		return []lyrics.Line{{At: 0, Text: "first"}, {At: 4 * time.Second, Text: middle}, {At: 8 * time.Second, Text: "last"}}
+	}
+	l.synced = lines("one two")
+	before := a.starSky(false)
+	l.synced, l.rev = lines("one two three four"), l.rev+1
+	after := a.starSky(false)
+	if len(before) != 4 || len(after) != 6 {
+		t.Fatalf("the sky kept the stars of the lyrics before: %d, then %d stars", len(before), len(after))
+	}
+	if pinned := a.starSky(true); len(pinned) != 6 {
+		t.Fatalf("the floating lyrics' sky kept the lyrics before: %d stars", len(pinned))
+	}
+	l.synced, l.rev = lines("one two"), l.rev+1
+	if again := a.starSky(false); !slices.Equal(again, before) {
+		t.Fatal("the same lyrics looked up again made another sky")
+	}
+}
+
+// The star being sung is the latest to start by the song's time, wherever
+// it is in the list.
+func TestTheStarBeingSungIsTheLatestToStart(t *testing.T) {
+	stars := []skyStar{{at: 0}, {at: 3 * time.Second}, {at: 2 * time.Second}, {at: 9 * time.Second}}
+	if got := skyNow(stars, 3500*time.Millisecond); got != 1 {
+		t.Fatalf("at 3.5 s the star being sung is %d, want 1", got)
+	}
+	if got := skyNow(stars, -time.Second); got != -1 {
+		t.Fatalf("before the first star, %d is being sung", got)
+	}
+}
+
+// On a full screen of any shape, the Constellation's words, as large as
+// they grow, stay on it.
+func TestTheConstellationsWordsStayOnTheScreen(t *testing.T) {
+	texts := []string{
+		"extraordinarily magnificent unbelievable",
+		"wonderfully overwhelming",
+		"stars are falling on the city lights tonight",
+	}
+	var lines []lyrics.Line
+	for i, text := range texts {
+		lines = append(lines, lyrics.Line{At: time.Duration(i) * 4 * time.Second, Text: text})
+	}
+	for _, size := range [][2]int{{1280, 720}, {800, 600}, {1400, 500}} {
+		a := floatingTestApp(t)
+		a.fullScreen.open, a.fullScreen.lyricsMode = true, true
+		a.settings.FullScreenLyricsTheme = "constellation"
+		a.nowPlaying.lyrics.synced = lines
+		a.resumeID = a.current.VideoID
+		w, h := size[0], size[1]
+		tt := ui.NewTester(a.fullScreenView, w, h)
+		tt.Move(float32(w)/2, 10)
+		for i, text := range texts {
+			a.scrub = float64(i*4) + 3.9
+			tt.Frame()
+			for k := 0; k < 30; k++ {
+				tt.Advance(50 * time.Millisecond)
+			}
+			for _, word := range strings.Fields(text) {
+				// A word off the screen is cut at its edge, which a word on it
+				// keeps clear of.
+				box, ok := tt.Find(word)
+				if !ok || box.X < 1 || box.Y < 1 || box.X+box.W > float32(w)-1 || box.Y+box.H > float32(h)-1 {
+					t.Fatalf("%dx%d, line %d: %q is at %+v, off the screen (%v)", w, h, i, word, box, ok)
+				}
+			}
+		}
 	}
 }

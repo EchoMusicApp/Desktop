@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -69,8 +70,10 @@ var (
 // floatingLyricsWindow is the window, and the part of it that takes the
 // mouse.
 type floatingLyricsWindow struct {
-	win    atomic.Pointer[mygo.Window]
-	region mygo.Rectangle
+	win atomic.Pointer[mygo.Window]
+	// region is what was last given the window to take the mouse on: nil
+	// before any was.
+	region []mygo.Rectangle
 	// stopOnTop stops keeping the window over full-screen apps.
 	stopOnTop func()
 }
@@ -84,6 +87,9 @@ type floatingUI struct {
 	// while it is dragged.
 	scrub     float64
 	scrubbing bool
+	// scrubSong and scrubPeer are the song, and the device, the bar was
+	// dragged on: it seeks there as it lets go only if they still play.
+	scrubSong, scrubPeer string
 	// seeing is set while the transparency slider is dragged, which saves
 	// the setting once it lets go.
 	seeing bool
@@ -97,6 +103,9 @@ type floatingUI struct {
 	// spotX and spotY are where the pointer was last over the card or
 	// pill, as fractions of its width and height.
 	spotX, spotY float32
+	// hits are what the themed lyrics show in the window this frame, in its
+	// coordinates: the mouse goes through the rest of it.
+	hits []ui.Rect
 }
 
 // floatSpot is the light that follows the pointer over a card or pill: at
@@ -197,6 +206,11 @@ func floatingWindowSize(layout, size string, wide bool) (width, height int) {
 }
 
 func (a *app) syncFloatingLyrics() {
+	if !a.floatingLyricsOn() {
+		// A drag on its progress bar ends as the window goes: opened again,
+		// it shows where the song is, and seeks nowhere it was dragged to.
+		a.floatUI.scrubbing = false
+	}
 	d := a.desktop
 	if d == nil {
 		return
@@ -325,7 +339,7 @@ func (d *desktop) closeFloatingLyrics() {
 	if w := d.floating.win.Swap(nil); w != nil {
 		w.Destroy()
 	}
-	d.floating.region = mygo.Rectangle{}
+	d.floating.region = nil
 }
 
 func (d *desktop) invalidateFloatingLyrics() {
@@ -334,11 +348,13 @@ func (d *desktop) invalidateFloatingLyrics() {
 	}
 }
 
-// floatingInputRegion lets the mouse through the window but on hit, what
-// it shows, so that its invisible rest never blocks the app under it.
-func (a *app) floatingInputRegion(hit ui.Rect) {
+// floatingInputRegion lets the mouse through the window but on hits, what
+// it shows, so that its invisible rest never blocks the app under it. With
+// none, as before the themed lyrics show anything, all of it lets the
+// mouse through.
+func (a *app) floatingInputRegion(hits ...ui.Rect) {
 	d := a.desktop
-	if d == nil || hit.W <= 0 || hit.H <= 0 {
+	if d == nil {
 		return
 	}
 	w := d.floating.win.Load()
@@ -346,17 +362,51 @@ func (a *app) floatingInputRegion(hit ui.Rect) {
 		return
 	}
 	const pad = 6
-	x, y := int(math.Floor(float64(hit.X)))-pad, int(math.Floor(float64(hit.Y)))-pad
-	r := mygo.Rectangle{
-		X: x, Y: y,
-		Width:  int(math.Ceil(float64(hit.X+hit.W))) + pad - x,
-		Height: int(math.Ceil(float64(hit.Y+hit.H))) + pad - y,
+	region := []mygo.Rectangle{} // not nil, which is all of the window
+	for _, hit := range hits {
+		if hit.W <= 0 || hit.H <= 0 {
+			continue
+		}
+		x, y := int(math.Floor(float64(hit.X)))-pad, int(math.Floor(float64(hit.Y)))-pad
+		region = append(region, mygo.Rectangle{
+			X: x, Y: y,
+			Width:  int(math.Ceil(float64(hit.X+hit.W))) + pad - x,
+			Height: int(math.Ceil(float64(hit.Y+hit.H))) + pad - y,
+		})
 	}
-	if d.floating.region == r {
+	if d.floating.region != nil && slices.Equal(d.floating.region, region) {
 		return
 	}
-	d.floating.region = r
-	w.SetInputRegion([]mygo.Rectangle{r})
+	d.floating.region = region
+	w.SetInputRegion(region)
+}
+
+// floatHit marks hit, in the window's coordinates, as showing some of the
+// themed lyrics in the floating window, which the mouse does not go
+// through there.
+func (a *app) floatHit(hit ui.Rect) {
+	if hit.W > 0 && hit.H > 0 {
+		a.floatUI.hits = append(a.floatUI.hits, hit)
+	}
+}
+
+// rectAcross is where r and clip overlap, empty where they do not.
+func rectAcross(r, clip ui.Rect) ui.Rect {
+	x, y := max(r.X, clip.X), max(r.Y, clip.Y)
+	return ui.Rect{X: x, Y: y, W: max(min(r.X+r.W, clip.X+clip.W)-x, 0), H: max(min(r.Y+r.H, clip.Y+clip.H)-y, 0)}
+}
+
+// rectAround is the smallest rectangle around r and s, either of which
+// may be empty.
+func rectAround(r, s ui.Rect) ui.Rect {
+	switch {
+	case r.W <= 0 || r.H <= 0:
+		return s
+	case s.W <= 0 || s.H <= 0:
+		return r
+	}
+	x, y := min(r.X, s.X), min(r.Y, s.Y)
+	return ui.Rect{X: x, Y: y, W: max(r.X+r.W, s.X+s.W) - x, H: max(r.Y+r.H, s.Y+s.H) - y}
 }
 
 // floatingLyricsButton is the pin toggle shown in the player bar and the
@@ -440,13 +490,19 @@ func (a *app) floatingLyricsView(c *ui.Context) {
 	case "vinyl":
 		hit = a.floatingVinyl(c, sc, k)
 	default:
-		if floatingThemed(a.settings.FloatingLyricsTheme) {
-			hit = a.floatingThemedLyrics(c, k)
-		} else {
-			hit = a.floatingLyricsOnly(c, sc)
+		if floatingThemed(a.settings.FloatingLyricsTheme) && a.floatingShowsSyncedLyrics() {
+			// The themes show their words here and there in the window, which
+			// takes the mouse only on them and on the controls.
+			a.floatUI.hits = a.floatUI.hits[:0]
+			a.floatingThemedLyrics(c, k)
+			a.floatingInputRegion(a.floatUI.hits...)
+			return
 		}
+		hit = a.floatingLyricsOnly(c, sc)
 	}
-	a.floatingInputRegion(hit.LayoutBounds())
+	if b := hit.LayoutBounds(); b.W > 0 && b.H > 0 {
+		a.floatingInputRegion(b)
+	}
 }
 
 // floatingThemedLyrics shows the lyrics as the full screen does in one of
@@ -471,7 +527,13 @@ func (a *app) floatingThemedLyrics(c *ui.Context, k float32) ui.Element {
 			a.codeLyrics(c, 19*k, true)
 		}
 		ui.Row(c.Key("float-theme-foot")).FillWidth().Shrink(0).Justify(ui.Center).Padding(0, 0, 8).Children(func() {
-			a.floatingControls(c, fade, hovered, ui.Center)
+			// The controls take the mouse while hidden too, for it to bring
+			// them, as under the lyrics alone.
+			foot := a.floatingControls(c, fade, hovered, ui.Center).LayoutBounds()
+			if foot.W <= 0 {
+				c.AnimationFrame() // where they are is known from the next frame
+			}
+			a.floatHit(foot)
 		})
 	})
 	return panel
@@ -802,8 +864,17 @@ func (a *app) floatingProgress(c *ui.Context, sc m3.Scheme, k float32) {
 		})
 		changed := slider.Changed()
 		was := u.scrubbing
-		_, _, u.scrubbing = slider.Dragged()
-		if known && !u.scrubbing && (was || changed) {
+		_, _, dragging := slider.Dragged()
+		u.scrubbing = known && dragging
+		switch {
+		case u.scrubbing && !was:
+			u.scrubSong, u.scrubPeer = a.current.VideoID, a.lanActivePeerID
+		case !known || u.scrubbing:
+		case was && (u.scrubSong != a.current.VideoID || u.scrubPeer != a.lanActivePeerID):
+			// Another song, or device, came on while it was dragged: the place
+			// was in the one before.
+			u.scrub = min(max(a.effectivePosition().Seconds(), 0), total)
+		case was || changed:
 			a.scrub = u.scrub
 			a.seek(time.Duration(u.scrub * float64(time.Second)))
 		}
@@ -826,8 +897,8 @@ func floatingFade(e ui.Element, hovered bool) float32 {
 // floatingControls are the playback controls under the lyrics, shown while
 // the pointer is on them. They keep their room while hidden so the words
 // do not jump.
-func (a *app) floatingControls(c *ui.Context, opacity float32, hovered bool, align ui.Align) {
-	ui.Row(c.Key("float-controls")).AlignSelf(align).Shrink(0).Height(floatControlsHeight).
+func (a *app) floatingControls(c *ui.Context, opacity float32, hovered bool, align ui.Align) ui.Element {
+	return ui.Row(c.Key("float-controls")).AlignSelf(align).Shrink(0).Height(floatControlsHeight).
 		Gap(2).Padding(0, 6).Radius(m3.Full).AlignItems(ui.Center).
 		Background(ui.RGB(10, 10, 12).Alpha(0.78)).Opacity(opacity).Disabled(!hovered).Children(func() {
 		a.floatingTransport(c)
@@ -875,6 +946,15 @@ func (a *app) floatingTransport(c *ui.Context) {
 	if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconNext, Label: "Next", Size: m3.ExtraSmall32, Key: "float-next"}).Clicked() {
 		a.advance()
 	}
+}
+
+// floatingShowsSyncedLyrics reports whether the window has the playing
+// song's timed lyrics to show, which its themes need: while they load,
+// fail or come without timing, it shows the lyrics alone, which say so.
+func (a *app) floatingShowsSyncedLyrics() bool {
+	l := &a.nowPlaying.lyrics
+	return a.current.VideoID != "" && !a.current.IsEpisode() && !l.load.busy() &&
+		l.videoID == a.current.VideoID && l.err == "" && len(l.synced) > 0
 }
 
 // floatingShowsPlainLyrics reports whether the window shows lyrics without

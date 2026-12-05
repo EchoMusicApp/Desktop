@@ -33,8 +33,17 @@ type fullScreenState struct {
 	// with it, rather than at the bottom.
 	split bool
 	// controls is whether the playback controls show: only while the
-	// pointer is near them, at the bottom of the screen.
-	controls bool
+	// pointer is near them, at the bottom of the screen, or the keyboard is
+	// on them; focusIn is whether it was in them last frame.
+	controls, focusIn bool
+	// seek is the Classic seek bar's place while it is dragged, seeking
+	// whether it is, and seekSong and seekPeer the song and device it was
+	// dragged on, which must still be playing for it to seek on release.
+	seek               float64
+	seeking            bool
+	seekSong, seekPeer string
+	// code is the Code theme's rows of the song, made once for its lyrics.
+	code *codeCache
 }
 
 // loadFullScreenLyrics keeps the full-screen lyrics view on the track that
@@ -206,18 +215,28 @@ func (a *app) fullScreenView(c *ui.Context) {
 			})
 		})
 
-		if a.fullScreen.lyricsMode {
+		fs := &a.fullScreen
+		fs.split = false // the split Classic lyrics, drawn now, say so
+		if fs.lyricsMode {
 			a.fullScreenLyrics(c)
 		} else {
 			a.fullScreenArt(c)
 		}
 		// The controls come up only while the pointer is near the bottom,
-		// or while the song is being seeked; otherwise they are not there.
+		// while the song is being seeked, or for the keyboard: a stop just
+		// before them in the Tab order brings them up, and they stay while
+		// the focus is in them. Otherwise they are not there. Beside the
+		// split Classic lyrics the song has its own.
 		_, py, over := root.PointerPosition()
 		_, h := c.Size()
-		a.fullScreen.controls = !a.fullScreen.split && (over && py > h-fullScreenControlsZone || a.scrubbing)
-		if a.fullScreen.controls {
-			a.fullScreenControls(c)
+		stop := ui.Box(c.Key("fs-controls-stop")).Absolute().Left(0).Bottom(0).Size(1, 1).Focusable().
+			Role(ui.RoleButton).Label("Show playback controls").PassThrough()
+		keyed := stop.Focused() || fs.focusIn
+		fs.controls = !fs.split && (over && py > h-fullScreenControlsZone || a.scrubbing || keyed)
+		// Tab from the stop goes into the controls: they stay for it to come.
+		fs.focusIn = stop.Focused()
+		if fs.controls {
+			fs.focusIn = a.fullScreenControls(c).FocusWithin() || fs.focusIn
 		}
 	})
 }
@@ -226,8 +245,8 @@ func (a *app) fullScreenView(c *ui.Context) {
 // bottom of the music art or the lyrics in every theme: where the song
 // is, to seek, and play, pause and skip. They rise and fade in as they
 // come, and sink and fade as they go, over a shade for them to read on.
-func (a *app) fullScreenControls(c *ui.Context) {
-	ui.Column(c.Key("fs-controls")).Absolute().Left(0).Right(0).Bottom(0).AlignItems(ui.Center).
+func (a *app) fullScreenControls(c *ui.Context) ui.Element {
+	return ui.Column(c.Key("fs-controls")).Absolute().Left(0).Right(0).Bottom(0).AlignItems(ui.Center).
 		Padding(56, 28, 22).Label("Playback controls").
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			p.FillGradient(r, ui.LinearGradient{Angle: 180, Oklab: true, Stops: []ui.GradientStop{
@@ -239,7 +258,7 @@ func (a *app) fullScreenControls(c *ui.Context) {
 			Enter: &ui.Motion{Y: 28}, Exit: &ui.Motion{Y: 28}, ExitDuration: 260 * time.Millisecond,
 		}).Children(func() {
 		ui.Column(c.Key("fs-controls-body")).FillWidth().MaxWidth(640).Gap(6).Children(func() {
-			a.scrubber(c)
+			a.scrubber(c, "full-screen")
 			a.transport(c, 56, 12)
 		})
 	})
@@ -376,8 +395,10 @@ func (a *app) fullScreenLyricsList(c *ui.Context, split bool) {
 	fs := &a.fullScreen
 	white := ui.RGB(255, 255, 255)
 	if len(l.synced) > 0 {
-		at := a.playbackPosition()
-		if a.player.Playing() {
+		// Where the song is on the device playing it: this one, or the one
+		// Echo Connect controls.
+		at := a.effectivePosition()
+		if a.effectivePlaying() {
 			c.AnimationFrame()
 		}
 		now := lyrics.IndexAt(l.synced, at)

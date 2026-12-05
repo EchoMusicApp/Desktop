@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
 )
 
 // The lens blows up its middle and squeezes all else toward its rim, which
@@ -63,13 +65,61 @@ func TestTheFisheyeFollowsTheWordsSung(t *testing.T) {
 	if !(hello.Y < there.Y && there.Y < world.Y) || abs32(there.X-640) > 260 {
 		t.Fatalf("the words are not stacked round \"there\": %+v %+v %+v", hello, there, world)
 	}
-	if tt.HasText("S") {
+	if _, shown := tt.Find("S"); shown { // the letter, not a label with it
 		t.Fatal("the next line shows before it is sung")
 	}
 	a.scrub = 5.5 // "Second line"
 	tt.Frame()
 	settle()
-	if now := middle("S"); abs32(now.Y-there.Y) > 40 || tt.HasText("H") {
+	_, before := tt.Find("H")
+	if now := middle("S"); abs32(now.Y-there.Y) > 40 || before {
 		t.Fatalf("the next line does not start afresh in the middle: %+v, %q", now, tt.Texts())
+	}
+}
+
+// Words whose letters join or stack are bent through the lens whole, for
+// them to read; others letter by letter.
+func TestTheFisheyeBendsJoinedWordsWhole(t *testing.T) {
+	for word, joined := range map[string]bool{
+		"नमस्ते": true, "مرحبا": true, "สวัสดี": true, "é": true,
+		"hello": false, "café": false, "星": false, "Привет": false,
+	} {
+		if needsShaping(word) != joined {
+			t.Errorf("%q: joined is %v, want %v", word, !joined, joined)
+		}
+	}
+	a := floatingTestApp(t)
+	a.fullScreen.open, a.fullScreen.lyricsMode = true, true
+	a.settings.FullScreenLyricsTheme = "fisheye"
+	a.nowPlaying.lyrics.synced = []lyrics.Line{{At: 0, Text: "नमस्ते hello"}, {At: 5 * time.Second, Text: "next"}}
+	a.resumeID = a.current.VideoID
+	a.scrub = 1
+	tt := ui.NewTester(a.fullScreenView, 1280, 720)
+	for i := 0; i < 30; i++ {
+		tt.Advance(50 * time.Millisecond)
+	}
+	if _, ok := tt.Find("नमस्ते"); !ok {
+		t.Fatalf("the Hindi word is not drawn whole: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("h"); !ok {
+		t.Fatalf("the English word is not drawn letter by letter: %q", tt.Texts())
+	}
+}
+
+// The Fisheye's page is made again for other lyrics of the same song, its
+// first and last lines the same.
+func TestTheFisheyePageFollowsTheLyrics(t *testing.T) {
+	a := floatingTestApp(t)
+	l := &a.nowPlaying.lyrics
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.fishPageFor(c, l.synced, 40, 500, false)
+	}, 200, 200)
+	tt.Frame()
+	before := a.fullScreen.fish
+	l.synced = append([]lyrics.Line{l.synced[0], {At: 3 * time.Second, Text: "a new middle"}}, l.synced[1:]...)
+	l.rev++
+	tt.Frame()
+	if a.fullScreen.fish == before || len(a.fullScreen.fish.words) != len(before.words)+3 {
+		t.Fatal("the Fisheye kept the page of the lyrics before")
 	}
 }

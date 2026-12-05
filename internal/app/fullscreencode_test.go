@@ -124,3 +124,18 @@ func TestTheCodeThemeTypesTheLine(t *testing.T) {
 		t.Fatalf("the line before (%+v) is not above the line being sung (%+v)", top, bottom)
 	}
 }
+
+// The Code theme cuts the lyrics into rows once, not every frame, the
+// full screen and the floating lyrics alike, and again for other lyrics.
+func TestTheCodeRowsAreCutOnceForTheLyrics(t *testing.T) {
+	a := floatingTestApp(t)
+	l := &a.nowPlaying.lyrics
+	first := a.codeRowsFor(l)
+	if again := a.codeRowsFor(l); len(first) == 0 || &again[0] != &first[0] {
+		t.Fatal("the rows were cut again for the same lyrics")
+	}
+	l.synced, l.rev = []lyrics.Line{{At: 0, Text: "another song entirely now"}}, l.rev+1
+	if other := a.codeRowsFor(l); len(other) == 0 || other[0].words[0].text != "another" {
+		t.Fatalf("the rows of the lyrics before stayed: %+v", other)
+	}
+}

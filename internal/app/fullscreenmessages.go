@@ -33,7 +33,7 @@ var (
 func messageThread(lines []lyrics.Line) []threadMessage {
 	var thread []threadMessage
 	verse, fresh, sent, left := -1, true, false, 0
-	var lastEnd time.Duration
+	var lastSung time.Duration
 	for i, line := range lines {
 		text := strings.TrimSpace(line.Text)
 		if text == "" {
@@ -41,7 +41,7 @@ func messageThread(lines []lyrics.Line) []threadMessage {
 			continue
 		}
 		switch {
-		case fresh || (len(thread) > 0 && line.At-lastEnd > skyPause):
+		case fresh || (len(thread) > 0 && line.At-lastSung > skyPause):
 			verse, fresh, sent, left = verse+1, false, false, turnLength(text)
 		case left == 0:
 			sent, left = !sent, turnLength(text)
@@ -50,10 +50,7 @@ func messageThread(lines []lyrics.Line) []threadMessage {
 		if strings.HasSuffix(text, "?") {
 			left = 0 // a question is answered
 		}
-		lastEnd = line.At + 4*time.Second
-		if next, ok := lineAt(lines, i+1); ok {
-			lastEnd = next.At
-		}
+		lastSung = sungBy(lines, i)
 		thread = append(thread, threadMessage{line: i, verse: verse, sent: sent})
 	}
 	return thread
@@ -114,19 +111,27 @@ func (a *app) messagesPage(c *ui.Context, o messagesRoom) {
 	cur := threadAt(l.synced, thread, at)
 	page := ui.Column(c.Key("fs-messages")).Grow(1).FillWidth().MinHeight(0).Padding(o.top, o.side, 8).
 		AlignItems(ui.Center).Label("Messages lyrics")
+	var head, room, talk ui.Element
 	page.Children(func() {
-		a.messagesHeader(c, o.size, o.shadow)
-		ui.Column(c.Key("fs-thread-room")).Grow(1).MinHeight(0).FillWidth().Justify(pick(o.bottom, ui.End, ui.Center)).
-			AlignItems(ui.Center).Clip().Children(func() { a.messagesThread(c, l.synced, thread, cur, at, o.size, o.width, o.shadow) })
+		head = a.messagesHeader(c, o.size, o.shadow)
+		room = ui.Column(c.Key("fs-thread-room")).Grow(1).MinHeight(0).FillWidth().Justify(pick(o.bottom, ui.End, ui.Center)).
+			AlignItems(ui.Center).Clip()
+		room.Children(func() { talk = a.messagesThread(c, l.synced, thread, cur, at, o.size, o.width, o.shadow) })
 	})
+	if o.shadow {
+		// Over any window, in the floating lyrics: the song's name and the
+		// conversation, as far as it shows, take the mouse there.
+		a.floatHit(head.LayoutBounds())
+		a.floatHit(rectAcross(talk.LayoutBounds(), room.LayoutBounds()))
+	}
 }
 
 // messagesHeader names the song at the top of the conversation, as a
 // chat names who it is with: its title, and its artist under it.
-func (a *app) messagesHeader(c *ui.Context, size float32, shadow bool) {
+func (a *app) messagesHeader(c *ui.Context, size float32, shadow bool) ui.Element {
 	white := ui.RGB(255, 255, 255)
 	edge := pick(shadow, floatShadow, ui.Transparent)
-	ui.Column(c.Key("fs-thread-head")).AlignItems(ui.Center).Gap(2).Shrink(0).MaxWidth(720).Children(func() {
+	return ui.Column(c.Key("fs-thread-head")).AlignItems(ui.Center).Gap(2).Shrink(0).MaxWidth(720).Children(func() {
 		ui.Text(c.Key("title"), a.current.Title).FontSize(size*0.95).FontWeight(700).TextColor(white).
 			TextShadow(0, 1, 4, edge).SingleLine().TextAlign(ui.Center)
 		if artist := shownArtist(a.current); artist != "" {
@@ -138,10 +143,10 @@ func (a *app) messagesHeader(c *ui.Context, size float32, shadow bool) {
 
 // messagesThread is the verse being sung as a conversation, up to the
 // message being sung, cur, under the time.
-func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []threadMessage, cur int, at time.Duration, size, width float32, shadow bool) {
+func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []threadMessage, cur int, at time.Duration, size, width float32, shadow bool) ui.Element {
 	white := ui.RGB(255, 255, 255)
 	if cur < 0 {
-		return
+		return ui.Element{}
 	}
 	verse := thread[cur].verse
 	first := cur
@@ -149,7 +154,7 @@ func (a *app) messagesThread(c *ui.Context, lines []lyrics.Line, thread []thread
 		first--
 	}
 	move := &ui.Animation{Spring: ui.SpringOptions{Duration: 420 * time.Millisecond, Bounce: 0.12}}
-	ui.Column(c.Key(threadKey{verse: verse})).Width(width).Shrink(0).Gap(size * 0.22).
+	return ui.Column(c.Key(threadKey{verse: verse})).Width(width).Shrink(0).Gap(size * 0.22).
 		Transition(ui.ElementTransition{
 			Animation: move, Enter: &ui.Motion{Y: 12}, Exit: &ui.Motion{Y: -12, Scale: 0.97, Blur: 10},
 			ExitDuration: 500 * time.Millisecond,

@@ -218,7 +218,13 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		s.LogVolume != previous.LogVolume {
 		a.syncSystemMedia()
 	}
-	if s.FloatingLyricsSize != previous.FloatingLyricsSize || s.FloatingLyricsWide != previous.FloatingLyricsWide ||
+	rescaled := s.FloatingLyricsSize != previous.FloatingLyricsSize || s.FloatingLyricsWide != previous.FloatingLyricsWide
+	if rescaled && s.FloatingLyricsCardWidth == previous.FloatingLyricsCardWidth && s.FloatingLyricsCardHeight == previous.FloatingLyricsCardHeight {
+		// A new text size or width, as in the app, forgets the size the card
+		// was dragged to, unless the file gives it another.
+		s.FloatingLyricsCardWidth, s.FloatingLyricsCardHeight = 0, 0
+	}
+	if rescaled ||
 		s.FloatingLyricsLayout != previous.FloatingLyricsLayout || s.FloatingLyricsTheme != previous.FloatingLyricsTheme ||
 		s.FloatingLyricsCardWidth != previous.FloatingLyricsCardWidth || s.FloatingLyricsCardHeight != previous.FloatingLyricsCardHeight {
 		a.fitFloatingLyrics(floatingShape(s), s.FloatingLyricsSize, s.FloatingLyricsWide)
