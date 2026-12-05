@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
 )
@@ -17,13 +18,14 @@ func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces
 		trace := resolveTrace{VideoID: videoID, Signed: false}
 		started := time.Now()
 		defer func() { trace.Elapsed = time.Since(started); traces.put(trace) }()
+		quality := auth.audioQuality()
 		if cookie := auth.get(); cookie != "" {
 			trace.Source, trace.Signed = "yt-dlp", true
-			url, total, run, err := ytdlp.Resolve(ctx, videoID, cookie)
+			url, total, run, err := ytdlp.ResolveFormat(ctx, videoID, cookie, quality.YTDLPFormat())
 			trace.Run, trace.URL = run, url
 			return url, total, err
 		}
-		url, total, err := client.AudioStream(ctx, videoID)
+		url, total, err := client.AudioStreamAt(ctx, videoID, quality.MaxKbps(), quality.OpusOnly())
 		if err == nil {
 			trace.Source, trace.URL = "YouTube player request", url
 			return url, total, nil
@@ -35,21 +37,30 @@ func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces
 		log.Printf("playback: direct resolve failed video_id=%s, trying yt-dlp: %v", videoID, err)
 		trace.Source = "yt-dlp"
 		var run ytdlp.Run
-		url, total, run, err = ytdlp.Resolve(ctx, videoID, "")
+		url, total, run, err = ytdlp.ResolveFormat(ctx, videoID, "", quality.YTDLPFormat())
 		trace.Run, trace.URL = run, url
 		return url, total, err
 	}
 }
 
+// audioAuth is what the background resolver reads: the account cookie and
+// the chosen streaming quality.
 type audioAuth struct {
-	mu     sync.Mutex
-	cookie string
+	mu      sync.Mutex
+	cookie  string
+	quality settings.AudioQuality
 }
 
 func (s *audioAuth) get() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cookie
+}
+
+func (s *audioAuth) audioQuality() settings.AudioQuality {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.quality.Valid()
 }
 
 func (s *audioAuth) set(cookie string) bool {
@@ -60,18 +71,29 @@ func (s *audioAuth) set(cookie string) bool {
 	return changed
 }
 
+func (s *audioAuth) setQuality(quality settings.AudioQuality) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := s.quality.Valid() != quality.Valid()
+	s.quality = quality.Valid()
+	return changed
+}
+
 func (a *app) syncAudioAuth() {
 	cookie := ""
 	if a.settings.AccountAudio && a.account.session != nil {
 		cookie = a.account.session.cookie
 	}
-	if a.audioAuth.set(cookie) {
+	cookieChanged := a.audioAuth.set(cookie)
+	qualityChanged := a.audioAuth.setQuality(a.settings.AudioQuality)
+	if cookieChanged || qualityChanged {
 		a.streams.Reset()
 	}
 }
 
 type resolvedAudio struct {
 	url        string
+	codec      string // shown on the player when "Show codec on player" is on
 	total      time.Duration
 	fromCache  bool
 	playErr    error
@@ -88,6 +110,7 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 	speed := a.speedFor(item)
 	streams := a.streams
 	local := a.downloaded(item.VideoID)
+	addons := a.extensionSource()
 	log.Printf("playback: resolving video_id=%s", item.VideoID)
 	startTask(a, &a.stream, audio.ResolveTimeout, func(ctx context.Context) (resolvedAudio, error) {
 		a.player.Stop()
@@ -108,7 +131,7 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 			}
 		}
 		a.player.SetVolume(playbackVolume(volume, known.LoudnessDB, knownOK && normalize, logarithmic))
-		found, err := findAudio(ctx, streams, item, local, cache)
+		found, err := findAudio(ctx, streams, item, local, cache, addons)
 		found.loudness, found.loudnessOK = fresh, freshOK
 		if err != nil || ctx.Err() != nil {
 			return found, err
@@ -155,7 +178,7 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 	} else if changed {
 		a.reportPlayback(item)
 	}
-	a.playing = playingAudio{videoID: item.VideoID, url: found.url, file: found.fromCache}
+	a.playing = playingAudio{videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec}
 	if !found.fromCache {
 		cache.Add(item.VideoID, found.url)
 	}
@@ -202,10 +225,11 @@ func (a *app) syncPreload() {
 	}
 	cache := a.currentAudioCache()
 	local := a.downloaded(next.VideoID)
+	addons := a.extensionSource()
 	a.preloadFor = next.VideoID
 	a.fetchLoudness(next, &a.preloadLoudnessLoad)
 	startTask(a, &a.preload, audio.ResolveTimeout, func(ctx context.Context) (preloadedAudio, error) {
-		found, err := findAudio(ctx, a.streams, next, local, cache)
+		found, err := findAudio(ctx, a.streams, next, local, cache, addons)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -288,6 +312,7 @@ func (a *app) recoverStream(failure string) bool {
 	paused, bySleep := a.player.Paused(), a.suspendedWhilePlaying
 	cache := a.currentAudioCache()
 	local := a.downloaded(item.VideoID)
+	addons := a.extensionSource()
 	log.Printf("playback: stream broke off video_id=%s at=%s attempt=%d/%d: %s", item.VideoID, at.Round(time.Second), attempt, maxRecoveries, failure)
 	a.fetchLoudness(item, &a.loudnessLoad)
 	startTask(a, &a.stream, audio.ResolveTimeout+time.Duration(attempt)*recoveryBackoff, func(ctx context.Context) (resolvedAudio, error) {
@@ -295,7 +320,7 @@ func (a *app) recoverStream(failure string) bool {
 			return resolvedAudio{}, err
 		}
 		a.streams.Forget(item.VideoID)
-		found, err := findAudio(ctx, a.streams, item, local, cache)
+		found, err := findAudio(ctx, a.streams, item, local, cache, addons)
 		if err != nil || ctx.Err() != nil {
 			return found, err
 		}
@@ -323,7 +348,7 @@ func (a *app) recoverStream(failure string) bool {
 	return true
 }
 
-func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem, local string, cache *audio.Cache) (resolvedAudio, error) {
+func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem, local string, cache *audio.Cache, addons extensionSource) (resolvedAudio, error) {
 	found := resolvedAudio{total: parseDuration(item.Duration)}
 	if local != "" {
 		if _, err := os.Stat(local); err != nil {
@@ -338,7 +363,7 @@ func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem,
 		log.Printf("playback: audio cache hit video_id=%s", item.VideoID)
 	}
 	if ok {
-		found.url, found.fromCache = path, true
+		found.url, found.fromCache, found.codec = path, true, fileCodec(path)
 		if found.total <= 0 {
 			probe, cancel := context.WithTimeout(ctx, probeTimeout)
 			defer cancel()
@@ -346,8 +371,12 @@ func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem,
 		}
 		return found, nil
 	}
+	if stream, ok := addons.resolve(ctx, item); ok {
+		found.url, found.codec = stream.URL, addonCodec(stream)
+		return found, nil
+	}
 	url, total, err := streams.Get(ctx, item.VideoID)
-	found.url = url
+	found.url, found.codec = url, streamCodec(url)
 	if total > 0 {
 		found.total = total
 	}

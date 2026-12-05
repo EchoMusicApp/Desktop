@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+	"github.com/EchoMusicApp/Echo-Music/internal/extensions"
 	"github.com/EchoMusicApp/Echo-Music/internal/fsutil"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 )
@@ -60,6 +61,7 @@ type Settings struct {
 	Shortcuts          map[string]string `json:"shortcuts,omitempty"`
 	EQOn               bool              `json:"eqOn"`
 	EQBands            []float64         `json:"eqBands,omitempty"`
+	EQMode             int               `json:"eqMode,omitempty"` // 0 simple (Bass/Mid/Treble), 1 advanced (ten bands)
 	Crossfade          bool              `json:"crossfade,omitempty"`
 	CrossfadeSeconds   int               `json:"crossfadeSeconds,omitempty"`
 	PodcastSpeed       float64           `json:"podcastSpeed,omitempty"`
@@ -75,6 +77,12 @@ type Settings struct {
 	PairedPeerID       string            `json:"pairedPeerId,omitempty"`
 	PairedPeerName     string            `json:"pairedPeerName,omitempty"`
 	PairToken          string            `json:"pairToken,omitempty"`
+	Addons             []Addon           `json:"addons,omitempty"`
+	PreferAddons       *bool             `json:"preferExtensionAudio,omitempty"`
+	PreferredAddonID   string            `json:"preferredAddonId,omitempty"`
+	AudioQuality       AudioQuality      `json:"audioQuality,omitempty"`
+	LoudnessPreset     LoudnessPreset    `json:"loudnessPreset,omitempty"`
+	ShowCodec          bool              `json:"showCodecOnPlayer,omitempty"`
 }
 
 type TrayMark string
@@ -122,7 +130,18 @@ func (s *Settings) clone() Settings {
 	c := *s
 	c.Recent = slices.Clone(s.Recent)
 	c.Shortcuts = maps.Clone(s.Shortcuts)
+	c.Addons = slices.Clone(s.Addons)
 	return c
+}
+
+// Addon is an audio add-on server (Settings > Extensions, as in the Android app).
+type Addon = extensions.Addon
+
+// ExtensionAudio reports whether playback asks the enabled add-ons in Addons
+// before YouTube. PreferredAddonID limits it to one of them (empty is
+// Automatic). PreferAddons nil means on, the Android default.
+func (s *Settings) ExtensionAudio() bool {
+	return s.PreferAddons == nil || *s.PreferAddons
 }
 
 func (s *Settings) Theme(font string) m3.Config {
@@ -352,4 +371,119 @@ func ParseColors(data []byte) (*m3.Colors, error) {
 		return nil, err
 	}
 	return &m3.Colors{Light: light, Dark: dark}, nil
+}
+
+// AudioQuality is the streaming quality, the Android app's AudioQuality.
+type AudioQuality string
+
+const (
+	QualityAuto     AudioQuality = "auto"
+	QualityLow      AudioQuality = "low"
+	QualityMedium   AudioQuality = "medium"
+	QualityHigh     AudioQuality = "high"
+	QualityLossless AudioQuality = "lossless"
+	QualityOpus     AudioQuality = "opus"
+)
+
+// AudioQualities lists the choices in the Android app's order.
+func AudioQualities() []AudioQuality {
+	return []AudioQuality{QualityAuto, QualityLow, QualityMedium, QualityHigh, QualityLossless, QualityOpus}
+}
+
+// Valid returns q, or Auto for a value this version does not know.
+func (q AudioQuality) Valid() AudioQuality {
+	if slices.Contains(AudioQualities(), q) {
+		return q
+	}
+	return QualityAuto
+}
+
+// Label and Detail are the texts the Android app shows for each choice.
+func (q AudioQuality) Label() string {
+	return map[AudioQuality]string{
+		QualityAuto: "Auto", QualityLow: "Low", QualityMedium: "Medium",
+		QualityHigh: "High", QualityLossless: "Lossless", QualityOpus: "Opus",
+	}[q.Valid()]
+}
+
+func (q AudioQuality) Detail() string {
+	return map[AudioQuality]string{
+		QualityAuto:     "Best available",
+		QualityLow:      "~64 kbps · data saver · 29 MB/hr",
+		QualityMedium:   "Standard · ~160 kbps · 77 MB/hr",
+		QualityHigh:     "Add-on high bitrate, YouTube fallback · 144 MB/hr",
+		QualityLossless: "Add-ons bit-exact FLAC/ALAC, YouTube fallback · 300+ MB/hr",
+		QualityOpus:     "Opus only · ~160 kbps · 77 MB/hr",
+	}[q.Valid()]
+}
+
+// MaxKbps caps the YouTube stream; 0 means no cap.
+func (q AudioQuality) MaxKbps() int {
+	switch q.Valid() {
+	case QualityLow:
+		return 64
+	case QualityMedium, QualityOpus:
+		return 160
+	}
+	return 0
+}
+
+// OpusOnly asks YouTube for an Opus stream.
+func (q AudioQuality) OpusOnly() bool { return q.Valid() == QualityOpus }
+
+// PermitsAddons is true for the qualities that use add-ons even when
+// "Prefer extension audio" is off, as on Android.
+func (q AudioQuality) PermitsAddons() bool {
+	switch q.Valid() {
+	case QualityAuto, QualityHigh, QualityLossless:
+		return true
+	}
+	return false
+}
+
+// YTDLPFormat is the yt-dlp format selector for this quality.
+func (q AudioQuality) YTDLPFormat() string {
+	switch q.Valid() {
+	case QualityLow:
+		return "bestaudio[abr<=64]/worstaudio"
+	case QualityMedium:
+		return "bestaudio[abr<=160]/bestaudio"
+	case QualityOpus:
+		return "bestaudio[acodec=opus][abr<=160]/bestaudio[acodec=opus]/bestaudio"
+	}
+	return "bestaudio"
+}
+
+// LoudnessPreset shifts playback level, the Android app's AudioLoudnessPreset.
+type LoudnessPreset string
+
+const (
+	LoudnessQuiet      LoudnessPreset = "quiet"
+	LoudnessNormal     LoudnessPreset = "normal"
+	LoudnessLoud       LoudnessPreset = "loud"
+	LoudnessAggressive LoudnessPreset = "aggressive"
+)
+
+func LoudnessPresets() []LoudnessPreset {
+	return []LoudnessPreset{LoudnessQuiet, LoudnessNormal, LoudnessLoud, LoudnessAggressive}
+}
+
+func (p LoudnessPreset) Valid() LoudnessPreset {
+	if slices.Contains(LoudnessPresets(), p) {
+		return p
+	}
+	return LoudnessNormal
+}
+
+func (p LoudnessPreset) Label() string {
+	return map[LoudnessPreset]string{
+		LoudnessQuiet: "Quiet", LoudnessNormal: "Normal", LoudnessLoud: "Loud", LoudnessAggressive: "Aggressive",
+	}[p.Valid()]
+}
+
+// GainDB is the Android gain offset (-600, 0, 300, 700 mB) in dB.
+func (p LoudnessPreset) GainDB() float64 {
+	return map[LoudnessPreset]float64{
+		LoudnessQuiet: -6, LoudnessNormal: 0, LoudnessLoud: 3, LoudnessAggressive: 7,
+	}[p.Valid()]
 }

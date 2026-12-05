@@ -47,6 +47,7 @@ type Player struct {
 	volume  float64
 
 	eqBands   []float64
+	preamp    atomic.Uint64 // float64 bits of the preamp in dB
 	speed     float64
 	crossfade time.Duration
 
@@ -129,6 +130,7 @@ func (p *Player) PreloadContext(ctx context.Context, tag, url string) error {
 	next.tag = tag
 	p.ctl.Lock()
 	next.eq.Set(p.eqBands)
+	next.eq.SetPreamp(p.preampDB())
 	next.fade.setHold(p.crossfade)
 	p.mu.Lock()
 	if p.session == nil || p.speed != speed {
@@ -243,6 +245,27 @@ func (p *Player) SetVolume(volume float64) {
 		p.session.out.SetVolume(p.volume)
 	}
 }
+
+// SetPreamp sets a whole-signal gain in dB, such as a loudness preset. It
+// can boost above full scale: the equaliser's soft limiter keeps peaks from
+// clipping. It changes the playing and the preloaded stream at once.
+func (p *Player) SetPreamp(db float64) {
+	if math.IsNaN(db) || math.IsInf(db, 0) {
+		return
+	}
+	db = min(max(db, -24), 12)
+	p.preamp.Store(math.Float64bits(db))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.session != nil {
+		p.session.eq.SetPreamp(db)
+	}
+	if p.next != nil {
+		p.next.eq.SetPreamp(db)
+	}
+}
+
+func (p *Player) preampDB() float64 { return math.Float64frombits(p.preamp.Load()) }
 
 func (p *Player) SetEQ(gains []float64) {
 	if gains != nil && len(gains) != EQBandCount {
@@ -489,6 +512,7 @@ func (p *Player) start(ctx context.Context, url string, at time.Duration, paused
 	s.out = audioCtx.newPlayer(s.source)
 	p.mu.Lock()
 	s.out.SetVolume(p.volume)
+	s.eq.SetPreamp(p.preampDB())
 	p.session = s
 	p.mu.Unlock()
 	if !paused {
@@ -513,11 +537,13 @@ func (p *Player) decode(ctx context.Context, ffmpeg, url string, at time.Duratio
 		return nil, fmt.Errorf("player: start ffmpeg: %w", err)
 	}
 	_ = writer.Close()
+	buffered := newReadAhead(pipe, readAheadBytes)
 	s := &session{
-		url: url, cmd: cmd, pipe: pipe, stderr: stderr,
+		url: url, cmd: cmd, pipe: buffered, stderr: stderr,
 		offset: at, speed: speed, done: make(chan struct{}), quit: make(chan struct{}), eq: newEqualizer(eq),
 	}
-	s.fade = newFadeReader(newEQReader(pipe, s.eq), func() *session { return p.upcoming(s) })
+	s.eq.SetPreamp(p.preampDB())
+	s.fade = newFadeReader(newEQReader(buffered, s.eq), func() *session { return p.upcoming(s) })
 	s.source = newCountingReader(s.fade, func() io.Reader { return p.handoff(s) })
 	go p.reap(s)
 	return s, nil
@@ -532,7 +558,11 @@ func streamArgs(url string, at time.Duration, ranged bool, speed float64) []stri
 			"-rw_timeout", strconv.FormatInt(httpReadTimeout.Microseconds(), 10),
 			"-user_agent", userAgent,
 		)
-		if ranged {
+		// Bounded requests suit YouTube, which throttles open-ended ones.
+		// Other hosts, such as an add-on relay, get one open-ended request:
+		// each new request there waits on the upstream again, and the 10 MB
+		// boundaries were heard as buffering in lossless streams.
+		if ranged && isYouTubeMedia(url) {
 			args = append(args, "-request_size", strconv.Itoa(remoteRequestBytes))
 		}
 	}
@@ -558,6 +588,17 @@ func tempoFilter(speed float64) string {
 		return format(maxAtempoFactor) + "," + format(speed/maxAtempoFactor)
 	}
 	return format(speed)
+}
+
+// isYouTubeMedia reports whether rawURL is a YouTube media server address.
+func isYouTubeMedia(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "googlevideo.com" || strings.HasSuffix(host, ".googlevideo.com") ||
+		strings.HasSuffix(host, ".youtube.com") || host == "youtube.com"
 }
 
 func isHTTP(rawURL string) bool {
