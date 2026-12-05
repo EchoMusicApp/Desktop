@@ -88,6 +88,7 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 	speed := a.speedFor(item)
 	streams := a.streams
 	local := a.downloaded(item.VideoID)
+	addons := a.extensionSource()
 	log.Printf("playback: resolving video_id=%s", item.VideoID)
 	startTask(a, &a.stream, audio.ResolveTimeout, func(ctx context.Context) (resolvedAudio, error) {
 		a.player.Stop()
@@ -108,7 +109,7 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 			}
 		}
 		a.player.SetVolume(playbackVolume(volume, known.LoudnessDB, knownOK && normalize, logarithmic))
-		found, err := findAudio(ctx, streams, item, local, cache)
+		found, err := findAudio(ctx, streams, item, local, cache, addons)
 		found.loudness, found.loudnessOK = fresh, freshOK
 		if err != nil || ctx.Err() != nil {
 			return found, err
@@ -202,10 +203,11 @@ func (a *app) syncPreload() {
 	}
 	cache := a.currentAudioCache()
 	local := a.downloaded(next.VideoID)
+	addons := a.extensionSource()
 	a.preloadFor = next.VideoID
 	a.fetchLoudness(next, &a.preloadLoudnessLoad)
 	startTask(a, &a.preload, audio.ResolveTimeout, func(ctx context.Context) (preloadedAudio, error) {
-		found, err := findAudio(ctx, a.streams, next, local, cache)
+		found, err := findAudio(ctx, a.streams, next, local, cache, addons)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -288,6 +290,7 @@ func (a *app) recoverStream(failure string) bool {
 	paused, bySleep := a.player.Paused(), a.suspendedWhilePlaying
 	cache := a.currentAudioCache()
 	local := a.downloaded(item.VideoID)
+	addons := a.extensionSource()
 	log.Printf("playback: stream broke off video_id=%s at=%s attempt=%d/%d: %s", item.VideoID, at.Round(time.Second), attempt, maxRecoveries, failure)
 	a.fetchLoudness(item, &a.loudnessLoad)
 	startTask(a, &a.stream, audio.ResolveTimeout+time.Duration(attempt)*recoveryBackoff, func(ctx context.Context) (resolvedAudio, error) {
@@ -295,7 +298,7 @@ func (a *app) recoverStream(failure string) bool {
 			return resolvedAudio{}, err
 		}
 		a.streams.Forget(item.VideoID)
-		found, err := findAudio(ctx, a.streams, item, local, cache)
+		found, err := findAudio(ctx, a.streams, item, local, cache, addons)
 		if err != nil || ctx.Err() != nil {
 			return found, err
 		}
@@ -323,7 +326,7 @@ func (a *app) recoverStream(failure string) bool {
 	return true
 }
 
-func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem, local string, cache *audio.Cache) (resolvedAudio, error) {
+func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem, local string, cache *audio.Cache, addons extensionSource) (resolvedAudio, error) {
 	found := resolvedAudio{total: parseDuration(item.Duration)}
 	if local != "" {
 		if _, err := os.Stat(local); err != nil {
@@ -344,6 +347,10 @@ func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem,
 			defer cancel()
 			found.total = audio.Probe(probe, path)
 		}
+		return found, nil
+	}
+	if url, ok := addons.resolve(ctx, item); ok {
+		found.url = url
 		return found, nil
 	}
 	url, total, err := streams.Get(ctx, item.VideoID)

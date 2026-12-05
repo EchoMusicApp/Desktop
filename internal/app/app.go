@@ -88,6 +88,7 @@ type app struct {
 
 	account       accountState
 	scrobble      scrobbler
+	addons        addonsState
 	keyboard      keyboardState
 	openPath      func(path string) error
 	hasPremium    func(ctx context.Context, cookie string) (bool, error)

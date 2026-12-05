@@ -58,6 +58,7 @@ var settingsRows = []settingsRow{
 
 	{key: "h-playback", heading: "Playback"},
 	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
+	{key: "extensions", search: "extensions extension add-on addon addons plugin plugins third party lossless flac 320kbps server source bitchord", card: (*app).extensionsCards},
 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
 
@@ -243,6 +244,14 @@ var settingsCategories = []settingsCategory{
 			a.soundCard(c)
 			a.crossfadeCard(c)
 			a.aiFilterCard(c)
+		},
+	},
+	{
+		title:    "Extensions",
+		subtitle: "Add third-party audio add-ons, such as lossless servers, and choose when playback uses them.",
+		icon:     m3.IconExtension,
+		render: func(a *app, c *ui.Context) {
+			a.extensionsCards(c)
 		},
 	},
 	{

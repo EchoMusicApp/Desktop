@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+	"github.com/EchoMusicApp/Echo-Music/internal/extensions"
 	"github.com/EchoMusicApp/Echo-Music/internal/fsutil"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 )
@@ -60,6 +61,9 @@ type Settings struct {
 	Shortcuts          map[string]string `json:"shortcuts,omitempty"`
 	EQOn               bool              `json:"eqOn"`
 	EQBands            []float64         `json:"eqBands,omitempty"`
+	Addons             []Addon           `json:"addons,omitempty"`
+	PreferAddons       *bool             `json:"preferExtensionAudio,omitempty"`
+	PreferredAddonID   string            `json:"preferredAddonId,omitempty"`
 	Crossfade          bool              `json:"crossfade,omitempty"`
 	CrossfadeSeconds   int               `json:"crossfadeSeconds,omitempty"`
 	PodcastSpeed       float64           `json:"podcastSpeed,omitempty"`
@@ -122,7 +126,18 @@ func (s *Settings) clone() Settings {
 	c := *s
 	c.Recent = slices.Clone(s.Recent)
 	c.Shortcuts = maps.Clone(s.Shortcuts)
+	c.Addons = slices.Clone(s.Addons)
 	return c
+}
+
+// Addon is an audio add-on server (Settings > Extensions, as in the Android app).
+type Addon = extensions.Addon
+
+// ExtensionAudio reports whether playback asks the enabled add-ons in Addons
+// before YouTube. PreferredAddonID limits it to one of them (empty is
+// Automatic). PreferAddons nil means on, the Android default.
+func (s *Settings) ExtensionAudio() bool {
+	return s.PreferAddons == nil || *s.PreferAddons
 }
 
 func (s *Settings) Theme(font string) m3.Config {
