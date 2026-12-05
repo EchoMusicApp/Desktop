@@ -40,45 +40,49 @@ func (a *app) wrappedPage(c *ui.Context) {
 		a.wrappedNextAt = time.Time{}
 	}
 
-	ui.Box(c.Key("wrapped-bg")).Absolute().Fill().PassThrough().Background(theme)
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(12, pageGutter, a.clearance()).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(720).Gap(20).Children(func() {
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					m3.Text(c, m3.LabelMedium, fmt.Sprintf("YOUR %d WRAPPED", data.Year)).TextColor(ui.RGB(255, 255, 255).Alpha(0.8)).Grow(1)
-					labels := []string{"This year", "Last year", "All time"}
-					picked := a.wrappedRange
-					if m3.ButtonGroup(c, "wrapped-range", &picked, labels, nil) {
-						a.wrappedRange = picked
-						a.wrappedSlide = 0
-						a.wrappedNextAt = time.Time{}
-					}
-				})
-				ui.Row(c).Gap(4).Children(func() {
-					for i := 0; i < 9; i++ {
-						alpha := ui.RGB(255, 255, 255).Alpha(0.25)
-						if i <= a.wrappedSlide {
-							alpha = ui.RGB(255, 255, 255)
+	// A normal filled container paints the theme *behind* its children. An
+	// Absolute sibling can end up above the scroll in the real window and
+	// hide the whole story, which is what happened on the desktop build.
+	ui.Box(c.Key("wrapped-root")).Fill().Background(theme).Children(func() {
+		ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(12, pageGutter, a.clearance()).Children(func() {
+				ui.Column(c).FillWidth().MaxWidth(720).Gap(20).Children(func() {
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						m3.Text(c, m3.LabelMedium, fmt.Sprintf("YOUR %d WRAPPED", data.Year)).TextColor(ui.RGB(255, 255, 255).Alpha(0.8)).Grow(1)
+						labels := []string{"This year", "Last year", "All time"}
+						picked := a.wrappedRange
+						if m3.ButtonGroup(c, "wrapped-range", &picked, labels, nil) {
+							a.wrappedRange = picked
+							a.wrappedSlide = 0
+							a.wrappedNextAt = time.Time{}
 						}
-						ui.Box(c.Key("wrapped-seg-" + strconv.Itoa(i))).Height(4).Width(40).Background(alpha)
-					}
-				})
-				ui.Box(c.Key("wrapped-slide")).MinHeight(460).Padding(24, 20).Children(func() {
-					a.wrappedSlideView(c, data)
-				})
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					if m3.Button(c, m3.ButtonSpec{Label: "Back", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-back"}).Clicked() {
-						a.wrappedSlide = max(0, a.wrappedSlide-1)
-						a.wrappedNextAt = time.Time{}
-					}
-					if m3.Button(c, m3.ButtonSpec{Label: "Pause", Kind: m3.Tonal, Size: m3.Small40, Toggle: true, Selected: a.wrappedPaused, Key: "wrapped-pause"}).Clicked() {
-						a.wrappedPaused = !a.wrappedPaused
-						a.wrappedNextAt = time.Time{}
-					}
-					if m3.Button(c, m3.ButtonSpec{Label: "Next", Kind: m3.Filled, Size: m3.Small40, Key: "wrapped-next"}).Clicked() {
-						a.wrappedSlide = min(8, a.wrappedSlide+1)
-						a.wrappedNextAt = time.Time{}
-					}
+					})
+					ui.Row(c).Gap(4).Children(func() {
+						for i := 0; i < 9; i++ {
+							alpha := ui.RGB(255, 255, 255).Alpha(0.25)
+							if i <= a.wrappedSlide {
+								alpha = ui.RGB(255, 255, 255)
+							}
+							ui.Box(c.Key("wrapped-seg-" + strconv.Itoa(i))).Height(4).Width(40).Background(alpha)
+						}
+					})
+					ui.Box(c.Key("wrapped-slide")).MinHeight(460).Padding(24, 20).Children(func() {
+						a.wrappedSlideView(c, data)
+					})
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						if m3.Button(c, m3.ButtonSpec{Label: "Back", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-back"}).Clicked() {
+							a.wrappedSlide = max(0, a.wrappedSlide-1)
+							a.wrappedNextAt = time.Time{}
+						}
+						if m3.Button(c, m3.ButtonSpec{Label: "Pause", Kind: m3.Tonal, Size: m3.Small40, Toggle: true, Selected: a.wrappedPaused, Key: "wrapped-pause"}).Clicked() {
+							a.wrappedPaused = !a.wrappedPaused
+							a.wrappedNextAt = time.Time{}
+						}
+						if m3.Button(c, m3.ButtonSpec{Label: "Next", Kind: m3.Filled, Size: m3.Small40, Key: "wrapped-next"}).Clicked() {
+							a.wrappedSlide = min(8, a.wrappedSlide+1)
+							a.wrappedNextAt = time.Time{}
+						}
+					})
 				})
 			})
 		})

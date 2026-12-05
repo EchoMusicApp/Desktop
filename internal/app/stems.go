@@ -40,13 +40,19 @@ func (a *app) initStems(root string) {
 	a.stems.CleanupStale()
 	a.stems.Progress = func(videoID string, chunk, total int) {
 		a.update(func() {
+			a.stemsChunk, a.stemsChunkTotal = chunk, total
 			a.stemsStatus = "Separating " + videoID + ": " +
 				itoa(chunk) + "/" + itoa(total)
 		})
 	}
 	a.stems.Setup = func(text string, fraction float64) {
-		a.update(func() { a.stemsStatus = text })
-		_ = fraction
+		a.update(func() {
+			a.stemsStatus = text
+			if fraction > 0 {
+				a.stemsChunkTotal = 100
+				a.stemsChunk = int(fraction * 100)
+			}
+		})
 	}
 }
 
@@ -217,7 +223,9 @@ func (a *app) separateAll() {
 	// leaving the playlist page.
 	a.notice = "Separating " + itoa(len(items)) + " tracks in the background…"
 	a.stemsStatus = a.notice
-	startTask(a, &a.stemsTask, noTimeout, func(ctx context.Context) (stems.BatchResult, error) {
+	a.stemsDone, a.stemsTotal = 0, len(items)
+	a.stemsChunk, a.stemsChunkTotal = 0, 0
+	startProgress(a, &a.stemsTask, noTimeout, func(ctx context.Context, progress func(func())) (stems.BatchResult, error) {
 		batch := make([]stems.BatchItem, 0, len(items))
 		for _, item := range items {
 			playable := item
@@ -225,6 +233,13 @@ func (a *app) separateAll() {
 				VideoID: playable.VideoID,
 				Download: func(ctx context.Context, videoID string) (string, error) {
 					return a.downloadForStems(ctx, playable)
+				},
+				OnProgress: func(done, total int) {
+					progress(func() {
+						a.stemsDone, a.stemsTotal = done, total
+						a.stemsChunk, a.stemsChunkTotal = 0, 0
+						a.stemsStatus = "Separating track " + itoa(done) + " of " + itoa(total)
+					})
 				},
 			})
 		}
@@ -235,6 +250,8 @@ func (a *app) separateAll() {
 			a.notice = "Stem batch: " + err.Error()
 			return
 		}
+		a.stemsDone, a.stemsTotal = a.stemsTotal, a.stemsTotal
+		a.stemsChunk, a.stemsChunkTotal = 0, 0
 		summary := "Stem batch finished: " + itoa(result.Separated) +
 			" separated, " + itoa(result.Skipped) + " already ready, " +
 			itoa(len(result.Failed)) + " failed"
@@ -258,6 +275,8 @@ func (a *app) separateCurrent() {
 	item := a.current
 	a.notice = "Separating stems for " + item.Title + "…"
 	a.stemsStatus = a.notice
+	a.stemsDone, a.stemsTotal = 0, 1
+	a.stemsChunk, a.stemsChunkTotal = 0, 0
 	startTask(a, &a.stemsTask, noTimeout, func(ctx context.Context) (stems.BatchResult, error) {
 		source, err := a.downloadForStems(ctx, item)
 		if err != nil {
@@ -274,6 +293,8 @@ func (a *app) separateCurrent() {
 			a.noticeHelp = true
 			return
 		}
+		a.stemsDone, a.stemsTotal = 1, 1
+		a.stemsChunk, a.stemsChunkTotal = 0, 0
 		a.stemsStatus = "Stems ready for " + item.Title
 		a.notice = a.stemsStatus
 		a.noticeHelp = false
@@ -379,9 +400,34 @@ func (a *app) setStemsProvider(provider string) {
 	a.saveSettings()
 }
 
+// stemProgressBar shows both levels of separation progress: which track of
+// a batch is running and how far the current ONNX job has advanced.
+func (a *app) stemProgressBar(c *ui.Context) {
+	if !a.stemsTask.busy() || a.stemsTotal <= 0 {
+		return
+	}
+	sc := m3.Of(c).Scheme
+	fraction := float32(a.stemsDone) / float32(a.stemsTotal)
+	text := itoa(a.stemsDone) + " / " + itoa(a.stemsTotal)
+	if a.stemsChunkTotal > 0 {
+		fraction = float32(a.stemsChunk) / float32(a.stemsChunkTotal)
+		text += " · chunk " + itoa(a.stemsChunk) + " / " + itoa(a.stemsChunkTotal)
+	}
+	ui.Column(c.Key("stems-progress")).Gap(6).FillWidth().Children(func() {
+		m3.Text(c, m3.BodySmall, a.stemsStatus).TextColor(sc.OnSurfaceVariant)
+		ui.Box(c.Key("stems-progress-track")).FillWidth().Height(8).Radius(4).
+			Background(sc.SurfaceContainerHigh).Children(func() {
+			ui.Box(c.Key("stems-progress-fill")).Height(8).
+				Width(max(float32(2), 320*fraction)).Radius(4).Background(sc.Primary)
+		})
+		m3.Text(c, m3.LabelSmall, text).TextColor(sc.OnSurfaceVariant)
+	})
+}
+
 // stemPanelControls gives the player panel a single entry point: enable the
 // beta, separate the current song, or show the four toggles.
 func (a *app) stemPanelControls(c *ui.Context) {
+	a.stemProgressBar(c)
 	if !a.settings.Stems {
 		if m3.Button(c, m3.ButtonSpec{
 			Label: "Enable stems", Icon: m3.IconMusicNote,
@@ -508,6 +554,7 @@ func (a *app) stemsCard(c *ui.Context) {
 			if a.stemsStatus != "" {
 				m3.Text(c, m3.BodySmall, a.stemsStatus).TextColor(sc.OnSurfaceVariant)
 			}
+			a.stemProgressBar(c)
 		})
 	})
 }

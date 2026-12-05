@@ -86,6 +86,7 @@ func (a *app) hero(c *ui.Context) {
 				a.downloadButton(c)
 				a.subscribeButton(c)
 			})
+			a.stemProgressBar(c)
 		})
 	})
 	if catcher.RightClicked() {

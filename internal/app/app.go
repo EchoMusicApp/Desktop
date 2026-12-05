@@ -86,6 +86,10 @@ type app struct {
 	stemsHoldSaved  [4]bool
 	stemsTask       task
 	stemsStatus     string
+	stemsDone       int
+	stemsTotal      int
+	stemsChunk      int
+	stemsChunkTotal int
 	stemsDirError   string
 	stemMixer       *stemplayer.Mixer
 	stemMainVolume  float64

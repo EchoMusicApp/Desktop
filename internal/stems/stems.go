@@ -371,9 +371,12 @@ func (s *Service) PlaybackPaths(videoID string, enabled [4]bool) (string, error)
 // supplied by the caller so this package stays independent of the app layer.
 func (s *Service) SeparateAll(ctx context.Context, items []BatchItem) BatchResult {
 	var result BatchResult
-	for _, item := range items {
+	for index, item := range items {
 		if ctx.Err() != nil {
 			break
+		}
+		if item.OnProgress != nil {
+			item.OnProgress(index+1, len(items))
 		}
 		if item.VideoID == "" || s.Cached(item.VideoID) {
 			result.Skipped++
@@ -398,10 +401,11 @@ func (s *Service) SeparateAll(ctx context.Context, items []BatchItem) BatchResul
 
 // BatchItem is one track of a playlist batch.
 type BatchItem struct {
-	VideoID  string
-	Path     string
-	Download func(ctx context.Context, videoID string) (string, error)
-	Err      error
+	VideoID    string
+	Path       string
+	Download   func(ctx context.Context, videoID string) (string, error)
+	Err        error
+	OnProgress func(done, total int)
 }
 
 // BatchResult summarizes a playlist batch.
