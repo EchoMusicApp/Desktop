@@ -18,6 +18,7 @@ func TestTheSoundCardSwitchAndPreset(t *testing.T) {
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 4400)
 	tt.Frame()
+	openSoundSettings(t, tt)
 
 	if err := tt.Click("Equaliser on"); err != nil {
 		t.Fatal(err)
@@ -61,6 +62,7 @@ func TestTheEqualiserModeSwitchIsRemembered(t *testing.T) {
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 4400)
 	tt.Frame()
+	openSoundSettings(t, tt)
 	if a.settings.EQMode != eqModeSimple {
 		t.Fatalf("the equaliser starts in mode %d, want simple like the Android app", a.settings.EQMode)
 	}
@@ -128,6 +130,7 @@ func TestCrossfadeSwitchAndSliderReachThePlayerAndSurviveARestart(t *testing.T) 
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 4400)
 	tt.Frame()
+	openSoundSettings(t, tt)
 	if got := a.player.Crossfade(); got != 0 {
 		t.Fatalf("crossfade starts at %v, want off", got)
 	}
@@ -165,4 +168,13 @@ func TestCrossfadeSwitchAndSliderReachThePlayerAndSurviveARestart(t *testing.T) 
 	if a.player.Crossfade() != 0 || a.settings.CrossfadeSeconds != seconds {
 		t.Errorf("switching it off left the player at %v and the length at %d s; want 0 and %d s kept", a.player.Crossfade(), a.settings.CrossfadeSeconds, seconds)
 	}
+}
+
+// openSoundSettings picks the settings category that holds the Sound card.
+func openSoundSettings(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("Playback & Sound"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 }
