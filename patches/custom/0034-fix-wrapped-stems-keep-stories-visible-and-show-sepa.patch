@@ -1,0 +1,292 @@
+From 103cd9c83cde727387e49f34b9425a5fbbbd8774 Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sat, 5 Dec 2026 09:23:51 +0100
+Subject: [PATCH 34/34] fix(wrapped,stems): keep stories visible and show
+ separation progress bars
+
+---
+ internal/app/app.go     |  4 +++
+ internal/app/hero.go    |  1 +
+ internal/app/stems.go   | 53 +++++++++++++++++++++++++--
+ internal/app/wrapped.go | 80 +++++++++++++++++++++--------------------
+ internal/stems/stems.go | 14 +++++---
+ 5 files changed, 106 insertions(+), 46 deletions(-)
+
+diff --git a/internal/app/app.go b/internal/app/app.go
+index bf1a24c..b996b2b 100644
+--- a/internal/app/app.go
++++ b/internal/app/app.go
+@@ -86,6 +86,10 @@ type app struct {
+ 	stemsHoldSaved  [4]bool
+ 	stemsTask       task
+ 	stemsStatus     string
++	stemsDone       int
++	stemsTotal      int
++	stemsChunk      int
++	stemsChunkTotal int
+ 	stemsDirError   string
+ 	stemMixer       *stemplayer.Mixer
+ 	stemMainVolume  float64
+diff --git a/internal/app/hero.go b/internal/app/hero.go
+index ef0bd18..8a413cd 100644
+--- a/internal/app/hero.go
++++ b/internal/app/hero.go
+@@ -86,6 +86,7 @@ func (a *app) hero(c *ui.Context) {
+ 				a.downloadButton(c)
+ 				a.subscribeButton(c)
+ 			})
++			a.stemProgressBar(c)
+ 		})
+ 	})
+ 	if catcher.RightClicked() {
+diff --git a/internal/app/stems.go b/internal/app/stems.go
+index 538af01..62a0624 100644
+--- a/internal/app/stems.go
++++ b/internal/app/stems.go
+@@ -40,13 +40,19 @@ func (a *app) initStems(root string) {
+ 	a.stems.CleanupStale()
+ 	a.stems.Progress = func(videoID string, chunk, total int) {
+ 		a.update(func() {
++			a.stemsChunk, a.stemsChunkTotal = chunk, total
+ 			a.stemsStatus = "Separating " + videoID + ": " +
+ 				itoa(chunk) + "/" + itoa(total)
+ 		})
+ 	}
+ 	a.stems.Setup = func(text string, fraction float64) {
+-		a.update(func() { a.stemsStatus = text })
+-		_ = fraction
++		a.update(func() {
++			a.stemsStatus = text
++			if fraction > 0 {
++				a.stemsChunkTotal = 100
++				a.stemsChunk = int(fraction * 100)
++			}
++		})
+ 	}
+ }
+ 
+@@ -217,7 +223,9 @@ func (a *app) separateAll() {
+ 	// leaving the playlist page.
+ 	a.notice = "Separating " + itoa(len(items)) + " tracks in the background…"
+ 	a.stemsStatus = a.notice
+-	startTask(a, &a.stemsTask, noTimeout, func(ctx context.Context) (stems.BatchResult, error) {
++	a.stemsDone, a.stemsTotal = 0, len(items)
++	a.stemsChunk, a.stemsChunkTotal = 0, 0
++	startProgress(a, &a.stemsTask, noTimeout, func(ctx context.Context, progress func(func())) (stems.BatchResult, error) {
+ 		batch := make([]stems.BatchItem, 0, len(items))
+ 		for _, item := range items {
+ 			playable := item
+@@ -226,6 +234,13 @@ func (a *app) separateAll() {
+ 				Download: func(ctx context.Context, videoID string) (string, error) {
+ 					return a.downloadForStems(ctx, playable)
+ 				},
++				OnProgress: func(done, total int) {
++					progress(func() {
++						a.stemsDone, a.stemsTotal = done, total
++						a.stemsChunk, a.stemsChunkTotal = 0, 0
++						a.stemsStatus = "Separating track " + itoa(done) + " of " + itoa(total)
++					})
++				},
+ 			})
+ 		}
+ 		result := a.stems.SeparateAll(ctx, batch)
+@@ -235,6 +250,8 @@ func (a *app) separateAll() {
+ 			a.notice = "Stem batch: " + err.Error()
+ 			return
+ 		}
++		a.stemsDone, a.stemsTotal = a.stemsTotal, a.stemsTotal
++		a.stemsChunk, a.stemsChunkTotal = 0, 0
+ 		summary := "Stem batch finished: " + itoa(result.Separated) +
+ 			" separated, " + itoa(result.Skipped) + " already ready, " +
+ 			itoa(len(result.Failed)) + " failed"
+@@ -258,6 +275,8 @@ func (a *app) separateCurrent() {
+ 	item := a.current
+ 	a.notice = "Separating stems for " + item.Title + "…"
+ 	a.stemsStatus = a.notice
++	a.stemsDone, a.stemsTotal = 0, 1
++	a.stemsChunk, a.stemsChunkTotal = 0, 0
+ 	startTask(a, &a.stemsTask, noTimeout, func(ctx context.Context) (stems.BatchResult, error) {
+ 		source, err := a.downloadForStems(ctx, item)
+ 		if err != nil {
+@@ -274,6 +293,8 @@ func (a *app) separateCurrent() {
+ 			a.noticeHelp = true
+ 			return
+ 		}
++		a.stemsDone, a.stemsTotal = 1, 1
++		a.stemsChunk, a.stemsChunkTotal = 0, 0
+ 		a.stemsStatus = "Stems ready for " + item.Title
+ 		a.notice = a.stemsStatus
+ 		a.noticeHelp = false
+@@ -379,9 +400,34 @@ func (a *app) setStemsProvider(provider string) {
+ 	a.saveSettings()
+ }
+ 
++// stemProgressBar shows both levels of separation progress: which track of
++// a batch is running and how far the current ONNX job has advanced.
++func (a *app) stemProgressBar(c *ui.Context) {
++	if !a.stemsTask.busy() || a.stemsTotal <= 0 {
++		return
++	}
++	sc := m3.Of(c).Scheme
++	fraction := float32(a.stemsDone) / float32(a.stemsTotal)
++	text := itoa(a.stemsDone) + " / " + itoa(a.stemsTotal)
++	if a.stemsChunkTotal > 0 {
++		fraction = float32(a.stemsChunk) / float32(a.stemsChunkTotal)
++		text += " · chunk " + itoa(a.stemsChunk) + " / " + itoa(a.stemsChunkTotal)
++	}
++	ui.Column(c.Key("stems-progress")).Gap(6).FillWidth().Children(func() {
++		m3.Text(c, m3.BodySmall, a.stemsStatus).TextColor(sc.OnSurfaceVariant)
++		ui.Box(c.Key("stems-progress-track")).FillWidth().Height(8).Radius(4).
++			Background(sc.SurfaceContainerHigh).Children(func() {
++			ui.Box(c.Key("stems-progress-fill")).Height(8).
++				Width(max(float32(2), 320*fraction)).Radius(4).Background(sc.Primary)
++		})
++		m3.Text(c, m3.LabelSmall, text).TextColor(sc.OnSurfaceVariant)
++	})
++}
++
+ // stemPanelControls gives the player panel a single entry point: enable the
+ // beta, separate the current song, or show the four toggles.
+ func (a *app) stemPanelControls(c *ui.Context) {
++	a.stemProgressBar(c)
+ 	if !a.settings.Stems {
+ 		if m3.Button(c, m3.ButtonSpec{
+ 			Label: "Enable stems", Icon: m3.IconMusicNote,
+@@ -508,6 +554,7 @@ func (a *app) stemsCard(c *ui.Context) {
+ 			if a.stemsStatus != "" {
+ 				m3.Text(c, m3.BodySmall, a.stemsStatus).TextColor(sc.OnSurfaceVariant)
+ 			}
++			a.stemProgressBar(c)
+ 		})
+ 	})
+ }
+diff --git a/internal/app/wrapped.go b/internal/app/wrapped.go
+index f1a32ed..afc2077 100644
+--- a/internal/app/wrapped.go
++++ b/internal/app/wrapped.go
+@@ -40,45 +40,49 @@ func (a *app) wrappedPage(c *ui.Context) {
+ 		a.wrappedNextAt = time.Time{}
+ 	}
+ 
+-	ui.Box(c.Key("wrapped-bg")).Absolute().Fill().PassThrough().Background(theme)
+-	ui.Scroll(c).Grow(1).Children(func() {
+-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(12, pageGutter, a.clearance()).Children(func() {
+-			ui.Column(c).FillWidth().MaxWidth(720).Gap(20).Children(func() {
+-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+-					m3.Text(c, m3.LabelMedium, fmt.Sprintf("YOUR %d WRAPPED", data.Year)).TextColor(ui.RGB(255, 255, 255).Alpha(0.8)).Grow(1)
+-					labels := []string{"This year", "Last year", "All time"}
+-					picked := a.wrappedRange
+-					if m3.ButtonGroup(c, "wrapped-range", &picked, labels, nil) {
+-						a.wrappedRange = picked
+-						a.wrappedSlide = 0
+-						a.wrappedNextAt = time.Time{}
+-					}
+-				})
+-				ui.Row(c).Gap(4).Children(func() {
+-					for i := 0; i < 9; i++ {
+-						alpha := ui.RGB(255, 255, 255).Alpha(0.25)
+-						if i <= a.wrappedSlide {
+-							alpha = ui.RGB(255, 255, 255)
++	// A normal filled container paints the theme *behind* its children. An
++	// Absolute sibling can end up above the scroll in the real window and
++	// hide the whole story, which is what happened on the desktop build.
++	ui.Box(c.Key("wrapped-root")).Fill().Background(theme).Children(func() {
++		ui.Scroll(c).FillWidth().Grow(1).Children(func() {
++			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(12, pageGutter, a.clearance()).Children(func() {
++				ui.Column(c).FillWidth().MaxWidth(720).Gap(20).Children(func() {
++					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
++						m3.Text(c, m3.LabelMedium, fmt.Sprintf("YOUR %d WRAPPED", data.Year)).TextColor(ui.RGB(255, 255, 255).Alpha(0.8)).Grow(1)
++						labels := []string{"This year", "Last year", "All time"}
++						picked := a.wrappedRange
++						if m3.ButtonGroup(c, "wrapped-range", &picked, labels, nil) {
++							a.wrappedRange = picked
++							a.wrappedSlide = 0
++							a.wrappedNextAt = time.Time{}
+ 						}
+-						ui.Box(c.Key("wrapped-seg-" + strconv.Itoa(i))).Height(4).Width(40).Background(alpha)
+-					}
+-				})
+-				ui.Box(c.Key("wrapped-slide")).MinHeight(460).Padding(24, 20).Children(func() {
+-					a.wrappedSlideView(c, data)
+-				})
+-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+-					if m3.Button(c, m3.ButtonSpec{Label: "Back", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-back"}).Clicked() {
+-						a.wrappedSlide = max(0, a.wrappedSlide-1)
+-						a.wrappedNextAt = time.Time{}
+-					}
+-					if m3.Button(c, m3.ButtonSpec{Label: "Pause", Kind: m3.Tonal, Size: m3.Small40, Toggle: true, Selected: a.wrappedPaused, Key: "wrapped-pause"}).Clicked() {
+-						a.wrappedPaused = !a.wrappedPaused
+-						a.wrappedNextAt = time.Time{}
+-					}
+-					if m3.Button(c, m3.ButtonSpec{Label: "Next", Kind: m3.Filled, Size: m3.Small40, Key: "wrapped-next"}).Clicked() {
+-						a.wrappedSlide = min(8, a.wrappedSlide+1)
+-						a.wrappedNextAt = time.Time{}
+-					}
++					})
++					ui.Row(c).Gap(4).Children(func() {
++						for i := 0; i < 9; i++ {
++							alpha := ui.RGB(255, 255, 255).Alpha(0.25)
++							if i <= a.wrappedSlide {
++								alpha = ui.RGB(255, 255, 255)
++							}
++							ui.Box(c.Key("wrapped-seg-" + strconv.Itoa(i))).Height(4).Width(40).Background(alpha)
++						}
++					})
++					ui.Box(c.Key("wrapped-slide")).MinHeight(460).Padding(24, 20).Children(func() {
++						a.wrappedSlideView(c, data)
++					})
++					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
++						if m3.Button(c, m3.ButtonSpec{Label: "Back", Kind: m3.Tonal, Size: m3.Small40, Key: "wrapped-back"}).Clicked() {
++							a.wrappedSlide = max(0, a.wrappedSlide-1)
++							a.wrappedNextAt = time.Time{}
++						}
++						if m3.Button(c, m3.ButtonSpec{Label: "Pause", Kind: m3.Tonal, Size: m3.Small40, Toggle: true, Selected: a.wrappedPaused, Key: "wrapped-pause"}).Clicked() {
++							a.wrappedPaused = !a.wrappedPaused
++							a.wrappedNextAt = time.Time{}
++						}
++						if m3.Button(c, m3.ButtonSpec{Label: "Next", Kind: m3.Filled, Size: m3.Small40, Key: "wrapped-next"}).Clicked() {
++							a.wrappedSlide = min(8, a.wrappedSlide+1)
++							a.wrappedNextAt = time.Time{}
++						}
++					})
+ 				})
+ 			})
+ 		})
+diff --git a/internal/stems/stems.go b/internal/stems/stems.go
+index 5373b64..d4339af 100644
+--- a/internal/stems/stems.go
++++ b/internal/stems/stems.go
+@@ -371,10 +371,13 @@ func (s *Service) PlaybackPaths(videoID string, enabled [4]bool) (string, error)
+ // supplied by the caller so this package stays independent of the app layer.
+ func (s *Service) SeparateAll(ctx context.Context, items []BatchItem) BatchResult {
+ 	var result BatchResult
+-	for _, item := range items {
++	for index, item := range items {
+ 		if ctx.Err() != nil {
+ 			break
+ 		}
++		if item.OnProgress != nil {
++			item.OnProgress(index+1, len(items))
++		}
+ 		if item.VideoID == "" || s.Cached(item.VideoID) {
+ 			result.Skipped++
+ 			continue
+@@ -398,10 +401,11 @@ func (s *Service) SeparateAll(ctx context.Context, items []BatchItem) BatchResul
+ 
+ // BatchItem is one track of a playlist batch.
+ type BatchItem struct {
+-	VideoID  string
+-	Path     string
+-	Download func(ctx context.Context, videoID string) (string, error)
+-	Err      error
++	VideoID    string
++	Path       string
++	Download   func(ctx context.Context, videoID string) (string, error)
++	Err        error
++	OnProgress func(done, total int)
+ }
+ 
+ // BatchResult summarizes a playlist batch.
+-- 
+2.56.0.windows.2
+

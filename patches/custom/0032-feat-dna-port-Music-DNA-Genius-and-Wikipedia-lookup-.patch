@@ -1,7 +1,7 @@
 From 0b0ff90218f3b34ffbfe32544519678c587e6824 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 4 Dec 2026 12:15:47 +0100
-Subject: [PATCH 32/32] feat(dna): port Music DNA Genius and Wikipedia lookup
+Subject: [PATCH 32/34] feat(dna): port Music DNA Genius and Wikipedia lookup
  with More menu card
 
 ---

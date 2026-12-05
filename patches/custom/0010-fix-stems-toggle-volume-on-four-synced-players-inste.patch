@@ -1,7 +1,7 @@
 From 47f5e7e808658444e380b5d34000a23d841cf415 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sat, 28 Nov 2026 13:49:31 +0100
-Subject: [PATCH 10/32] fix(stems): toggle volume on four synced players
+Subject: [PATCH 10/34] fix(stems): toggle volume on four synced players
  instead of reloading the mix
 
 ---
