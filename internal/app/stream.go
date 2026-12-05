@@ -373,6 +373,14 @@ func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem,
 	}
 	if stream, ok := addons.resolve(ctx, item); ok {
 		found.url, found.codec = stream.URL, addonCodec(stream)
+		if found.total <= 0 && stream.DurationSec > 0 {
+			found.total = time.Duration(stream.DurationSec) * time.Second
+		}
+		if found.total <= 0 {
+			if _, ytTotal, ytErr := streams.Get(ctx, item.VideoID); ytErr == nil && ytTotal > 0 {
+				found.total = ytTotal
+			}
+		}
 		return found, nil
 	}
 	url, total, err := streams.Get(ctx, item.VideoID)

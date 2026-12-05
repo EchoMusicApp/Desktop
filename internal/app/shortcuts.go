@@ -116,8 +116,12 @@ func (a *app) perform(action keymap.Action) {
 	case keymap.Repeat:
 		a.cycleRepeat()
 	case keymap.Search:
-		a.searchField.Focus()
-		a.navigate(routeSearch)
+		if a.nowPlaying.open {
+			a.nowPlayingSearchField.Focus()
+		} else {
+			a.searchField.Focus()
+			a.navigate(routeSearch)
+		}
 	case keymap.Home:
 		a.navigate(routeHome)
 	case keymap.Explore:

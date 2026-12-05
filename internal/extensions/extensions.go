@@ -48,6 +48,7 @@ type Stream struct {
 	Quality      string `json:"quality"`
 	AudioQuality string `json:"audioQuality"`
 	Codec        string `json:"codec"`
+	DurationSec  int    `json:"duration,omitempty"`
 	// Addon is the name of the add-on that served the stream.
 	Addon string `json:"-"`
 }
@@ -196,6 +197,9 @@ func (c *Client) Resolve(ctx context.Context, addons []Addon, preferredID, title
 			if err != nil {
 				log.Printf("extensions: stream from %s failed: %v", base, err)
 				continue
+			}
+			if stream.DurationSec <= 0 {
+				stream.DurationSec = match.Duration
 			}
 			stream.Addon = addon.Name
 			return stream, nil

@@ -5,6 +5,7 @@ import (
 	"log"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -188,16 +189,30 @@ func (a *app) nowPlayingView(c *ui.Context) {
 		return
 	}
 	panel.Children(func() {
-		ui.Row(c).Height(52).PaddingX(pageGutter).Gap(16).AlignItems(ui.Center).Shrink(0).
+		ui.Row(c).Height(58).PaddingX(pageGutter).Gap(32).AlignItems(ui.Center).Shrink(0).
 			BorderWidth(0, 0, 1, 0).BorderColor(sc.OutlineVariant.Alpha(0.2)).Children(func() {
-			a.hinted(c, func() {
-				if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconExpandMore, Label: "Close the player", Key: "np-close"}).Clicked() {
-					a.nowPlaying.closing = true
-				}
-			}, keymap.ClosePlayer)
-			ui.Column(c).Gap(2).Grow(1).Children(func() {
-				m3.EmphasizedText(c, m3.TitleMedium, "Now playing").TextColor(sc.OnSurface)
+			left := ui.Row(c).Gap(16).AlignItems(ui.Center).MinWidth(0)
+			if wide {
+				left.Grow(1.15).Basis(0)
+			} else {
+				left.Grow(1)
+			}
+			left.Children(func() {
+				a.hinted(c, func() {
+					if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconExpandMore, Label: "Close the player", Key: "np-close"}).Clicked() {
+						a.nowPlaying.closing = true
+					}
+				}, keymap.ClosePlayer)
+				m3.EmphasizedText(c, m3.TitleMedium, "Now playing").TextColor(sc.OnSurface).SingleLine()
 			})
+			var bar, field ui.Element
+			searchWrap := a.hinted(c, func() { bar, field = a.searchBarWith(c, "np-search", 40, &a.nowPlayingSearchField) }, keymap.Search).MinWidth(0)
+			if wide {
+				searchWrap.Grow(0.85).Basis(0).MinWidth(360).MaxWidth(640).Shrink(0)
+			} else {
+				searchWrap.Width(280).Shrink(1)
+			}
+			a.searchSuggestions(c, bar, field)
 			if !wide {
 				if m3.IconButton(c, m3.IconButtonSpec{
 					Icon: m3.IconQueue, Label: "Up next", Toggle: true, Selected: a.nowPlaying.queueOnly, Kind: m3.TonalIcon, Key: "np-queue",
@@ -356,6 +371,7 @@ func (a *app) devicesButton(c *ui.Context, key string) {
 		for _, dev := range devices {
 			if dev.IsDefault {
 				currentDevice = dev.Name
+				pillIcon = audioDeviceIcon(dev.Name)
 				break
 			}
 		}
@@ -385,6 +401,28 @@ func (a *app) devicesButton(c *ui.Context, key string) {
 	if !open {
 		a.nowPlaying.devicesMenu = false
 	}
+}
+
+func audioDeviceIcon(name string) *ui.SVG {
+	lower := strings.ToLower(name)
+	for _, kw := range []string{
+		"airpods", "earbud", "earphone", "headphone", "headset",
+		"buds", "pods", "beats", "bose", "sennheiser", "jabra",
+		"sony wh", "sony wf", "bluetooth",
+	} {
+		if strings.Contains(lower, kw) {
+			return m3.IconHeadphones
+		}
+	}
+	for _, kw := range []string{
+		"speaker", "built-in", "internal", "macbook", "imac",
+		"display", "monitor", "hdmi", "tv", "homepod", "sonos", "soundbar",
+	} {
+		if strings.Contains(lower, kw) {
+			return m3.IconSpeaker
+		}
+	}
+	return m3.IconComputer
 }
 
 func (a *app) renderDeviceMenu(c *ui.Context, anchor ui.Element, open *bool, key string) {
@@ -438,7 +476,7 @@ func (a *app) renderDeviceMenu(c *ui.Context, anchor ui.Element, open *bool, key
 							devColor = sc.Primary
 							textColor = sc.Primary
 						}
-						ui.Icon(c, m3.IconComputer).FontSize(16).TextColor(devColor).Shrink(0)
+						ui.Icon(c, audioDeviceIcon(d.Name)).FontSize(16).TextColor(devColor).Shrink(0)
 						m3.LabelMedium.Style(ui.Text(c, d.Name), false).Grow(1).SingleLine().TextColor(textColor)
 						if isSelected {
 							ui.Icon(c, m3.IconCheck).FontSize(16).TextColor(sc.Primary).Shrink(0)

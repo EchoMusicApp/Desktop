@@ -74,6 +74,9 @@ func (a *app) runSearchFrom(query string) {
 	if strings.TrimSpace(query) == "" {
 		return
 	}
+	if a.nowPlaying.open {
+		a.nowPlaying.closing = true
+	}
 	if r, _ := a.route(); r.id != routeSearch {
 		a.navigate(routeSearch)
 	}
@@ -146,22 +149,29 @@ func suggestionKey(position int) string {
 }
 
 func searchTint(c *ui.Context) ui.Color {
-	sc := m3.Of(c).Scheme
-	return sc.PrimaryContainer.Mix(sc.Surface, 0.72)
+	return m3.Of(c).Scheme.SurfaceContainerHigh
 }
 
 func (a *app) searchBar(c *ui.Context) (bar, field ui.Element) {
+	return a.searchBarWith(c, "search", 48, &a.searchField)
+}
+
+func (a *app) searchBarWith(c *ui.Context, key string, height float32, focus *ui.Handle) (bar, field ui.Element) {
 	trailingPadding := float32(0)
 	if a.keyboard.hints {
 		trailingPadding = 40
 	}
+	maxW := float32(520)
+	if key == "np-search" {
+		maxW = 640
+	}
 	result, bar, field := m3.SearchBar(c, m3.SearchSpec{
 		Value:           &a.search.query,
 		Placeholder:     searchPlaceholder,
-		Key:             "search",
-		Focus:           &a.searchField,
-		Height:          48,
-		MaxWidth:        520,
+		Key:             key,
+		Focus:           focus,
+		Height:          height,
+		MaxWidth:        maxW,
 		Container:       searchTint(c),
 		TrailingPadding: trailingPadding,
 	})

@@ -120,7 +120,7 @@ type app struct {
 	swipeMods                      ui.Modifiers
 	railItems, railFooter          []m3.NavItem
 	search                         searchState
-	searchField, detailSearchField ui.Handle
+	searchField, detailSearchField, nowPlayingSearchField ui.Handle
 	settingsSearch                 settingsSearchState
 	writing                        map[string]bool
 	accountMenuOpen                bool
