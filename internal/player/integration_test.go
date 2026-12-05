@@ -140,6 +140,64 @@ func TestSetSpeedGoesOnFromWhereTheStreamIs(t *testing.T) {
 	}
 }
 
+func TestFailedSpeedChangeKeepsCurrentSession(t *testing.T) {
+	p, wav := newTestPlayer(t)
+	if err := p.PlayAt(wav, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	p.lookMu.Lock()
+	p.ffmpegPath = filepath.Join(t.TempDir(), "missing-ffmpeg")
+	p.lookMu.Unlock()
+
+	if err := p.SetSpeed(t.Context(), 2); err == nil {
+		t.Fatal("speed change succeeded without a decoder")
+	}
+	if !p.Paused() || p.Speed() != 1 {
+		t.Fatalf("failed change left paused=%v, speed=%v", p.Paused(), p.Speed())
+	}
+}
+
+func TestRestartDiscardsReplacementAfterHandoff(t *testing.T) {
+	p, wav := newTestPlayer(t)
+	if err := p.PlayAt(wav, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	// Repeating the same URL still produces a different playback session.
+	if err := p.Preload("repeat", wav); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	original, successor := p.session, p.next
+	p.mu.Unlock()
+	if successor == nil {
+		t.Fatal("the successor was not preloaded")
+	}
+
+	p.Resume()
+	waitFor(t, "the successor to take over", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.session == successor
+	})
+	p.Pause()
+
+	p.ctl.Lock()
+	err := p.start(t.Context(), wav, time.Second, true, 2, original)
+	p.ctl.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	current := p.session
+	p.mu.Unlock()
+	if current != successor || p.Speed() != 1 || !p.Paused() {
+		t.Fatalf("stale restart changed the successor: same session=%v speed=%v paused=%v", current == successor, p.Speed(), p.Paused())
+	}
+	if tag, ok := p.Advanced(); !ok || tag != "repeat" {
+		t.Fatalf("Advanced = %q, %v, want repeat, true", tag, ok)
+	}
+}
+
 func TestPlaysOverHTTP(t *testing.T) {
 	p, wav := newTestPlayer(t)
 	server := httptest.NewServer(http.FileServer(http.Dir(filepath.Dir(wav))))

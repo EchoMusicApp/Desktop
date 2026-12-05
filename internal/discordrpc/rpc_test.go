@@ -4,12 +4,37 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestConnectCancelsInProgressHandshake(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+	done := make(chan error, 1)
+	go func() {
+		_, err := connect(ctx, "123", func(context.Context) (net.Conn, error) { return client, nil })
+		done <- err
+	}()
+	if _, opcode := readTestMessage(t, server); opcode != handshakeCode {
+		t.Fatalf("opcode = %d, want handshake", opcode)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("connect = %v, want cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceling the context did not stop the handshake")
+	}
+}
 
 func TestSessionSendsListeningActivityAndClearsOnPause(t *testing.T) {
 	id, err := ParseApplicationID("123456789012345678")

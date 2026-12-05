@@ -3,12 +3,19 @@ package youtube
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
+	"time"
 )
 
 func TestProbeVideoStream(t *testing.T) {
+	if os.Getenv("ECHO_LIVE_YOUTUBE_TESTS") != "1" {
+		t.Skip("set ECHO_LIVE_YOUTUBE_TESTS=1 to run the live YouTube probe. With Bazel, you can also pass --test_env=ECHO_LIVE_YOUTUBE_TESTS=1")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	c := NewClient(Options{})
-	raw, err := c.executeAs(context.Background(), visionOSClient, false, "player", map[string]any{
+	raw, err := c.executeAs(ctx, visionOSClient, false, "player", map[string]any{
 		"videoId": "kJQP7kiw5Fk", "contentCheckOk": true, "racyCheckOk": true,
 	})
 	if err != nil {
@@ -17,20 +24,20 @@ func TestProbeVideoStream(t *testing.T) {
 	var res struct {
 		StreamingData struct {
 			Formats []struct {
-				Itag int `json:"itag"`
+				Itag     int    `json:"itag"`
 				MimeType string `json:"mimeType"`
-				Bitrate int `json:"bitrate"`
-				Width int `json:"width"`
-				Height int `json:"height"`
-				URL string `json:"url"`
+				Bitrate  int    `json:"bitrate"`
+				Width    int    `json:"width"`
+				Height   int    `json:"height"`
+				URL      string `json:"url"`
 			} `json:"formats"`
 			AdaptiveFormats []struct {
-				Itag int `json:"itag"`
+				Itag     int    `json:"itag"`
 				MimeType string `json:"mimeType"`
-				Bitrate int `json:"bitrate"`
-				Width int `json:"width"`
-				Height int `json:"height"`
-				URL string `json:"url"`
+				Bitrate  int    `json:"bitrate"`
+				Width    int    `json:"width"`
+				Height   int    `json:"height"`
+				URL      string `json:"url"`
 			} `json:"adaptiveFormats"`
 		} `json:"streamingData"`
 	}

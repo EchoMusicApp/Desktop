@@ -70,7 +70,7 @@ func (d *devtools) closeBrowser(ctx context.Context) {
 	_ = d.call(ctx, "Browser.close", nil)
 }
 
-func youtubeHeader(all []devtoolsCookie, now time.Time) string {
+func youtubeHeader(all []devtoolsCookie, now time.Time) (header string, signedIn bool) {
 	var pairs []string
 	seen := map[string]int{}
 	for _, c := range all {
@@ -79,8 +79,11 @@ func youtubeHeader(all []devtoolsCookie, now time.Time) string {
 			continue
 		}
 		isSessionCookie := c.Expires <= 0
-		if !isSessionCookie && time.Unix(int64(c.Expires), 0).Before(now) {
+		if !isSessionCookie && !time.Unix(int64(c.Expires), 0).After(now) {
 			continue
+		}
+		if c.Name == "SAPISID" {
+			signedIn = c.Value != ""
 		}
 		pair := c.Name + "=" + c.Value
 		if i, ok := seen[c.Name]; ok {
@@ -90,5 +93,5 @@ func youtubeHeader(all []devtoolsCookie, now time.Time) string {
 		seen[c.Name] = len(pairs)
 		pairs = append(pairs, pair)
 	}
-	return strings.Join(pairs, "; ")
+	return strings.Join(pairs, "; "), signedIn
 }

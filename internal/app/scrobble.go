@@ -272,7 +272,7 @@ func (a *app) flushScrobbles() {
 func deliver(ctx context.Context, client *lastfm.Client, key string, outbox *lastfm.Outbox, now func() time.Time, sleep func(context.Context, time.Duration) error) error {
 	limit, failures := lastfm.MaxBatch, 0
 	for {
-		batch := outbox.Batch(now())
+		batch, ack := outbox.TakeBatch(now())
 		if len(batch) == 0 {
 			return nil
 		}
@@ -282,7 +282,7 @@ func deliver(ctx context.Context, client *lastfm.Client, key string, outbox *las
 		cancel()
 		switch {
 		case err == nil:
-			outbox.Done(len(batch))
+			ack(len(batch))
 			limit, failures = lastfm.MaxBatch, 0
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -300,7 +300,7 @@ func deliver(ctx context.Context, client *lastfm.Client, key string, outbox *las
 			limit = 1
 		default:
 			log.Printf("last.fm: dropping %q by %q: %v", batch[0].Title, batch[0].Artist, err)
-			outbox.Done(1)
+			ack(1)
 		}
 	}
 }

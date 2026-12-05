@@ -171,6 +171,36 @@ func TestBridgeIPC(t *testing.T) {
 	}
 }
 
+func TestIPCEnforcesToolResultWireLimit(t *testing.T) {
+	const maxPayload = resultLimit - len("{\"result\":\"\"}\n")
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"exact limit", maxPayload},
+		{"over limit", maxPayload + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+			go func() {
+				defer server.Close()
+				(&Server{}).serveClient(t.Context(), server, func(context.Context, string, json.RawMessage) (any, error) {
+					return strings.Repeat("a", tc.size), nil
+				})
+			}()
+			result, err := callIPC(t.Context(), func(context.Context) (net.Conn, error) { return client, nil }, "queue_list", nil)
+			if tc.size == maxPayload {
+				if err != nil || len(result.(json.RawMessage)) != maxPayload+2 {
+					t.Fatalf("result at exact wire limit failed: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "1 MiB limit") {
+				t.Fatalf("callIPC = %v, want result limit error", err)
+			}
+		})
+	}
+}
+
 func TestServerClosesIdleAndActiveClients(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")

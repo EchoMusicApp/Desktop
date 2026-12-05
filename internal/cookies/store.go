@@ -25,3 +25,17 @@ func Header(pasted string) string {
 }
 
 var cookieName = regexp.MustCompile(`(?i)cookie:`)
+
+func hasSessionCookie(header string) bool {
+	header = strings.TrimSpace(header)
+	if strings.ContainsAny(header, "\r\n") {
+		return false
+	}
+	for part := range strings.SplitSeq(header, ";") {
+		name, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && name == "SAPISID" {
+			return strings.Trim(strings.TrimSpace(value), `"`) != ""
+		}
+	}
+	return false
+}

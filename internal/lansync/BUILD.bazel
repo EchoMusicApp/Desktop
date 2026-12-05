@@ -6,10 +6,12 @@ go_library(
         "mdns.go",
         "multicast_bsd.go",
         "multicast_other.go",
+        "multicast_windows.go",
         "server.go",
     ],
     importpath = "github.com/EchoMusicApp/Echo-Music/internal/lansync",
     visibility = ["//:__subpackages__"],
+    deps = ["//internal/proc"],
 )
 
 go_test(

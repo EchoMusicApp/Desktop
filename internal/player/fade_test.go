@@ -58,26 +58,30 @@ func level(window []byte, hz float64) float64 {
 }
 
 func TestCrossfadeMixesTheEndOfATrackWithTheStartOfTheNext(t *testing.T) {
-	const length, fade = 20, 4
+	const length, fade = 8, 2
 	low, high := tone(t, 440, length), tone(t, 1000, length)
 	var mu sync.Mutex
 	var pcm []byte
 	p := New(WithFFmpeg("ffmpeg"), withAudio(&sharedAudio{open: func() (device, error) { return captureDevice{&mu, &pcm}, nil }}))
 	t.Cleanup(p.Stop)
 	p.SetCrossfade(fade * time.Second)
-	if err := p.Play(low); err != nil {
+	if err := p.PlayAt(low, 0, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Preload("next", high); err != nil {
 		t.Fatal(err)
 	}
+	if p.Preloaded() != "next" {
+		t.Fatal("the next track was not installed before playback")
+	}
+	p.Resume()
 	waitFor(t, "the next track to take over", func() bool { _, ok := p.Advanced(); return ok })
 	waitFor(t, "the next track to end", p.Ended)
 
 	mu.Lock()
 	defer mu.Unlock()
 	if got, want := time.Duration(len(pcm))*time.Second/bytesPerSecond, (2*length-fade)*time.Second; got < want-50*time.Millisecond || got > want+50*time.Millisecond {
-		t.Errorf("played %v of sound, want %v", got, want)
+		t.Fatalf("played %v of sound, want %v", got, want)
 	}
 	at := func(seconds float64) []byte {
 		start := int(seconds*sampleRate) * 4
@@ -88,7 +92,7 @@ func TestCrossfadeMixesTheEndOfATrackWithTheStartOfTheNext(t *testing.T) {
 		seconds     float64
 		lowW, highW bool
 	}{
-		{"before the fade", 10, true, false},
+		{"before the fade", length / 2, true, false},
 		{"as the fade starts", length - fade + 0.1, true, false},
 		{"mid fade", length - fade/2, true, true},
 		{"after the fade", length + 2, false, true},
@@ -99,7 +103,7 @@ func TestCrossfadeMixesTheEndOfATrackWithTheStartOfTheNext(t *testing.T) {
 			t.Errorf("%s: 440 Hz at %.2f, 1000 Hz at %.2f; want the first %t and the second %t", c.name, l, h, c.lowW, c.highW)
 		}
 	}
-	full := level(at(10), 440)
+	full := level(at(length/2), 440)
 	mid := at(length - fade/2)
 	if l, h := level(mid, 440), level(mid, 1000); math.Abs(l-0.707*full) > 0.1*full || math.Abs(h-0.707*full) > 0.1*full {
 		t.Errorf("mid fade 440 Hz %.3f and 1000 Hz %.3f, want both about %.3f", l, h, 0.707*full)

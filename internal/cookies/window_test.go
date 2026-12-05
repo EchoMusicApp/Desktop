@@ -269,8 +269,11 @@ func TestSignInWindowRereadsACookieStoreThatLooksUnchanged(t *testing.T) {
 	calls := 0
 	options := fakeFirefoxWindow(t, "firefox", func(context.Context, string) (string, error) {
 		calls++
-		if calls == 1 {
-			return "", nil
+		switch calls {
+		case 1:
+			return "__Secure-3PSAPISID=wrong-name", nil
+		case 2:
+			return "SAPISID=; SID=session", nil
 		}
 		return "SAPISID=live; SID=session", nil
 	})
@@ -284,8 +287,8 @@ func TestSignInWindowRereadsACookieStoreThatLooksUnchanged(t *testing.T) {
 	if want := "SAPISID=live; SID=session"; got != want {
 		t.Errorf("header = %q, want %q", got, want)
 	}
-	if calls < 2 {
-		t.Errorf("the reader ran %d times, want a second look at an unchanged store", calls)
+	if calls < 3 {
+		t.Errorf("the reader ran %d times, want a new look after each unusable header", calls)
 	}
 }
 
@@ -479,13 +482,34 @@ func TestWebSocketCarriesLargeMessages(t *testing.T) {
 
 func TestYouTubeHeaderTakesTheLaterCookieOfAName(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
-	got := youtubeHeader([]devtoolsCookie{
+	got, _ := youtubeHeader([]devtoolsCookie{
 		{Name: "A", Value: "1", Domain: ".youtube.com", Expires: -1},
 		{Name: "B", Value: "2", Domain: "notyoutube.com"},
 		{Name: "A", Value: "3", Domain: "music.youtube.com", Expires: 2_000_000},
 	}, now)
 	if got != "A=3" {
 		t.Errorf("header = %q", got)
+	}
+}
+
+func TestYouTubeHeaderRequiresTheEffectiveSessionCookie(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	valid := devtoolsCookie{Name: "SAPISID", Value: "session", Domain: ".youtube.com"}
+	for _, tc := range []struct {
+		name    string
+		cookies []devtoolsCookie
+		want    bool
+	}{
+		{"session cookie", []devtoolsCookie{valid}, true},
+		{"expired cookie", []devtoolsCookie{{Name: "SAPISID", Value: "old", Domain: ".youtube.com", Expires: float64(now.Unix())}}, false},
+		{"unrelated domain", []devtoolsCookie{{Name: "SAPISID", Value: "other", Domain: "notyoutube.com"}}, false},
+		{"later cleared cookie", []devtoolsCookie{valid, {Name: "SAPISID", Domain: "music.youtube.com"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, signedIn := youtubeHeader(tc.cookies, now); signedIn != tc.want {
+				t.Errorf("signed in = %t, want %t", signedIn, tc.want)
+			}
+		})
 	}
 }
 

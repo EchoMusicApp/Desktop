@@ -114,7 +114,14 @@ func isNewerVersion(latest, current string) bool {
 			return av > bv
 		}
 	}
-	return false
+	// A final release supersedes a prerelease of the same version. Build
+	// metadata does not affect precedence.
+	return !hasPrerelease(latest) && hasPrerelease(current)
+}
+
+func hasPrerelease(v string) bool {
+	v, _, _ = strings.Cut(v, "+")
+	return strings.Contains(v, "-")
 }
 
 func parseVersionParts(v string) []int {

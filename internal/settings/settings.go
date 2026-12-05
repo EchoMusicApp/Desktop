@@ -122,7 +122,19 @@ func (s *Settings) clone() Settings {
 	c := *s
 	c.Recent = slices.Clone(s.Recent)
 	c.Shortcuts = maps.Clone(s.Shortcuts)
+	c.EQBands = slices.Clone(s.EQBands)
+	c.CloseToTray = cloneBool(s.CloseToTray)
+	c.UsagePing = cloneBool(s.UsagePing)
+	c.AutoCheckUpdates = cloneBool(s.AutoCheckUpdates)
+	c.LANSync = cloneBool(s.LANSync)
 	return c
+}
+
+func cloneBool(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	return new(*value)
 }
 
 func (s *Settings) Theme(font string) m3.Config {

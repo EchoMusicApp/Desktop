@@ -28,6 +28,31 @@ func TestSummarizeCountsTheRangeOnly(t *testing.T) {
 	}
 }
 
+func TestSummarizeUsesTheViewingTimeZone(t *testing.T) {
+	location := time.FixedZone("UTC+05:30", 5*60*60+30*60)
+	now := time.Date(2026, 3, 10, 15, 0, 0, 0, location)
+	entries := []Entry{
+		{VideoID: "a", PlayedAt: time.Date(2026, 3, 9, 19, 0, 0, 0, time.UTC)},
+		{VideoID: "b", PlayedAt: time.Date(2026, 3, 10, 19, 0, 0, 0, time.UTC)},
+	}
+	got := Summarize(entries, now, 2)
+	if got.Plays != 1 || got.ByDay[0].Plays != 0 || got.ByDay[1].Plays != 1 {
+		t.Fatalf("summary = %+v, want one play today", got)
+	}
+}
+
+func TestSummarizeWhenLocalTimeSkipsMidnight(t *testing.T) {
+	location, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 6, 12, 0, 0, 0, location)
+	got := Summarize([]Entry{{VideoID: "a", PlayedAt: now}}, now, 1)
+	if got.Plays != 1 || got.ByDay[0].Plays != 1 || got.ByDay[0].Day.Day() != 6 {
+		t.Fatalf("summary = %+v, want one play on September 6", got)
+	}
+}
+
 func TestAppendCapsAndWriteReadsBack(t *testing.T) {
 	var h []Entry
 	for i := range MaxEntries + 3 {

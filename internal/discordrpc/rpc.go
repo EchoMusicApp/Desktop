@@ -288,42 +288,49 @@ func truncate(text string, limit int) string {
 	return string([]rune(text)[:limit])
 }
 
-func connect(ctx context.Context, id ApplicationID, dial dialFunc) (net.Conn, error) {
+func connect(ctx context.Context, id ApplicationID, dial dialFunc) (_ net.Conn, err error) {
 	conn, err := dial(ctx)
 	if err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer func() {
+		stop()
+		if err != nil {
+			_ = conn.Close()
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+		}
+	}()
 	if err := writeFrame(conn, nil, handshakeCode, map[string]any{"v": rpcVersion, "client_id": string(id)}); err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	for {
 		opcode, body, err := readPacket(conn, rpcTimeout)
 		if err != nil {
-			_ = conn.Close()
 			return nil, err
 		}
 		if opcode == pingOpcode {
 			if err := writePacket(conn, nil, pongOpcode, body); err != nil {
-				_ = conn.Close()
 				return nil, err
 			}
 			continue
 		}
 		if opcode != frameOpcode {
-			_ = conn.Close()
 			return nil, fmt.Errorf("unexpected Discord handshake response opcode %d", opcode)
 		}
 		var message rpcMessage
 		if err := json.Unmarshal(body, &message); err != nil {
-			_ = conn.Close()
 			return nil, err
 		}
 		if message.Event == "ERROR" {
-			_ = conn.Close()
 			return nil, fmt.Errorf("discord RPC handshake error: %s", message.Data)
 		}
 		if message.Event == "READY" {
+			if !stop() {
+				return nil, ctx.Err()
+			}
 			return conn, nil
 		}
 	}

@@ -23,7 +23,7 @@ Thank you for helping improve **Echo Music Desktop**, the native desktop client 
 
 - Format all Go code with `gofmt`.
 - Run `go vet ./...` and `go test ./...` before opening a pull request.
-- If `golangci-lint` is installed, run `golangci-lint run` (configured via `.golangci.yml`).
+- If `golangci-lint` is installed, run `golangci-lint run`.
 - Keep changes focused and add tests for new behavior where practical.
 
 ## Pull Requests

@@ -2,6 +2,7 @@ package offline
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -56,8 +57,8 @@ func Read(dir string) Library {
 			return Library{}
 		}
 	}
-	lib.reindex()
 	lib.sweep(dir)
+	lib.reindex()
 	return lib
 }
 
@@ -73,7 +74,14 @@ func (l *Library) sweep(dir string) {
 	for _, entry := range entries {
 		name := entry.Name()
 		key, _, _ := strings.Cut(name, ".")
-		if entry.IsDir() || listed[name] || len(key) != sha256.Size*2 {
+		if entry.IsDir() {
+			continue
+		}
+		if _, ok := listed[name]; ok {
+			listed[name] = false
+			continue
+		}
+		if len(key) != sha256.Size*2 {
 			continue
 		}
 		if _, err := hex.DecodeString(key); err != nil {
@@ -83,6 +91,8 @@ func (l *Library) sweep(dir string) {
 			log.Printf("removing unlisted download %s: %v", name, err)
 		}
 	}
+	// A file removal may have finished before its index update was committed.
+	l.Songs = slices.DeleteFunc(l.Songs, func(song Song) bool { return listed[song.File] })
 }
 
 func Write(dir string, lib Library) error {
@@ -159,6 +169,8 @@ func (l *Library) AddCollection(c Collection) {
 func (l *Library) SetCollectionTracks(id string, tracks []string) bool {
 	for i := range l.Collections {
 		if l.Collections[i].ID() == id {
+			// The downloads writer may still be saving the previous library.
+			l.Collections = slices.Clone(l.Collections)
 			l.Collections[i].Tracks = tracks
 			return true
 		}
@@ -213,8 +225,12 @@ func Download(ctx context.Context, dir, videoID, streamURL string) (string, erro
 		return "", err
 	}
 	defer fsutil.RemoveAll(filepath.Dir(temp))
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256([]byte(videoID))
-	name := hex.EncodeToString(sum[:]) + filepath.Ext(temp)
+	// An older copy of this track may still be queued for deletion.
+	name := hex.EncodeToString(sum[:]) + "." + rand.Text() + filepath.Ext(temp)
 	if err := os.Rename(temp, filepath.Join(dir, name)); err != nil {
 		return "", err
 	}

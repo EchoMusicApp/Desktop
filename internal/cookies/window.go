@@ -241,10 +241,11 @@ func (b candidate) open(ctx context.Context, profile string, exited <-chan struc
 				if err != nil {
 					return "", fmt.Errorf("%w: %w", errWindowGone, err)
 				}
-				if !hasSession(all) {
+				header, signedIn := youtubeHeader(all, time.Now())
+				if !signedIn {
 					return "", nil
 				}
-				return youtubeHeader(all, time.Now()), nil
+				return header, nil
 			},
 			quit: func(ctx context.Context) {
 				closeCtx, stop := context.WithTimeout(ctx, browserQuitTimeout)
@@ -284,7 +285,7 @@ func (b candidate) open(ctx context.Context, profile string, exited <-chan struc
 				failedAt = time.Time{}
 				readAt = changedAt
 				cached = ""
-				if strings.Contains(header, "SAPISID=") {
+				if hasSessionCookie(header) {
 					cached = header
 				}
 				return cached, nil
@@ -367,15 +368,6 @@ func waitSignIn(ctx context.Context, read func(context.Context) (string, error),
 		case <-time.After(options.Poll):
 		}
 	}
-}
-
-func hasSession(all []devtoolsCookie) bool {
-	for _, c := range all {
-		if c.Name == "SAPISID" && c.Value != "" && strings.HasSuffix(strings.TrimPrefix(c.Domain, "."), "youtube.com") {
-			return true
-		}
-	}
-	return false
 }
 
 func windowContextError(ctx context.Context) error {

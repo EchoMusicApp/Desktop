@@ -18,6 +18,7 @@ const (
 )
 
 type stored struct {
+	id              uint64
 	Artist          string `json:"artist"`
 	Title           string `json:"title"`
 	Album           string `json:"album,omitempty"`
@@ -27,7 +28,7 @@ type stored struct {
 }
 
 func store(s Scrobble) stored {
-	return stored{s.Artist, s.Title, s.Album, int(s.Duration / time.Second), s.Started.Unix(), s.Chosen}
+	return stored{Artist: s.Artist, Title: s.Title, Album: s.Album, DurationSeconds: int(s.Duration / time.Second), StartedUnix: s.Started.Unix(), Chosen: s.Chosen}
 }
 
 func (s stored) scrobble() Scrobble {
@@ -43,6 +44,7 @@ type Outbox struct {
 
 	mu      sync.Mutex
 	items   []stored
+	nextID  uint64
 	dirty   bool
 	running bool
 	done    chan struct{}
@@ -64,12 +66,19 @@ func OpenOutbox(path string) *Outbox {
 		log.Printf("last.fm: pending scrobbles in %s are not readable, starting fresh: %v", path, err)
 		o.items = nil
 	}
+	for i := range o.items {
+		o.nextID++
+		o.items[i].id = o.nextID
+	}
 	return o
 }
 
 func (o *Outbox) Add(s Scrobble) {
 	o.mu.Lock()
-	o.items = append(o.items, store(s))
+	item := store(s)
+	o.nextID++
+	item.id = o.nextID
+	o.items = append(o.items, item)
 	if over := len(o.items) - MaxPending; over > 0 {
 		o.items = slices.Delete(o.items, 0, over)
 	}
@@ -83,7 +92,8 @@ func (o *Outbox) Len() int {
 	return len(o.items)
 }
 
-func (o *Outbox) Batch(now time.Time) []Scrobble {
+// TakeBatch returns pending plays and a function that acknowledges a prefix of that batch.
+func (o *Outbox) TakeBatch(now time.Time) ([]Scrobble, func(int)) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	cutoff := now.Add(-MaxAge).Unix()
@@ -93,22 +103,28 @@ func (o *Outbox) Batch(now time.Time) []Scrobble {
 			o.changedLocked()
 		}
 	}
-	batch := make([]Scrobble, 0, min(len(o.items), MaxBatch))
-	for _, s := range o.items[:min(len(o.items), MaxBatch)] {
-		batch = append(batch, s.scrobble())
+	size := min(len(o.items), MaxBatch)
+	batch := make([]Scrobble, size)
+	ids := make([]uint64, size)
+	for i, item := range o.items[:size] {
+		batch[i] = item.scrobble()
+		ids[i] = item.id
 	}
-	return batch
+	return batch, func(n int) {
+		if n = min(n, len(ids)); n > 0 {
+			o.acknowledge(ids[0], ids[n-1])
+		}
+	}
 }
 
-func (o *Outbox) Done(n int) {
+func (o *Outbox) acknowledge(first, last uint64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	n = min(n, len(o.items))
-	if n <= 0 {
-		return
+	before := len(o.items)
+	o.items = slices.DeleteFunc(o.items, func(item stored) bool { return first <= item.id && item.id <= last })
+	if len(o.items) < before {
+		o.changedLocked()
 	}
-	o.items = slices.Delete(o.items, 0, n)
-	o.changedLocked()
 }
 
 func (o *Outbox) Clear() {

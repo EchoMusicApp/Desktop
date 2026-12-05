@@ -12,7 +12,7 @@ on:
         default: "v1.0.0"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   gate:
@@ -35,16 +35,31 @@ jobs:
 
       - name: Resolve the tag and commit
         id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="${{ github.ref_name }}"
+          tag="${REQUESTED_TAG:-$GITHUB_REF_NAME}"
+          identifier='[0-9A-Za-z-]+'
+          prerelease="(-$identifier(\.$identifier)*)?"
+          build_metadata="(\+$identifier(\.$identifier)*)?"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$prerelease$build_metadata$ ]] || ! git check-ref-format "refs/tags/$tag"; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
           fi
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            encoded_tag="$(jq -nr --arg tag "$tag" '$tag | @uri')"
+            refs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$encoded_tag" --jq '.[].ref')"
+            if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+              sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$encoded_tag" --jq '.sha')"
+            fi
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-          echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
-          echo "Releasing $tag"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag from $sha"
 
   ffmpeg:
     needs: gate
@@ -126,8 +141,10 @@ jobs:
           go-version-file: go.mod
 
       - name: Set the version
+        env:
+          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
         run: |
-          version="${{ needs.gate.outputs.version }}"
+          version="$RELEASE_VERSION"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           jq --arg v "$version" '.version = $v' mygo.json > mygo.json.new
           mv mygo.json.new mygo.json
@@ -172,7 +189,8 @@ jobs:
             ./scripts/fetch-tools.sh "$fp"
           done
           if [[ "$platform" == windows-* ]]; then
-            export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modfile=$(./scripts/dux-go-modfile.sh)"
+            modfile="$(./scripts/dux-go-modfile.sh)"
+            export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modfile=$modfile"
           fi
           go tool mygo build -o dist -platform "${platform/-//}"
 

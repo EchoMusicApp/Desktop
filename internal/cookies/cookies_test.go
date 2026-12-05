@@ -1,12 +1,30 @@
 package cookies
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestFirstSessionRequiresAnExactNonemptyCookie(t *testing.T) {
+	const valid = `SID=session; SAPISID="live"`
+	profiles := []string{
+		"__Secure-3PSAPISID=wrong-name",
+		"SID=value-SAPISID=wrong-value",
+		`SAPISID=""; SAPISID=shadowed`,
+		"SAPISID=live\r\n; SID=session",
+		valid,
+	}
+	got, err := firstSession(t.Context(), "test browser", profiles, func(_ context.Context, profile string) (string, error) {
+		return profile, nil
+	})
+	if err != nil || got != valid {
+		t.Fatalf("first session = %q, %v, want %q", got, err, valid)
+	}
+}
 
 func TestHeaderTakesTheCookieFromWhatWasPasted(t *testing.T) {
 	for _, pasted := range []string{
