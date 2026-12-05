@@ -3,23 +3,20 @@
 //
 // Add-on streams (such as lossless-extension on Cloudflare Workers) are
 // slow to answer each new request, 1-3 s while the relay reaches its
-// upstream, and now and then answer 503 or drop a connection. ffmpeg reading
-// such a URL directly makes many requests: three jumps to the end of a FLAC
-// when it starts part-way, a binary search for every seek, and a fresh start
-// whenever a request fails. Each was heard as buffering, and repeated
-// failures ended with the song being skipped as unavailable.
+// upstream, and often stall for longer after their first chunk. ffmpeg
+// reading such a URL directly made many requests (end-of-file probes and a
+// binary search for every seek) and gave up on every stall, which was heard
+// as slow starts, buffering and skipped songs.
 //
-// A Proxy runs a loopback HTTP server. For each song it
-//   - downloads the file from the start in one open-ended request, at full
-//     speed, resuming after errors with backoff;
-//   - fetches the last bytes at once, so ffmpeg's end-of-file probes do not
-//     wait for the whole download;
-//   - fetches any other range ffmpeg asks for ahead of the download, such as
-//     a seek target, in its own small request;
-//   - answers ffmpeg's Range requests from the downloaded bytes, waiting for
-//     bytes still on their way.
+// A Proxy runs a loopback HTTP server. For each song it downloads the file
+// in pieces, like a download manager: a small first piece for a quick
+// start, then 1 MB pieces, two at a time, the piece the player needs next
+// first. A piece that stalls or fails is retried on its own while the other
+// keeps going, so one slow relay request no longer stops the song. ffmpeg's
+// Range requests are answered from the downloaded bytes.
 //
-// Errors from the add-on never reach ffmpeg unless the download gives up.
+// It can also fetch the start of the next song while the current one plays,
+// so the next song starts at once.
 package addonstream
 
 import (
@@ -42,22 +39,23 @@ import (
 
 const (
 	blockSize = 64 << 10
-	// tailBytes is fetched at once: ffmpeg probes the last few KB of a FLAC
-	// to find its duration when it starts part-way through.
-	tailBytes = 256 << 10
-	// nearHead is how far ahead of the download a request may start and
-	// still just wait for it; farther requests are fetched on their own.
-	// Half a megabyte is a few seconds of FLAC, about what a fresh request
-	// to the add-on costs.
-	nearHead = 512 << 10
-	// tailAfter is how much of the start must be in before the end is
-	// fetched beside it.
-	tailAfter = 2 << 20
-	// onDemandBytes is the size of one fetch for a range ahead of the head.
-	onDemandBytes = 1 << 20
-	// keepFiles is how many songs stay downloaded: the playing one, the next
-	// and the previous.
-	keepFiles = 3
+	// firstPiece is the first request's size: small, so the relay answers
+	// it quickly and the song can start.
+	firstPiece = 256 << 10
+	// pieceSize is the size of every later request. Short requests keep a
+	// stall from holding up more than one piece.
+	pieceSize = 1 << 20
+	// parallel is how many pieces are fetched at once. Each relay request
+	// opens several upstream connections, so two is enough without
+	// crowding the upstream.
+	parallel = 2
+	// prefetchBytes of the next song are fetched while the current plays,
+	// once prefetchAfter of the current song is in.
+	prefetchBytes = 2 << 20
+	prefetchAfter = 4 << 20
+	// keepFiles is how many songs stay downloaded: the playing one, the
+	// next, the previous and one more.
+	keepFiles = 4
 	// giveUpAfter is how long the download keeps retrying without progress.
 	// It is shorter than the player's three recoveries (about 15 s each), so
 	// a later recovery finds the song marked failed and plays it from
@@ -65,13 +63,13 @@ const (
 	giveUpAfter = 20 * time.Second
 )
 
-// silenceTimeout drops a connection that sends nothing for this long. The
+// silenceTimeout drops a request that sends nothing for this long. The
 // relay's first byte takes 1-3 s, so 8 s means it is stuck. A variable for
 // tests.
 var silenceTimeout = 8 * time.Second
 
-// errSilent ends a connection that stopped sending.
-var errSilent = errors.New("the add-on stopped sending; reconnecting")
+// errSilent ends a request that stopped sending.
+var errSilent = errors.New("the add-on stopped sending; retrying")
 
 // ErrFailed means the add-on could not deliver the file.
 var ErrFailed = errors.New("addonstream: the add-on could not deliver this song")
@@ -84,11 +82,15 @@ type Proxy struct {
 	srv    *http.Server
 	token  string
 
-	mu     sync.Mutex
-	files  map[string]*file
-	order  []string // keys, oldest first; the last is the song being played
-	failed map[string]time.Time
-	closed bool
+	silence time.Duration // silenceTimeout when the proxy started
+
+	mu      sync.Mutex
+	files   map[string]*file
+	order   []string // keys, oldest first
+	playing string   // key of the song opened last for playing
+	seq     int
+	failed  map[string]time.Time
+	closed  bool
 }
 
 // New starts a proxy on a loopback port, keeping its files in a new
@@ -115,7 +117,7 @@ func New(dir string, client *http.Client) (*Proxy, error) {
 	token := make([]byte, 12)
 	_, _ = rand.Read(token)
 	p := &Proxy{
-		client: client, dir: root, ln: ln, token: hex.EncodeToString(token),
+		client: client, dir: root, ln: ln, token: hex.EncodeToString(token), silence: silenceTimeout,
 		files: make(map[string]*file), failed: make(map[string]time.Time),
 	}
 	p.srv = &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: 10 * time.Second}
@@ -129,8 +131,50 @@ func New(dir string, client *http.Client) (*Proxy, error) {
 func (p *Proxy) Open(key, remote, contentType string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	f, err := p.fileLocked(key, remote, contentType)
+	if err != nil {
+		return "", err
+	}
+	// Only the song being played downloads: a song left behind by a skip
+	// would otherwise share the add-on's bandwidth with the new one and slow
+	// its start. A parked song resumes if it is played again.
+	for k, other := range p.files {
+		if k != key {
+			other.parkIfIdle()
+		}
+	}
+	p.playing = key
+	f.play()
+	p.touch(key)
+	p.evict()
+	return p.addressLocked(key), nil
+}
+
+// Prefetch fetches the start of a song that will play soon, such as the
+// next in the queue, once the playing song is well under way. Opening it
+// later then starts at once.
+func (p *Proxy) Prefetch(key, remote, contentType string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, exists := p.files[key]; exists || key == p.playing {
+		return
+	}
+	f, err := p.fileLocked(key, remote, contentType)
+	if err != nil {
+		return
+	}
+	playing := p.files[p.playing]
+	p.touch(key)
+	if p.playing != "" {
+		p.touch(p.playing) // the playing song stays the newest for eviction
+	}
+	p.evict()
+	go f.prefetchWhenReady(playing)
+}
+
+func (p *Proxy) fileLocked(key, remote, contentType string) (*file, error) {
 	if p.closed {
-		return "", errors.New("addonstream: closed")
+		return nil, errors.New("addonstream: closed")
 	}
 	f := p.files[key]
 	if f != nil && f.failed() {
@@ -138,29 +182,23 @@ func (p *Proxy) Open(key, remote, contentType string) (string, error) {
 		delete(p.files, key)
 		f = nil
 	}
-	if f == nil {
-		path := filepath.Join(p.dir, strconv.Itoa(len(p.order))+"-"+safeName(key))
-		temp, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
-		if err != nil {
-			return "", err
-		}
-		f = newFile(p, key, remote, contentType, path, temp)
-		p.files[key] = f
-	} else {
+	if f != nil {
 		f.setRemote(remote)
+		return f, nil
 	}
-	// Only the songs being played keep downloading: a song left behind by a
-	// skip would otherwise share the add-on's bandwidth with the new one and
-	// slow its start. A parked song resumes if it is played again.
-	for k, other := range p.files {
-		if k != key {
-			other.parkIfIdle()
-		}
+	p.seq++
+	path := filepath.Join(p.dir, strconv.Itoa(p.seq)+"-"+safeName(key))
+	temp, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
 	}
-	f.resume()
-	p.touch(key)
-	p.evict()
-	return fmt.Sprintf("http://%s/%s/%s", p.ln.Addr(), p.token, safeName(key)), nil
+	f = newFile(p, key, remote, contentType, path, temp)
+	p.files[key] = f
+	return f, nil
+}
+
+func (p *Proxy) addressLocked(key string) string {
+	return fmt.Sprintf("http://%s/%s/%s", p.ln.Addr(), p.token, safeName(key))
 }
 
 // Failed reports whether the add-on recently failed to deliver key, so the
@@ -194,14 +232,11 @@ func (p *Proxy) Close() {
 	_ = os.RemoveAll(p.dir)
 }
 
-// current is the key of the song opened last.
+// current is the key of the song being played.
 func (p *Proxy) current() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.order) == 0 {
-		return ""
-	}
-	return p.order[len(p.order)-1]
+	return p.playing
 }
 
 func (p *Proxy) touch(key string) {
@@ -292,24 +327,26 @@ type file struct {
 	remote   string
 	size     int64 // -1 until the add-on says
 	have     []bool
-	head     int64 // next byte the main download writes
-	fetching map[int]bool
-	err      error // the download gave up
-	done     bool  // closed by the proxy
+	inflight map[int]bool // blocks being fetched
+	want     int64        // where the player is reading
+	limit    int64        // fetch no further than this; -1 for the whole file
+	active   bool         // fetching is allowed (not parked)
+	workers  int          // pieces being fetched
+	noRanges bool         // the add-on ignores Range: one stream to the end
+	progress time.Time    // when a byte last arrived
+	readers  int          // player requests being served
+	err      error        // the download gave up
+	done     bool         // closed by the proxy
 	ctx      context.Context
 	cancel   context.CancelFunc
-
-	readers   int                // ffmpeg requests being served
-	running   bool               // the main download is going
-	parkMain  context.CancelFunc // stops the main download
-	tailAsked bool               // the end of the file was fetched or asked for
 }
 
 func newFile(p *Proxy, key, remote, contentType, path string, data *os.File) *file {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &file{
 		proxy: p, key: key, path: path, data: data, contentType: contentType,
-		remote: remote, size: -1, fetching: map[int]bool{}, ctx: ctx, cancel: cancel,
+		remote: remote, size: -1, inflight: map[int]bool{}, limit: -1,
+		progress: time.Now(), ctx: ctx, cancel: cancel,
 	}
 	f.cond = sync.NewCond(&f.mu)
 	return f
@@ -343,7 +380,68 @@ func (f *file) close() {
 	_ = os.Remove(f.path)
 }
 
-// setSize records the file size the first time the add-on reports it.
+// play lets the whole song download.
+func (f *file) play() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.limit, f.active = -1, true
+	if f.err == nil {
+		f.progress = time.Now()
+	}
+	f.scheduleLocked()
+}
+
+// parkIfIdle stops fetching new pieces of a song nothing is playing.
+func (f *file) parkIfIdle() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readers == 0 {
+		f.active = false
+	}
+}
+
+// prefetchWhenReady fetches the start of the song once the playing song has
+// prefetchAfter in, so the two do not compete for the add-on's bandwidth.
+func (f *file) prefetchWhenReady(playing *file) {
+	deadline := time.Now().Add(60 * time.Second)
+	for playing != nil && time.Now().Before(deadline) {
+		if playing.downloaded() >= prefetchAfter || playing.finished() {
+			break
+		}
+		select {
+		case <-f.ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.active || f.done {
+		return // it started playing meanwhile
+	}
+	f.limit, f.active = prefetchBytes, true
+	f.scheduleLocked()
+}
+
+func (f *file) downloaded() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	for i, ok := range f.have {
+		if ok {
+			n += f.blockEnd(i) - int64(i)*blockSize
+		}
+	}
+	return n
+}
+
+func (f *file) finished() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err != nil || f.done || f.completeLocked()
+}
+
+// setSizeLocked records the file size the first time the add-on reports it.
 func (f *file) setSizeLocked(size int64) {
 	if f.size >= 0 || size <= 0 {
 		return
@@ -351,44 +449,6 @@ func (f *file) setSizeLocked(size int64) {
 	f.size = size
 	f.have = make([]bool, int((size+blockSize-1)/blockSize))
 	f.cond.Broadcast()
-}
-
-// askTailLocked fetches the end of the file, which ffmpeg probes when it
-// starts part-way through a FLAC. It waits until the start of the song is
-// in, so it does not compete with it, unless ffmpeg asks for the end first.
-func (f *file) askTailLocked() {
-	if f.tailAsked || f.size < 0 {
-		return
-	}
-	f.tailAsked = true
-	if run := f.reserveLocked(max(f.size-tailBytes, 0) / blockSize * blockSize); run != nil {
-		go run()
-	}
-}
-
-// resume starts the main download unless it is going, done or failed.
-func (f *file) resume() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.resumeLocked()
-}
-
-func (f *file) resumeLocked() {
-	if f.running || f.done || f.err != nil || f.completeLocked() {
-		return
-	}
-	ctx, park := context.WithCancel(f.ctx)
-	f.running, f.parkMain = true, park
-	go f.download(ctx)
-}
-
-// parkIfIdle stops the main download of a song nothing is playing.
-func (f *file) parkIfIdle() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.readers == 0 && f.running && f.parkMain != nil {
-		f.parkMain()
-	}
 }
 
 func (f *file) blockEnd(i int) int64 { return min(int64(i+1)*blockSize, f.size) }
@@ -405,128 +465,138 @@ func (f *file) completeLocked() bool {
 	return true
 }
 
-// firstMissingLocked is the start of the first missing block at or after
-// the block holding from.
-func (f *file) firstMissingLocked(from int64) int64 {
+// scheduleLocked starts fetching pieces until parallel are in flight: the
+// piece the player needs next first, then onwards to the end (or the
+// prefetch limit), then any gaps left before.
+func (f *file) scheduleLocked() {
+	if !f.active || f.done || f.err != nil {
+		return
+	}
 	if f.size < 0 {
-		return from
-	}
-	for i := int(from / blockSize); i < len(f.have); i++ {
-		if !f.have[i] {
-			return int64(i) * blockSize // block-aligned, see stored
+		// The first request also tells the size.
+		if f.workers == 0 {
+			f.startLocked(0, firstPiece-1)
 		}
+		return
 	}
-	return f.size
+	if f.noRanges {
+		if f.workers == 0 && !f.completeLocked() {
+			f.startLocked(0, -1)
+		}
+		return
+	}
+	for f.workers < parallel {
+		first := f.nextMissingLocked(int(f.want / blockSize))
+		if first < 0 {
+			first = f.nextMissingLocked(0)
+		}
+		if first < 0 {
+			return
+		}
+		from := int64(first) * blockSize
+		if f.limit >= 0 && from >= f.limit {
+			return
+		}
+		size := int64(pieceSize)
+		if from < firstPiece {
+			size = firstPiece
+		}
+		to := min(from+size, f.size) - 1
+		// Stop at a block that is here or on its way.
+		for i := first + 1; int64(i)*blockSize <= to; i++ {
+			if f.have[i] || f.inflight[i] {
+				to = int64(i)*blockSize - 1
+				break
+			}
+		}
+		f.startLocked(from, to)
+	}
 }
 
-// download fetches the file from the start, then fills any gaps, retrying
-// errors until it has made no progress for giveUpAfter. ctx ends when the
-// song is parked or closed.
-func (f *file) download(ctx context.Context) {
+// nextMissingLocked is the first block from start on that is neither here
+// nor being fetched, or -1.
+func (f *file) nextMissingLocked(start int) int {
+	for i := max(start, 0); i < len(f.have); i++ {
+		if !f.have[i] && !f.inflight[i] {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *file) startLocked(from, to int64) {
+	first, last := int(from/blockSize), -1
+	if to >= 0 {
+		last = int(to / blockSize)
+	}
+	for i := first; f.size >= 0 && i < len(f.have) && (last < 0 || i <= last); i++ {
+		f.inflight[i] = true
+	}
+	f.workers++
+	go f.fetchPiece(from, to)
+}
+
+// fetchPiece fetches [from, to] (to < 0: to the end), retrying on its own.
+func (f *file) fetchPiece(from, to int64) {
 	defer func() {
 		f.mu.Lock()
-		f.running = false
+		f.workers--
+		for i := int(from / blockSize); f.size >= 0 && i < len(f.have) && (to < 0 || int64(i)*blockSize <= to); i++ {
+			delete(f.inflight, i)
+		}
+		f.scheduleLocked()
 		f.cond.Broadcast()
 		f.mu.Unlock()
 	}()
-	lastProgress := time.Now()
-	backoff := 500 * time.Millisecond
-	for {
+	backoff := 300 * time.Millisecond
+	for f.ctx.Err() == nil {
 		f.mu.Lock()
-		if f.done || ctx.Err() != nil || f.completeLocked() {
-			f.mu.Unlock()
-			return
-		}
-		from := f.firstMissingLocked(f.head)
-		if f.size >= 0 && from >= f.size {
-			from = f.firstMissingLocked(0) // fill gaps left behind
-		}
-		f.head = from
 		remote := f.remote
 		f.mu.Unlock()
-
-		written, err := f.fetch(ctx, remote, from, -1, true)
-		if written > 0 {
-			lastProgress = time.Now()
-			backoff = 500 * time.Millisecond
+		n, err := f.fetch(f.ctx, remote, from, to)
+		if err == nil || f.ctx.Err() != nil {
+			return
 		}
-		if err == nil || ctx.Err() != nil {
-			continue
-		}
-		if time.Since(lastProgress) > giveUpAfter {
+		f.mu.Lock()
+		stalled := time.Since(f.progress) > giveUpAfter
+		f.mu.Unlock()
+		if stalled {
 			f.fail(err)
 			return
 		}
-		log.Printf("addonstream: %s at byte %d: %v; retrying in %s", f.key, from+written, err, backoff)
+		if to >= 0 && from+n > to {
+			return
+		}
+		log.Printf("addonstream: %s bytes %d-%d: %v; retrying in %s", f.key, from+n, to, err, backoff)
+		from = (from + n) / blockSize * blockSize // resume on a block boundary
 		select {
-		case <-ctx.Done():
+		case <-f.ctx.Done():
 			return
 		case <-time.After(backoff):
 		}
-		backoff = min(backoff*2, 8*time.Second)
+		backoff = min(backoff*2, 4*time.Second)
 	}
 }
 
 func (f *file) fail(err error) {
 	log.Printf("addonstream: giving up on %s: %v", f.key, err)
 	f.mu.Lock()
-	f.err = fmt.Errorf("%w: %v", ErrFailed, err)
+	if f.err == nil {
+		f.err = fmt.Errorf("%w: %v", ErrFailed, err)
+	}
 	f.cond.Broadcast()
 	f.mu.Unlock()
 	f.proxy.markFailed(f.key)
 }
 
-// reserveLocked marks the blocks from start as being fetched and returns the
-// work that fetches them, or nil when there is nothing to do.
-func (f *file) reserveLocked(start int64) func() {
-	if f.size < 0 || start >= f.size {
-		return nil
-	}
-	first := int(start / blockSize)
-	if f.have[first] || f.fetching[first] {
-		return nil
-	}
-	end := min(int64(first)*blockSize+onDemandBytes, f.size)
-	last := int((end - 1) / blockSize)
-	for i := first; i <= last; i++ {
-		f.fetching[i] = true
-	}
-	remote := f.remote
-	return func() {
-		defer func() {
-			f.mu.Lock()
-			for i := first; i <= last; i++ {
-				delete(f.fetching, i)
-			}
-			f.cond.Broadcast()
-			f.mu.Unlock()
-		}()
-		from := int64(first) * blockSize
-		for attempt := 0; attempt < 4 && f.ctx.Err() == nil; attempt++ {
-			n, err := f.fetch(f.ctx, remote, from, end-1, false)
-			if err == nil || from+n >= end {
-				return
-			}
-			from = (from + n) / blockSize * blockSize // resume on a block boundary
-			select {
-			case <-f.ctx.Done():
-				return
-			case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
-			}
-		}
-	}
-}
-
-// fetch downloads [from, to] (to < 0: to the end) and stores it. main marks
-// the main download, which moves the head as it goes.
-func (f *file) fetch(ctx context.Context, remote string, from, to int64, main bool) (int64, error) {
-	// A relay connection can go silent without closing, when its upstream
-	// stalls. Reading it would then wait forever and the song would stop, so
-	// a connection that sends nothing for silenceTimeout is dropped and the
-	// download resumes on a new one.
+// fetch downloads [from, to] (to < 0: to the end) and stores it.
+func (f *file) fetch(ctx context.Context, remote string, from, to int64) (int64, error) {
+	// A relay request can go silent without closing, when its upstream
+	// stalls; reading it would wait forever. A request that sends nothing
+	// for silenceTimeout is dropped and the piece retried.
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	silence := time.AfterFunc(silenceTimeout, func() { cancel(errSilent) })
+	silence := time.AfterFunc(f.proxy.silence, func() { cancel(errSilent) })
 	defer silence.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remote, nil)
 	if err != nil {
@@ -545,27 +615,33 @@ func (f *file) fetch(ctx context.Context, remote string, from, to int64, main bo
 		return 0, err
 	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusPartialContent:
-		if total := contentRangeTotal(resp.Header.Get("Content-Range")); total > 0 {
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		start, total := contentRange(resp.Header.Get("Content-Range"))
+		if start != from {
+			return 0, fmt.Errorf("the add-on answered byte %d for a request from %d", start, from)
+		}
+		if total > 0 {
 			f.mu.Lock()
 			f.setSizeLocked(total)
 			f.mu.Unlock()
 		}
-	case resp.StatusCode == http.StatusOK:
+	case http.StatusOK:
 		if from != 0 {
 			return 0, fmt.Errorf("the add-on ignored a range request (HTTP 200 for byte %d)", from)
 		}
+		f.mu.Lock()
+		f.noRanges = true
 		if resp.ContentLength > 0 {
-			f.mu.Lock()
 			f.setSizeLocked(resp.ContentLength)
-			f.mu.Unlock()
 		}
+		f.mu.Unlock()
+		to = -1
 	default:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	if ct := resp.Header.Get("Content-Type"); ct != "" && strings.HasPrefix(ct, "audio/") {
+	if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, "audio/") {
 		f.mu.Lock()
 		if f.contentType == "" || f.contentType == "application/octet-stream" {
 			f.contentType = ct
@@ -576,19 +652,26 @@ func (f *file) fetch(ctx context.Context, remote string, from, to int64, main bo
 	var written int64
 	pos := from
 	for {
-		n, readErr := resp.Body.Read(buf)
+		want := len(buf)
+		if to >= 0 {
+			want = int(min(int64(want), to-pos+1))
+			if want <= 0 {
+				return written, nil
+			}
+		}
+		n, readErr := resp.Body.Read(buf[:want])
 		if n > 0 {
-			silence.Reset(silenceTimeout)
+			silence.Reset(f.proxy.silence)
 			if _, err := f.data.WriteAt(buf[:n], pos); err != nil {
 				return written, err
 			}
-			f.stored(from, pos, int64(n), main)
+			f.stored(from, pos, int64(n))
 			pos += int64(n)
 			written += int64(n)
 		}
 		if readErr == io.EOF {
 			f.mu.Lock()
-			short := f.size >= 0 && to < 0 && pos < f.size
+			short := f.size >= 0 && pos < min(f.size, to+1) || to < 0 && f.size >= 0 && pos < f.size
 			f.mu.Unlock()
 			if short {
 				return written, io.ErrUnexpectedEOF
@@ -607,16 +690,11 @@ func (f *file) fetch(ctx context.Context, remote string, from, to int64, main bo
 // stored records that a fetch which began at origin (always a block
 // boundary) has now written [pos, pos+n). A block is here once a single
 // fetch has written all of it.
-func (f *file) stored(origin, pos, n int64, main bool) {
+func (f *file) stored(origin, pos, n int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	end := pos + n
-	if main {
-		f.head = end
-		if end >= tailAfter {
-			f.askTailLocked()
-		}
-	}
+	f.progress = time.Now()
 	if f.size >= 0 {
 		for i := int(max(origin, pos-blockSize) / blockSize); i < len(f.have) && f.blockEnd(i) <= end; i++ {
 			if int64(i)*blockSize >= origin {
@@ -627,8 +705,9 @@ func (f *file) stored(origin, pos, n int64, main bool) {
 	f.cond.Broadcast()
 }
 
-// waitFor blocks until [pos, pos+1) is here and returns how many bytes from
-// pos are available, or an error. Only a playing request moves the download.
+// waitFor blocks until the byte at pos is here and returns how many bytes
+// from pos are available, or an error. A playing request steers the
+// download to pos and keeps it going; a background copy only waits.
 func (f *file) waitFor(ctx context.Context, pos int64, playing bool) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -654,20 +733,12 @@ func (f *file) waitFor(ctx context.Context, pos int64, playing bool) (int64, err
 				}
 				return avail, nil
 			}
-			if !playing {
-				f.cond.Wait() // a copy waits for the player's download
-				continue
+		}
+		if playing {
+			if f.want != pos || !f.active || f.limit >= 0 {
+				f.want, f.active, f.limit = pos, true, -1
 			}
-			f.resumeLocked()
-			switch {
-			case pos >= f.size-tailBytes && !f.tailAsked:
-				f.askTailLocked()
-			case pos < f.head-blockSize, pos >= f.head+nearHead:
-				// A gap behind the download, or a seek far ahead of it.
-				if run := f.reserveLocked(pos); run != nil {
-					go run()
-				}
-			}
+			f.scheduleLocked()
 		}
 		f.cond.Wait()
 	}
@@ -689,7 +760,8 @@ func (f *file) serve(w http.ResponseWriter, r *http.Request) {
 	if playing {
 		f.mu.Lock()
 		f.readers++
-		f.resumeLocked()
+		f.active = true
+		f.scheduleLocked()
 		f.mu.Unlock()
 		defer func() {
 			current := f.proxy.current()
@@ -797,14 +869,18 @@ func parseRange(header string, size int64) (start, end int64, ranged, ok bool) {
 	return start, end, true, true
 }
 
-func contentRangeTotal(header string) int64 {
-	_, total, found := strings.Cut(header, "/")
-	if !found || total == "*" {
-		return 0
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(total), 10, 64)
+// contentRange reads "bytes a-b/total": the first byte and the total size
+// (0 when unknown).
+func contentRange(header string) (start, total int64) {
+	spec, _ := strings.CutPrefix(strings.TrimSpace(header), "bytes ")
+	span, size, found := strings.Cut(spec, "/")
+	a, _, _ := strings.Cut(span, "-")
+	start, err := strconv.ParseInt(strings.TrimSpace(a), 10, 64)
 	if err != nil {
-		return 0
+		start = -1
 	}
-	return n
+	if found && size != "*" {
+		total, _ = strconv.ParseInt(strings.TrimSpace(size), 10, 64)
+	}
+	return start, total
 }

@@ -28,8 +28,9 @@ type fakeRelay struct {
 	// bytesPerSec limits throughput; 0 is unlimited.
 	bytesPerSec int
 	// hangFirst makes the first request go silent, without closing, after
-	// a third of its body.
-	hangFirst bool
+	// a third of its body; hangRequest does the same for the n-th request.
+	hangFirst   bool
+	hangRequest int64
 
 	requests atomic.Int64
 	mu       sync.Mutex
@@ -53,7 +54,7 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hangAfter := int64(-1)
-	if f.hangFirst && n == 1 {
+	if f.hangFirst && n == 1 || f.hangRequest > 0 && n == f.hangRequest {
 		hangAfter = (end - start + 1) / 3
 	}
 	dropAfter := int64(-1)
@@ -290,9 +291,7 @@ func headOf(p *Proxy, key string) int64 {
 	p.mu.Lock()
 	f := p.files[key]
 	p.mu.Unlock()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.head
+	return f.downloaded()
 }
 
 // readSome plays the start of a song: it reads n bytes, then hangs up, as
@@ -370,19 +369,21 @@ func TestTheEndWaitsForTheStartUnlessAskedFor(t *testing.T) {
 	p := newTestProxy(t)
 	local, _ := p.Open("song", server.URL, "")
 	readSome(t, local, 64<<10)
-	time.Sleep(500 * time.Millisecond) // about 0.5 MB in, under tailAfter
+	time.Sleep(500 * time.Millisecond)
 	for _, r := range relay.rangesSeen() {
-		if r != "bytes=0-" {
-			t.Fatalf("requested %q while the start was still coming in; want only the start", r)
+		var from int
+		fmt.Sscanf(r, "bytes=%d-", &from)
+		if from >= size/2 {
+			t.Fatalf("requested %q while the start was still coming in", r)
 		}
 	}
-	// ffmpeg starting part-way asks for the end: it comes at once.
+	// ffmpeg starting part-way asks for the end: it comes next.
 	started := time.Now()
 	body, _ := get(t, local, fmt.Sprintf("bytes=%d-", size-4096))
 	if !bytes.Equal(body, relay.data[size-4096:]) {
 		t.Fatal("the end's bytes differ")
 	}
-	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+	if elapsed := time.Since(started); elapsed > 2500*time.Millisecond {
 		t.Errorf("the end took %v", elapsed)
 	}
 }
@@ -406,5 +407,79 @@ func TestASilentConnectionIsDroppedAndTheSongCarriesOn(t *testing.T) {
 	}
 	if relay.requests.Load() < 2 {
 		t.Error("the stuck connection was never replaced")
+	}
+}
+
+func TestSmallPiecesTwoAtATime(t *testing.T) {
+	relay := &fakeRelay{data: testData(5 << 20)}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	local, _ := p.Open("song", server.URL, "")
+	if body, _ := get(t, local, ""); !bytes.Equal(body, relay.data) {
+		t.Fatal("the file differs")
+	}
+	ranges := relay.rangesSeen()
+	if ranges[0] != fmt.Sprintf("bytes=0-%d", firstPiece-1) {
+		t.Errorf("first request %q, want a small first piece", ranges[0])
+	}
+	for _, r := range ranges {
+		var from, to int
+		if n, _ := fmt.Sscanf(r, "bytes=%d-%d", &from, &to); n != 2 || to-from+1 > pieceSize {
+			t.Errorf("request %q is not a bounded piece of at most %d bytes", r, pieceSize)
+		}
+	}
+}
+
+func TestOneStalledPieceDoesNotStopTheSong(t *testing.T) {
+	old := silenceTimeout
+	silenceTimeout = 400 * time.Millisecond
+	defer func() { silenceTimeout = old }()
+	// The second request goes silent; the rest answer normally.
+	relay := &fakeRelay{data: testData(4 << 20), hangRequest: 2}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	local, _ := p.Open("song", server.URL, "")
+	started := time.Now()
+	if body, _ := get(t, local, ""); !bytes.Equal(body, relay.data) {
+		t.Fatal("the file differs after a stalled piece")
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Errorf("a stalled piece held the song for %v", elapsed)
+	}
+}
+
+func TestPrefetchFetchesOnlyTheStartOfTheNextSong(t *testing.T) {
+	relay := &fakeRelay{data: testData(6 << 20)}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	now, _ := p.Open("now", server.URL+"/now", "")
+	readSome(t, now, 64<<10)
+	p.Prefetch("next", server.URL+"/next", "")
+	deadline := time.Now().Add(5 * time.Second)
+	for headOf(p, "next") < prefetchBytes && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	got := headOf(p, "next")
+	if got < prefetchBytes || got > prefetchBytes+pieceSize {
+		t.Fatalf("prefetched %d bytes of the next song, want about %d", got, prefetchBytes)
+	}
+	if p.current() != "now" {
+		t.Errorf("prefetching changed the playing song to %q", p.current())
+	}
+	// Playing it starts from what is there and fetches the rest.
+	started := time.Now()
+	next, _ := p.Open("next", server.URL+"/next", "")
+	if body, _ := get(t, next, "bytes=0-99999"); !bytes.Equal(body, relay.data[:100_000]) {
+		t.Fatal("the prefetched start differs")
+	}
+	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+		t.Errorf("the prefetched song took %v to start", elapsed)
+	}
+	if body, _ := get(t, next, ""); !bytes.Equal(body, relay.data) {
+		t.Fatal("the rest of the next song differs")
 	}
 }

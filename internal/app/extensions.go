@@ -107,32 +107,85 @@ func (a *app) extensionSource() extensionSource {
 	return extensionSource{addons: slices.Clone(a.settings.Addons), preferred: a.settings.PreferredAddonID}
 }
 
-// resolve asks the add-ons for item, the way the Android app does before
-// YouTube. Podcasts and items without a title or artist always use YouTube.
-func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (extensions.Stream, bool) {
-	if len(e.addons) == 0 || item.IsEpisode() {
-		return extensions.Stream{}, false
-	}
+// usable reports whether item can come from the add-ons at all.
+func (e extensionSource) usable(item youtube.MusicItem) bool {
+	return len(e.addons) > 0 && !item.IsEpisode() && strings.TrimSpace(item.Title) != "" && itemArtist(item) != ""
+}
+
+func itemArtist(item youtube.MusicItem) string {
 	artist := item.Artists
 	if artist == "" {
 		artist = item.Artist
 	}
-	artist = strings.ReplaceAll(artist, " - Topic", "")
-	if strings.TrimSpace(item.Title) == "" || strings.TrimSpace(artist) == "" {
+	return strings.TrimSpace(strings.ReplaceAll(artist, " - Topic", ""))
+}
+
+// addonLookups remembers which add-on stream answered for a song, so playing
+// it again, or the next song warmed up beforehand, skips the add-on search.
+var addonLookups = struct {
+	sync.Mutex
+	streams map[string]addonLookup
+}{streams: map[string]addonLookup{}}
+
+type addonLookup struct {
+	stream extensions.Stream
+	at     time.Time
+}
+
+const addonLookupTTL = 15 * time.Minute
+
+// lookup finds item on the add-ons, using a recent answer when there is one.
+func (e extensionSource) lookup(ctx context.Context, item youtube.MusicItem) (extensions.Stream, bool) {
+	key := e.preferred + "/" + item.VideoID
+	addonLookups.Lock()
+	cached, ok := addonLookups.streams[key]
+	addonLookups.Unlock()
+	if ok && time.Since(cached.at) < addonLookupTTL {
+		return cached.stream, true
+	}
+	ctx, cancel := context.WithTimeout(ctx, addonBudget)
+	defer cancel()
+	stream, err := addonClient.Resolve(ctx, e.addons, e.preferred, item.Title, itemArtist(item), parseDuration(item.Duration))
+	if err != nil {
+		if !errors.Is(err, extensions.ErrNoMatch) {
+			log.Printf("playback: add-ons failed video_id=%s: %v", item.VideoID, err)
+		}
+		return extensions.Stream{}, false
+	}
+	addonLookups.Lock()
+	if len(addonLookups.streams) > 200 {
+		addonLookups.streams = map[string]addonLookup{}
+	}
+	addonLookups.streams[key] = addonLookup{stream, time.Now()}
+	addonLookups.Unlock()
+	return stream, true
+}
+
+// forgetLookup drops a remembered answer that stopped working.
+func forgetLookup(videoID string) {
+	addonLookups.Lock()
+	defer addonLookups.Unlock()
+	for key := range addonLookups.streams {
+		if strings.HasSuffix(key, "/"+videoID) {
+			delete(addonLookups.streams, key)
+		}
+	}
+}
+
+// resolve asks the add-ons for item, the way the Android app does before
+// YouTube, and returns a stream served by the local stream cache.
+func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (extensions.Stream, bool) {
+	if !e.usable(item) {
 		return extensions.Stream{}, false
 	}
 	proxy, proxyErr := addonStreams()
 	if proxyErr == nil && proxy.Failed(item.VideoID) {
 		log.Printf("playback: add-on could not deliver video_id=%s recently, using YouTube", item.VideoID)
+		forgetLookup(item.VideoID)
 		return extensions.Stream{}, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, addonBudget)
-	defer cancel()
-	stream, err := addonClient.Resolve(ctx, e.addons, e.preferred, item.Title, artist, parseDuration(item.Duration))
-	if err != nil {
-		if !errors.Is(err, extensions.ErrNoMatch) {
-			log.Printf("playback: add-ons failed video_id=%s: %v", item.VideoID, err)
-		}
+	stream, ok := e.lookup(ctx, item)
+	if !ok {
 		log.Printf("playback: no add-on stream video_id=%s, using YouTube", item.VideoID)
 		return extensions.Stream{}, false
 	}
@@ -148,6 +201,22 @@ func (e extensionSource) resolve(ctx context.Context, item youtube.MusicItem) (e
 	}
 	stream.URL = local
 	return stream, true
+}
+
+// prefetch looks up the next song and fetches the start of its add-on
+// stream while the current song plays, so it starts at once.
+func (e extensionSource) prefetch(ctx context.Context, item youtube.MusicItem) {
+	if !e.usable(item) {
+		return
+	}
+	proxy, err := addonStreams()
+	if err != nil || proxy.Failed(item.VideoID) {
+		return
+	}
+	if stream, ok := e.lookup(ctx, item); ok {
+		log.Printf("playback: warming add-on stream for next video_id=%s", item.VideoID)
+		proxy.Prefetch(item.VideoID, stream.URL, addonContentType(stream.Format))
+	}
 }
 
 func (a *app) extensionsCards(c *ui.Context) {

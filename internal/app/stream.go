@@ -395,6 +395,17 @@ func (a *app) warmNext() {
 		return
 	}
 	cache := a.currentAudioCache()
+	if addons := a.extensionSource(); addons.usable(next) {
+		// Warm the add-on stream instead of YouTube's: fetching YouTube's
+		// audio into the song cache would compete with the add-on download,
+		// and the next song would then play that copy, not the lossless one.
+		a.run(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), addonBudget)
+			defer cancel()
+			addons.prefetch(ctx, next)
+		})
+		return
+	}
 	a.run(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), audio.ResolveTimeout)
 		defer cancel()
