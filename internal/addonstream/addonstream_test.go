@@ -31,6 +31,11 @@ type fakeRelay struct {
 	// a third of its body; hangRequest does the same for the n-th request.
 	hangFirst   bool
 	hangRequest int64
+	// slowStart delays the answer to the given request numbers, as the
+	// relay does when its upstream is slow to start a range; slowAll delays
+	// every request.
+	slowStart map[int64]time.Duration
+	slowAll   time.Duration
 
 	requests atomic.Int64
 	mu       sync.Mutex
@@ -42,7 +47,7 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.ranges = append(f.ranges, r.Header.Get("Range"))
 	f.mu.Unlock()
-	time.Sleep(f.firstByte)
+	time.Sleep(f.firstByte + f.slowAll + f.slowStart[n])
 	size := int64(len(f.data))
 	start, end, ranged, ok := parseRange(r.Header.Get("Range"), size)
 	if !ok {
@@ -481,5 +486,44 @@ func TestPrefetchFetchesOnlyTheStartOfTheNextSong(t *testing.T) {
 	}
 	if body, _ := get(t, next, ""); !bytes.Equal(body, relay.data) {
 		t.Fatal("the rest of the next song differs")
+	}
+}
+
+func TestASlowPieceIsRacedNotAbandoned(t *testing.T) {
+	old := silenceTimeout
+	silenceTimeout = 600 * time.Millisecond // hedge after 400 ms, give up after 1.5 s
+	defer func() { silenceTimeout = old }()
+	// The second request (the second piece) takes 3 s to start, far beyond
+	// the hedge: a racing request should fetch it in the meantime.
+	relay := &fakeRelay{data: testData(5 << 20), slowStart: map[int64]time.Duration{2: 3 * time.Second}}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	local, _ := p.Open("song", server.URL, "")
+	started := time.Now()
+	if body, _ := get(t, local, ""); !bytes.Equal(body, relay.data) {
+		t.Fatal("the file differs")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Errorf("a slow-starting piece held the song for %v; the racing request should have fetched it", elapsed)
+	}
+}
+
+func TestASlowButWorkingAddonIsNotCancelledIntoAStall(t *testing.T) {
+	old := silenceTimeout
+	silenceTimeout = 600 * time.Millisecond // hedge after 400 ms, give up after 1.5 s
+	defer func() { silenceTimeout = old }()
+	// Every request takes 1 s to start: slower than the hedge, within the
+	// first-byte allowance. Cancelling at the hedge would never finish.
+	relay := &fakeRelay{data: testData(5 << 20), slowAll: time.Second}
+	server := httptest.NewServer(relay)
+	defer server.Close()
+	p := newTestProxy(t)
+	local, _ := p.Open("song", server.URL, "")
+	if body, _ := get(t, local, ""); !bytes.Equal(body, relay.data) {
+		t.Fatal("the file differs")
+	}
+	if p.Failed("song") {
+		t.Error("a slow but working add-on was marked failed")
 	}
 }

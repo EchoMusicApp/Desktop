@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,16 +43,17 @@ const (
 	// firstPiece is the first request's size: small, so the relay answers
 	// it quickly and the song can start.
 	firstPiece = 256 << 10
-	// pieceSize is the size of every later request. Short requests keep a
-	// stall from holding up more than one piece.
-	pieceSize = 1 << 20
+	// pieceSize is the size of every later request. Bounded requests keep
+	// a stall from holding up more than one piece, and 2 MB keeps the
+	// number of requests, each with its own slow start at the relay, low.
+	pieceSize = 2 << 20
 	// parallel is how many pieces are fetched at once. Each relay request
 	// opens several upstream connections, so two is enough without
 	// crowding the upstream.
 	parallel = 2
 	// prefetchBytes of the next song are fetched while the current plays,
 	// once prefetchAfter of the current song is in.
-	prefetchBytes = 2 << 20
+	prefetchBytes = 4 << 20
 	prefetchAfter = 4 << 20
 	// keepFiles is how many songs stay downloaded: the playing one, the
 	// next, the previous and one more.
@@ -63,10 +65,17 @@ const (
 	giveUpAfter = 20 * time.Second
 )
 
-// silenceTimeout drops a request that sends nothing for this long. The
-// relay's first byte takes 1-3 s, so 8 s means it is stuck. A variable for
-// tests.
-var silenceTimeout = 8 * time.Second
+// silenceTimeout drops a request that stops sending for this long part-way
+// through. Before its first byte a request gets firstByteFactor times as
+// long, because the relay often needs 8-20 s to reach its upstream for a
+// range and does then answer; a request still waiting after hedgeFactor of
+// it gets a second, racing request for the same piece. A variable for tests.
+var silenceTimeout = 12 * time.Second
+
+const (
+	firstByteFactor = 2.5     // 30 s before the first byte
+	hedgeFactor     = 2.0 / 3 // a racing request after 8 s
+)
 
 // errSilent ends a request that stopped sending.
 var errSilent = errors.New("the add-on stopped sending; retrying")
@@ -82,7 +91,9 @@ type Proxy struct {
 	srv    *http.Server
 	token  string
 
-	silence time.Duration // silenceTimeout when the proxy started
+	silence   time.Duration // silenceTimeout when the proxy started
+	firstByte time.Duration
+	hedge     time.Duration
 
 	mu      sync.Mutex
 	files   map[string]*file
@@ -117,8 +128,11 @@ func New(dir string, client *http.Client) (*Proxy, error) {
 	token := make([]byte, 12)
 	_, _ = rand.Read(token)
 	p := &Proxy{
-		client: client, dir: root, ln: ln, token: hex.EncodeToString(token), silence: silenceTimeout,
-		files: make(map[string]*file), failed: make(map[string]time.Time),
+		client: client, dir: root, ln: ln, token: hex.EncodeToString(token),
+		silence:   silenceTimeout,
+		firstByte: time.Duration(float64(silenceTimeout) * firstByteFactor),
+		hedge:     time.Duration(float64(silenceTimeout) * hedgeFactor),
+		files:     make(map[string]*file), failed: make(map[string]time.Time),
 	}
 	p.srv = &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = p.srv.Serve(ln) }()
@@ -553,7 +567,7 @@ func (f *file) fetchPiece(from, to int64) {
 		f.mu.Lock()
 		remote := f.remote
 		f.mu.Unlock()
-		n, err := f.fetch(f.ctx, remote, from, to)
+		n, err := f.fetchHedged(remote, from, to)
 		if err == nil || f.ctx.Err() != nil {
 			return
 		}
@@ -590,13 +604,60 @@ func (f *file) fail(err error) {
 }
 
 // fetch downloads [from, to] (to < 0: to the end) and stores it.
-func (f *file) fetch(ctx context.Context, remote string, from, to int64) (int64, error) {
+// fetchHedged fetches a piece and, if no byte has come after the hedge
+// delay, races a second request for the same piece instead of giving up on
+// the first: a slow relay request usually does answer, and cancelling it
+// only throws that work away. Both write the same bytes; the first to
+// finish wins and the other is cancelled.
+func (f *file) fetchHedged(remote string, from, to int64) (int64, error) {
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	type result struct {
+		n   int64
+		err error
+	}
+	results := make(chan result, 2)
+	var sawData atomic.Bool
+	run := func() {
+		n, err := f.fetch(ctx, remote, from, to, &sawData)
+		results <- result{n, err}
+	}
+	go run()
+	running := 1
+	hedge := time.NewTimer(f.proxy.hedge)
+	defer hedge.Stop()
+	if to < 0 {
+		hedge.Stop() // one stream to the end: nothing to race
+	}
+	var last result
+	for {
+		select {
+		case r := <-results:
+			running--
+			if r.err == nil {
+				return r.n, nil
+			}
+			last = r
+			if running == 0 {
+				return last.n, last.err
+			}
+		case <-hedge.C:
+			if !sawData.Load() && running == 1 {
+				log.Printf("addonstream: %s bytes %d-%d slow to start; racing a second request", f.key, from, to)
+				running++
+				go run()
+			}
+		}
+	}
+}
+
+func (f *file) fetch(ctx context.Context, remote string, from, to int64, sawData *atomic.Bool) (int64, error) {
 	// A relay request can go silent without closing, when its upstream
 	// stalls; reading it would wait forever. A request that sends nothing
 	// for silenceTimeout is dropped and the piece retried.
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	silence := time.AfterFunc(f.proxy.silence, func() { cancel(errSilent) })
+	silence := time.AfterFunc(f.proxy.firstByte, func() { cancel(errSilent) })
 	defer silence.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remote, nil)
 	if err != nil {
@@ -662,6 +723,9 @@ func (f *file) fetch(ctx context.Context, remote string, from, to int64) (int64,
 		n, readErr := resp.Body.Read(buf[:want])
 		if n > 0 {
 			silence.Reset(f.proxy.silence)
+			if sawData != nil {
+				sawData.Store(true)
+			}
 			if _, err := f.data.WriteAt(buf[:n], pos); err != nil {
 				return written, err
 			}
