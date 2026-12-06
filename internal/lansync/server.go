@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -200,10 +202,56 @@ func (m *Manager) Port() int {
 	return m.port
 }
 
+func (m *Manager) LocalIPv4() string {
+	if ip := primaryLocalIPv4(); ip != nil {
+		return ip.String()
+	}
+	return ""
+}
+
 const (
 	preferredDesktopPort = 45871
-	preferredAndroidPort = 45870
+	PreferredAndroidPort = 45870
+	preferredAndroidPort = PreferredAndroidPort
 )
+
+// ResolvePairStartPeer resolves the authoritative Peer for an incoming PairStart request,
+// filling missing metadata/port from discovered peers before applying platform port defaults.
+func ResolvePairStartPeer(req PairStartPayload, discovered []Peer) Peer {
+	peer := Peer{
+		ID:       req.DeviceID,
+		Name:     req.DeviceName,
+		Platform: req.Platform,
+		Host:     req.Host,
+		Port:     req.Port,
+	}
+	for _, p := range discovered {
+		if p.ID != req.DeviceID {
+			continue
+		}
+		if peer.Name == "" {
+			peer.Name = p.Name
+		}
+		if peer.Platform == "" || peer.Platform == "unknown" {
+			peer.Platform = p.Platform
+		}
+		if peer.Host == "" {
+			peer.Host = p.Host
+		}
+		if peer.Port <= 0 {
+			peer.Port = p.Port
+		}
+		break
+	}
+	if peer.Port <= 0 {
+		if strings.EqualFold(peer.Platform, "desktop") {
+			peer.Port = preferredDesktopPort
+		} else {
+			peer.Port = PreferredAndroidPort
+		}
+	}
+	return peer
+}
 
 func (m *Manager) Start(parent context.Context) error {
 	m.mu.Lock()
@@ -271,12 +319,19 @@ func findADBPath() string {
 	if p, err := exec.LookPath("adb"); err == nil {
 		return p
 	}
-	candidates := []string{
-		"/opt/homebrew/bin/adb",
-		"/usr/local/bin/adb",
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates, home+"/Library/Android/sdk/platform-tools/adb")
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			candidates = append(candidates, filepath.Join(localApp, "Android", "Sdk", "platform-tools", "adb.exe"))
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates, filepath.Join(home, "AppData", "Local", "Android", "Sdk", "platform-tools", "adb.exe"))
+		}
+	} else {
+		candidates = append(candidates, "/opt/homebrew/bin/adb", "/usr/local/bin/adb")
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates, home+"/Library/Android/sdk/platform-tools/adb")
+		}
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
@@ -424,6 +479,15 @@ func (m *Manager) handlePairStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if host, _, splitErr := net.SplitHostPort(r.RemoteAddr); splitErr == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil && !ip4.IsUnspecified() {
+				payload.Host = ip4.String()
+			} else if ip.IsLoopback() {
+				payload.Host = "127.0.0.1"
+			}
+		}
+	}
 	m.handler.OnPairStart(payload)
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -542,7 +606,7 @@ func (m *Manager) SendSync(ctx context.Context, peer Peer, bundle SyncBundle) (S
 }
 
 func (m *Manager) postJSONWithFallback(ctx context.Context, peer Peer, path string, body any, out any) error {
-	pCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+	pCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	err := m.postJSON(pCtx, peer.BaseURL()+path, body, out)
 	cancel()
 	if err != nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
