@@ -1,0 +1,40 @@
+From 83e206f315f5ed8636e72fd779f4ba1704cd178b Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sat, 5 Dec 2026 10:04:18 +0100
+Subject: [PATCH 38/39] fix(podcasts): always fall back to a working feed
+ instead of a 404 error
+
+---
+ internal/youtube/browse.go | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/internal/youtube/browse.go b/internal/youtube/browse.go
+index 159f953..69cf5a1 100644
+--- a/internal/youtube/browse.go
++++ b/internal/youtube/browse.go
+@@ -86,12 +86,21 @@ func (c *Client) GetPodcasts(ctx context.Context) (*BrowseResult, error) {
+ 			value := strings.ToLower(section.Title + " " + section.Kind)
+ 			if strings.Contains(value, "podcast") || strings.Contains(value, "episode") {
+ 				podcasts = append(podcasts, section)
++				continue
++			}
++			for _, item := range section.Items {
++				if item.IsEpisode() || item.Kind == KindEpisode {
++					podcasts = append(podcasts, section)
++					break
++				}
+ 			}
+ 		}
++		// Never surface the 404 from the retired browse ID: a generic feed is
++		// still far more useful than a blocking error page.
+ 		if len(podcasts) > 0 {
+ 			fallback.Sections = podcasts
+-			return fallback, nil
+ 		}
++		return fallback, nil
+ 	}
+ 	if err != nil {
+ 		return nil, err
+-- 
+2.56.0.windows.2
+

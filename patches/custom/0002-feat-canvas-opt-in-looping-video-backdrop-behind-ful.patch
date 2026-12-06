@@ -1,7 +1,7 @@
 From f8a59dc67839f25f86c6fa68c72b99daa61ed6ed Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 27 Nov 2026 15:31:07 +0100
-Subject: [PATCH 02/36] feat(canvas): opt-in looping video backdrop behind
+Subject: [PATCH 02/39] feat(canvas): opt-in looping video backdrop behind
  full-screen player
 
 ---

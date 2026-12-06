@@ -1,0 +1,47 @@
+From 3d23789c35d552a5ee3af458dc7d41d0ba6426cd Mon Sep 17 00:00:00 2001
+From: Echo Desktop Port <port@localhost>
+Date: Sun, 6 Dec 2026 10:23:18 +0100
+Subject: [PATCH 39/39] fix(podcasts): build the page from search episodes when
+ the old tab returns 404
+
+---
+ internal/youtube/browse.go | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/internal/youtube/browse.go b/internal/youtube/browse.go
+index 69cf5a1..bda8170 100644
+--- a/internal/youtube/browse.go
++++ b/internal/youtube/browse.go
+@@ -73,9 +73,26 @@ func (c *Client) GetPodcasts(ctx context.Context) (*BrowseResult, error) {
+ 	if err == nil && len(result.Sections) > 0 {
+ 		return result, nil
+ 	}
+-	// YouTube sometimes answers the dedicated podcasts tab with an empty or
+-	// unreadable response. The home and library feeds still carry the podcast
+-	// shelves, so use those before giving up.
++	// The old FEmusic_podcasts tab is retired and now answers 404. Search is
++	// the only browsing endpoint that still returns podcast episodes, so build
++	// the page from it instead of showing a blocking error.
++	if search, searchErr := c.Search(ctx, "podcast", SearchOptions{Params: SearchVideosParams}); searchErr == nil {
++		var episodes []MusicItem
++		for _, item := range search.Items {
++			if item.IsEpisode() {
++				episodes = append(episodes, item)
++			}
++		}
++		if len(episodes) > 0 {
++			return &BrowseResult{
++				Title: "Podcasts",
++				Sections: []MusicSection{{
++					Title: "Podcast episodes", Kind: "podcast", Items: episodes,
++				}},
++			}, nil
++		}
++	}
++	// As a last resort, use the podcast shelves from the main feeds.
+ 	for _, browseID := range []string{"FEmusic_home", "FEmusic_library_landing"} {
+ 		fallback, fallbackErr := c.browse(ctx, browseID)
+ 		if fallbackErr != nil {
+-- 
+2.56.0.windows.2
+

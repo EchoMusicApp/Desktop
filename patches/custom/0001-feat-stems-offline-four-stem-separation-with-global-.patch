@@ -1,7 +1,7 @@
 From 4bc5615dc965fb7230d7ee5e91d6b01f9c420eab Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Fri, 27 Nov 2026 15:16:47 +0100
-Subject: [PATCH 01/36] feat(stems): offline four-stem separation with global
+Subject: [PATCH 01/39] feat(stems): offline four-stem separation with global
  playback and batch
 
 ---

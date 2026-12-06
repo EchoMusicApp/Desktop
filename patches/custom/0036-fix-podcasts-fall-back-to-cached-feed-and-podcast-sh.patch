@@ -1,7 +1,7 @@
 From b5885ddf5b94ee5c477464d7dc35d0d2b06184a8 Mon Sep 17 00:00:00 2001
 From: Echo Desktop Port <port@localhost>
 Date: Sat, 5 Dec 2026 09:51:15 +0100
-Subject: [PATCH 36/36] fix(podcasts): fall back to cached feed and podcast
+Subject: [PATCH 36/39] fix(podcasts): fall back to cached feed and podcast
  shelves on load errors
 
 ---
