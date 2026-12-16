@@ -131,46 +131,15 @@ func (a *app) gridSkeleton(c *ui.Context, tone ui.Color) {
 }
 
 func (a *app) detailSkeleton(c *ui.Context, r *route, tone ui.Color) {
-	artSize, gap := float32(220), float32(28)
-	if a.narrowHero() {
-		artSize, gap = 150, 20
-	}
-	artRadius := float32(m3.Medium)
-	if r.target == youtube.TargetArtist {
-		artRadius = m3.Full
-	}
 	isPodcast := r.target == youtube.TargetPodcast
-	ui.Column(c).Children(func() {
-		ui.Row(c).Padding(8, pageGutter, 28).Gap(gap).AlignItems(ui.Center).Children(func() {
-			skeletonBox(c, artSize, artSize, artRadius, tone)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(10).Children(func() {
-				skeletonBox(c, 76, 12, m3.Full, tone)
-				skeletonBox(c, 280, 32, m3.Small, tone)
-				skeletonBox(c, 180, 16, m3.Full, tone)
-				if isPodcast {
-					skeletonBox(c, 420, 14, m3.Full, tone)
-					skeletonBox(c, 360, 14, m3.Full, tone)
-				}
-				ui.Box(c).Height(6)
-				ui.Row(c).Gap(8).Children(func() {
-					if !isPodcast {
-						skeletonBox(c, 96, 40, m3.Full, tone)
-						skeletonBox(c, 110, 40, m3.Full, tone)
-					} else {
-						skeletonBox(c, 128, 40, m3.Full, tone)
-					}
-				})
-			})
-		})
-		ui.Column(c).Padding(0, pageGutter-8).Gap(4).Children(func() {
-			for i := 0; i < 6; i++ {
-				if isPodcast {
-					a.episodeRowSkeleton(c, tone)
-				} else {
-					a.trackRowSkeleton(c, false, tone)
-				}
+	ui.Column(c).Padding(8, pageGutter-8, 16, pageGutter-8).Gap(4).Children(func() {
+		for i := 0; i < 6; i++ {
+			if isPodcast {
+				a.episodeRowSkeleton(c, tone)
+			} else {
+				a.trackRowSkeleton(c, false, tone)
 			}
-		})
+		}
 	})
 }
 
