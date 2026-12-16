@@ -73,6 +73,7 @@ type app struct {
 	sleep         func(ctx context.Context, delay time.Duration) error
 	openURL       func(url string) error
 	keepRunning   func(reason string) func()
+	awakePlaying  func()
 	capture       func(event string, properties map[string]any) error
 	sendCrash     func(crash sentry.Crash) error
 	bundled       func(name string) bool
