@@ -814,13 +814,27 @@ type sharedAudio struct {
 
 var processAudio = &sharedAudio{open: openOto}
 
-func openOto() (device, error) {
-	ctx, ready, err := oto.NewContext(&oto.NewContextOptions{
+// deviceBufferSize is how much audio the sound device holds ready to play.
+//
+// Without it the driver picks: ALSA uses two 1024-frame periods, about 43 ms at 48 kHz, and
+// PulseAudio a similarly short stretch. A stall longer than that empties the device and is heard
+// as a click, which is what users report when the machine is busy opening tabs or waking up. A
+// quarter second costs that much latency on start and seek, which a music player can spend, and
+// rides out the stalls.
+const deviceBufferSize = 250 * time.Millisecond
+
+func otoContextOptions() *oto.NewContextOptions {
+	return &oto.NewContextOptions{
 		SampleRate:      sampleRate,
 		ChannelCount:    channelCount,
 		Format:          oto.FormatSignedInt16LE,
+		BufferSize:      deviceBufferSize,
 		ApplicationName: "Echo Music",
-	})
+	}
+}
+
+func openOto() (device, error) {
+	ctx, ready, err := oto.NewContext(otoContextOptions())
 	if err != nil {
 		return nil, err
 	}
