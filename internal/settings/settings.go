@@ -100,6 +100,9 @@ type Settings struct {
 	// FloatingLyricsFit is the type, text size and width the floating
 	// lyrics window's remembered size was fitted to.
 	FloatingLyricsFit string `json:"floatingLyricsFit,omitempty"`
+	// FullScreenLyricsTheme is how the full screen shows the lyrics: ""
+	// for the scrolling list, "constellation", "messages", "fisheye" or "code".
+	FullScreenLyricsTheme string `json:"fullScreenLyricsTheme,omitempty"`
 }
 
 type TrayMark string

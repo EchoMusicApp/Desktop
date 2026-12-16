@@ -404,6 +404,15 @@ func (a *app) lyricsPosition() time.Duration {
 	return max(a.effectivePosition()+a.nowPlaying.lyrics.offset, 0)
 }
 
+// playTarget names the device a seek goes to: the Echo Connect device
+// being controlled, or "" for this one.
+func (a *app) playTarget() string {
+	if peer, ok := a.activeLANPeer(); ok {
+		return peer.ID
+	}
+	return ""
+}
+
 func (a *app) attachLANControllerByID(peerID string) {
 	if peerID == "" {
 		return
