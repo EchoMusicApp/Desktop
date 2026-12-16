@@ -171,6 +171,7 @@ func (a *app) skipUnplayable(item youtube.MusicItem) {
 }
 
 func (a *app) startTrack(item youtube.MusicItem, automatic bool) {
+	a.holdAwakeForPlayback()
 	a.aiCheck.stop()
 	a.stream.stop()
 	startAt, changed := a.enterTrack(item, automatic)
@@ -518,6 +519,7 @@ func (a *app) advanceLocal() {
 }
 
 func (a *app) stopAtQueueEnd() {
+	a.releaseAwakeForPlayback()
 	a.aiCheck.stop()
 	a.stream.stop()
 	a.finishEpisodeProgress(false)
@@ -613,6 +615,7 @@ func (a *app) resumeLocal() {
 	if a.starting() || a.player.Playing() {
 		return
 	}
+	a.holdAwakeForPlayback()
 	if a.playErr != "" || !a.player.Active() || a.player.Ended() {
 		if a.current.VideoID != "" {
 			a.startLocal(a.current)
@@ -634,7 +637,28 @@ func (a *app) pause() {
 	a.pauseLocal()
 }
 
+
+// A machine that suspends under playback tears down the audio device, and the song then needs a
+// manual restart (#69). Playing holds a keep-running request, the same one downloads use, so the
+// system stays awake while music plays; the display may still sleep, which is what a music player
+// wants. Released on pause and at the end of the queue.
+func (a *app) holdAwakeForPlayback() {
+	if a.awakePlaying != nil || a.keepRunning == nil {
+		return
+	}
+	a.awakePlaying = a.keepRunning("Playing music")
+}
+
+func (a *app) releaseAwakeForPlayback() {
+	if a.awakePlaying == nil {
+		return
+	}
+	a.awakePlaying()
+	a.awakePlaying = nil
+}
+
 func (a *app) pauseLocal() {
+	a.releaseAwakeForPlayback()
 	a.player.Pause()
 	a.finishEpisodeProgress(false)
 	a.syncSystemMedia()
