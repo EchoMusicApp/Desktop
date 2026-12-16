@@ -198,19 +198,7 @@ func (h *appLANHandler) OnPeersChanged(peers []lansync.Peer) {
 
 func (h *appLANHandler) OnPairStart(req lansync.PairStartPayload) {
 	h.a.update(func() {
-		peer := lansync.Peer{
-			ID:       req.DeviceID,
-			Name:     req.DeviceName,
-			Platform: req.Platform,
-			Host:     req.Host,
-			Port:     req.Port,
-		}
-		for _, p := range h.a.lanPeers {
-			if p.ID == req.DeviceID {
-				peer = p
-				break
-			}
-		}
+		peer := lansync.ResolvePairStartPeer(req, h.a.lanPeers)
 		exp := time.Now().Add(60 * time.Second)
 		if req.ExpiresAtMs > 0 {
 			exp = time.UnixMilli(req.ExpiresAtMs)
@@ -222,6 +210,9 @@ func (h *appLANHandler) OnPairStart(req lansync.PairStartPayload) {
 		}
 		if h.a.desktop != nil {
 			h.a.desktop.bringToFront()
+			if !h.a.desktop.appActive() {
+				h.a.desktop.notifyPairRequest(peer.Name)
+			}
 		}
 		h.a.refresh()
 	})

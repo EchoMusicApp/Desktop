@@ -42,3 +42,21 @@ func joinMulticastGroup(conn *net.UDPConn, ifi *net.Interface, maddr *net.UDPAdd
 	})
 	return setErr
 }
+
+func setMulticastInterface(conn *net.UDPConn, ip net.IP) error {
+	ip4 := ip.To4()
+	if ip4 == nil || conn == nil {
+		return nil
+	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ifAddr [4]byte
+	copy(ifAddr[:], ip4)
+	var setErr error
+	_ = raw.Control(func(fd uintptr) {
+		setErr = syscall.SetsockoptInet4Addr(syscall.Handle(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_IF, ifAddr)
+	})
+	return setErr
+}
