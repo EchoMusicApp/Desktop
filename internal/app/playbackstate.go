@@ -86,6 +86,12 @@ func (a *app) restorePlayback(path string) {
 }
 
 func (a *app) playbackPosition() time.Duration {
+	if peer, ok := a.activeLANPeer(); ok {
+		if st, exists := a.lanRemoteStates[peer.ID]; exists {
+			return time.Duration(st.PositionMs) * time.Millisecond
+		}
+		return time.Duration(a.scrub * float64(time.Second))
+	}
 	switch {
 	case a.player.Active():
 		return a.player.Position()

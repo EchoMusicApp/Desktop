@@ -129,19 +129,24 @@ func browserImports() []browserImport {
 		{"Safari", func() []string { return []string{"safari"} }},
 		{"Firefox", firefoxBrowserSelectors},
 		{"Brave", func() []string { return chromiumBrowserSelectors("brave") }},
+		{"Brave Origin", func() []string { return chromiumBrowserSelectors("brave-origin") }},
 		{"Edge", func() []string { return chromiumBrowserSelectors("edge") }},
 		{"Zen", zenBrowserSelectors},
 	}
 }
 
 func chromiumBrowserSelectors(browser string) []string {
+	specID := browser
+	if browser == "brave-origin" {
+		specID = "brave"
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return []string{chromiumSpec(browser, sessionKeyring())}
+		return []string{chromiumSpec(specID, sessionKeyring())}
 	}
 	config := userConfigDir(home)
 	root := chromiumProfileRoot(browser, home, config, os.Getenv("LOCALAPPDATA"), runtime.GOOS)
-	return profileSelectors(chromiumSpec(browser, sessionKeyring()), chromiumProfiles(root), true)
+	return profileSelectors(chromiumSpec(specID, sessionKeyring()), chromiumProfiles(root), true)
 }
 
 func firefoxBrowserSelectors() []string {
@@ -181,24 +186,27 @@ func chromiumProfileRoot(browser, home, config, local, goos string) string {
 	switch goos {
 	case "linux":
 		path = map[string]string{
-			"chrome": filepath.Join(config, "google-chrome"),
-			"brave":  filepath.Join(config, "BraveSoftware", "Brave-Browser"),
-			"edge":   filepath.Join(config, "microsoft-edge"),
+			"chrome":       filepath.Join(config, "google-chrome"),
+			"brave":        filepath.Join(config, "BraveSoftware", "Brave-Browser"),
+			"brave-origin": filepath.Join(config, "BraveSoftware", "Brave-Browser-Origin"),
+			"edge":         filepath.Join(config, "microsoft-edge"),
 		}[browser]
 	case "darwin":
 		path = map[string]string{
-			"chrome": filepath.Join(home, "Library", "Application Support", "Google", "Chrome"),
-			"brave":  filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser"),
-			"edge":   filepath.Join(home, "Library", "Application Support", "Microsoft Edge"),
+			"chrome":       filepath.Join(home, "Library", "Application Support", "Google", "Chrome"),
+			"brave":        filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser"),
+			"brave-origin": filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser-Origin"),
+			"edge":         filepath.Join(home, "Library", "Application Support", "Microsoft Edge"),
 		}[browser]
 	case "windows":
 		if local == "" {
 			local = filepath.Join(home, "AppData", "Local")
 		}
 		path = map[string]string{
-			"chrome": filepath.Join(local, "Google", "Chrome", "User Data"),
-			"brave":  filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data"),
-			"edge":   filepath.Join(local, "Microsoft", "Edge", "User Data"),
+			"chrome":       filepath.Join(local, "Google", "Chrome", "User Data"),
+			"brave":        filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data"),
+			"brave-origin": filepath.Join(local, "BraveSoftware", "Brave-Browser-Origin", "User Data"),
+			"edge":         filepath.Join(local, "Microsoft", "Edge", "User Data"),
 		}[browser]
 	}
 	return path

@@ -426,6 +426,10 @@ func TestColourSourceSwitchesBetweenFixedArtworkAndMatugen(t *testing.T) {
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 900)
 	tt.Frame()
+	if err := tt.Click("Appearance"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if tt.HasText("Violet") || !tt.HasText("Palette") {
 		t.Fatal("the default artwork source should hide the colour swatches and show the palette picker")
 	}

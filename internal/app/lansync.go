@@ -436,6 +436,8 @@ func (a *app) syncUIFromRemotePeerState(st lansync.PeerState) {
 		item := trackDTOToMusicItem(*st.Current)
 		if a.current.VideoID != item.VideoID || a.current.Title != item.Title {
 			a.current = item
+			a.loadLyrics()
+			a.loadFullScreenLyrics(true)
 		}
 		if st.DurationMs > 0 {
 			a.total = time.Duration(st.DurationMs) * time.Millisecond

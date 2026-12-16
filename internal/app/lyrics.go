@@ -276,7 +276,7 @@ func (a *app) syncedLyrics(c *ui.Context, compact bool) {
 		follow, scroll = &l.mini, &a.nowPlaying.miniLyricsScroll
 	}
 	at := a.playbackPosition()
-	if a.player.Playing() {
+	if a.effectivePlaying() {
 		c.AnimationFrame()
 	}
 	now := lyrics.IndexAt(l.synced, at)

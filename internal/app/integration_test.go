@@ -1388,6 +1388,11 @@ func TestSettingsPersistAcrossRestarts(t *testing.T) {
 	a.saver.Path = path
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 900)
+	tt.Frame()
+	if err := tt.Click("Appearance"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("Dark"); err != nil {
 		t.Fatal(err)
 	}
@@ -1932,23 +1937,24 @@ func TestSignInWindowShowsTheFlatpakOverride(t *testing.T) {
 }
 
 func TestGoingBackRestoresWhereAPageWasScrolled(t *testing.T) {
-	a := newTestApp(t)
+	a := signedInApp(t)
 	a.settings.Dynamic = false
-	a.router.Push("/settings")
-	tt := ui.NewTester(a.view, 1000, 500)
+	tt := ui.NewTester(a.view, 1000, 240)
 	tt.Frame()
-	tt.Scroll(500, 300, 0, 1500)
+	tt.Frame()
+	tt.Scroll(500, 150, 0, 1500)
 	tt.Frame()
 	if a.page.scroll.Y == 0 {
-		t.Fatal("settings did not scroll")
+		t.Fatal("home did not scroll")
 	}
 	scrolledY := a.page.scroll.Y
+	homePath := a.router.Path()
 	a.navigate(routeStats)
 	tt.Frame()
 	a.router.Back()
 	tt.Frame()
-	if a.router.Path() != "/settings" || a.page.scroll.Y != scrolledY {
-		t.Fatalf("settings did not come back where it was left: scroll %.0f (want %.0f) at %q", a.page.scroll.Y, scrolledY, a.router.Path())
+	if a.router.Path() != homePath || a.page.scroll.Y != scrolledY {
+		t.Fatalf("home did not come back where it was left: scroll %.0f (want %.0f) at %q", a.page.scroll.Y, scrolledY, a.router.Path())
 	}
 }
 

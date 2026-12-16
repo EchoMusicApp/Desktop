@@ -1,0 +1,30 @@
+# Maintainer: EchoMusicApp <https://github.com/EchoMusicApp/Desktop>
+pkgname=echo-music
+pkgver=1.1.0
+pkgrel=1
+pkgdesc="Native desktop client for YouTube Music built in Go"
+arch=('x86_64' 'aarch64')
+url="https://github.com/EchoMusicApp/Desktop"
+license=('MIT')
+depends=('alsa-lib' 'gtk3' 'libayatana-appindicator' 'ffmpeg' 'yt-dlp')
+makedepends=('go')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "${srcdir}/Desktop-${pkgver}"
+  export CGO_CPPFLAGS="${CPPFLAGS}"
+  export CGO_CFLAGS="${CFLAGS}"
+  export CGO_CXXFLAGS="${CXXFLAGS}"
+  export CGO_LDFLAGS="${LDFLAGS}"
+  export GOFLAGS="-buildmode=pie -trimpath -mod=readonly -modcacherw"
+  go build -ldflags="-s -w -X main.version=${pkgver}" -o echo-music .
+}
+
+package() {
+  cd "${srcdir}/Desktop-${pkgver}"
+  install -Dm755 echo-music "${pkgdir}/usr/bin/echo-music"
+  if [[ -f resources/icon.png ]]; then
+    install -Dm644 resources/icon.png "${pkgdir}/usr/share/pixmaps/echo-music.png"
+  fi
+}

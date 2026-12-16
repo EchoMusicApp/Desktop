@@ -288,6 +288,12 @@ func browserTable() []browserSpec {
 			winPaths:  []string{filepath.Join("BraveSoftware", "Brave-Browser", "Application", "brave.exe")},
 		},
 		{
+			kind:     "brave-origin",
+			commands: []string{"brave-origin", "brave-browser-origin"},
+			macApp:   "Brave Browser Origin",
+			winPaths: []string{filepath.Join("BraveSoftware", "Brave-Browser-Origin", "Application", "brave.exe")},
+		},
+		{
 			kind:      "vivaldi",
 			commands:  []string{"vivaldi", "vivaldi-stable"},
 			flatpakID: "com.vivaldi.Vivaldi",

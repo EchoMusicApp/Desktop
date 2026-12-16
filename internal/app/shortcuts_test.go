@@ -58,6 +58,10 @@ func TestRecordingANewShortcut(t *testing.T) {
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 5400)
 	tt.Frame()
+	if err := tt.Click("Desktop & Shortcuts"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	label := keymap.Binding{Cmd: true, Key: ui.KeyK}.Label(keymap.OS()) + " / " + keymap.Binding{Cmd: true, Key: ui.KeyF}.Label(keymap.OS())
 	if err := tt.Click(label); err != nil {
 		t.Fatal(err)
@@ -94,6 +98,10 @@ func TestRecordingANewShortcut(t *testing.T) {
 
 	a.router.Push("/settings")
 	tt.Frame()
+	if err := tt.Click("Desktop & Shortcuts"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("Reset all"); err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +114,10 @@ func TestEscapeCancelsRecording(t *testing.T) {
 	a := newTestApp(t)
 	a.router.Push("/settings")
 	tt := ui.NewTester(a.view, 1000, 5400)
+	tt.Frame()
+	if err := tt.Click("Desktop & Shortcuts"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	a.startRecording(keymap.Mute)
 	tt.Frame()
@@ -353,6 +365,10 @@ func TestSpacePlaysAndPausesAfterAClick(t *testing.T) {
 	}
 
 	a.router.Push("/settings")
+	tt.Frame()
+	if err := tt.Click("Playback & Sound"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if err := tt.Click("Equaliser on"); err != nil {
 		t.Fatal(err)
