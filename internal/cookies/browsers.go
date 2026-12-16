@@ -140,8 +140,11 @@ func chromiumBrowserSelectors(browser string) []string {
 		return []string{chromiumSpec(browser, sessionKeyring())}
 	}
 	config := userConfigDir(home)
-	root := chromiumProfileRoot(browser, home, config, os.Getenv("LOCALAPPDATA"), runtime.GOOS)
-	return profileSelectors(chromiumSpec(browser, sessionKeyring()), chromiumProfiles(root), true)
+	var profiles []string
+	for _, root := range chromiumProfileRoots(browser, home, config, os.Getenv("LOCALAPPDATA"), runtime.GOOS) {
+		profiles = append(profiles, chromiumProfiles(root)...)
+	}
+	return profileSelectors(chromiumSpec(browser, sessionKeyring()), profiles, true)
 }
 
 func firefoxBrowserSelectors() []string {
@@ -173,35 +176,50 @@ func profileSelectors(browser string, profiles []string, fallback bool) []string
 	return uniquePaths(selectors)
 }
 
-func chromiumProfileRoot(browser, home, config, local, goos string) string {
+func chromiumProfileRoots(browser, home, config, local, goos string) []string {
 	if config == "" && goos == "linux" {
 		config = filepath.Join(home, ".config")
 	}
-	var path string
 	switch goos {
 	case "linux":
-		path = map[string]string{
-			"chrome": filepath.Join(config, "google-chrome"),
-			"brave":  filepath.Join(config, "BraveSoftware", "Brave-Browser"),
-			"edge":   filepath.Join(config, "microsoft-edge"),
-		}[browser]
+		switch browser {
+		case "chrome":
+			return []string{filepath.Join(config, "google-chrome")}
+		case "brave":
+			// Brave Origin installs beside Brave Browser with its own profile directory. yt-dlp
+			// only knows the "brave" name, so both layouts are offered under it.
+			return []string{
+				filepath.Join(config, "BraveSoftware", "Brave-Browser"),
+				filepath.Join(config, "BraveSoftware", "Brave-Origin"),
+			}
+		case "edge":
+			return []string{filepath.Join(config, "microsoft-edge")}
+		}
 	case "darwin":
-		path = map[string]string{
-			"chrome": filepath.Join(home, "Library", "Application Support", "Google", "Chrome"),
-			"brave":  filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser"),
-			"edge":   filepath.Join(home, "Library", "Application Support", "Microsoft Edge"),
-		}[browser]
+		switch browser {
+		case "chrome":
+			return []string{filepath.Join(home, "Library", "Application Support", "Google", "Chrome")}
+		case "brave":
+			return []string{
+				filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser"),
+			}
+		case "edge":
+			return []string{filepath.Join(home, "Library", "Application Support", "Microsoft Edge")}
+		}
 	case "windows":
 		if local == "" {
 			local = filepath.Join(home, "AppData", "Local")
 		}
-		path = map[string]string{
-			"chrome": filepath.Join(local, "Google", "Chrome", "User Data"),
-			"brave":  filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data"),
-			"edge":   filepath.Join(local, "Microsoft", "Edge", "User Data"),
-		}[browser]
+		switch browser {
+		case "chrome":
+			return []string{filepath.Join(local, "Google", "Chrome", "User Data")}
+		case "brave":
+			return []string{filepath.Join(local, "BraveSoftware", "Brave-Browser", "User Data")}
+		case "edge":
+			return []string{filepath.Join(local, "Microsoft", "Edge", "User Data")}
+		}
 	}
-	return path
+	return nil
 }
 
 func firefoxProfileRoots(home, config, goos string) []string {
