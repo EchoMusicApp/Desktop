@@ -16,7 +16,7 @@ import (
 func (a *app) lastFMCard(c *ui.Context) {
 	s := &a.scrobble
 	sc := m3.Of(c).Scheme
-	a.settingsCard(c, "Last.fm", m3.IconMusicNote, func() {
+	a.settingsCard(c, "Last.fm", m3.IconLastFM, func() {
 		switch {
 		case !s.client.Configured() || s.editingKeys:
 			a.lastFMCredentialsForm(c)

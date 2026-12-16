@@ -3,7 +3,9 @@ package app
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,6 +37,7 @@ type lyricsState struct {
 	synced  []lyrics.Line
 	footer  string
 	err     string
+	offset  time.Duration
 	lyricsFollow
 	mini    lyricsFollow
 	explain bool
@@ -54,7 +57,7 @@ func (a *app) loadLyrics() {
 		return
 	}
 	if again := l.videoID == id; !again {
-		l.text, l.footer, l.err, l.synced = "", "", "", nil
+		l.text, l.footer, l.err, l.synced, l.offset = "", "", "", nil, 0
 		l.lyricsFollow.reset(&a.nowPlaying.lyricsScroll)
 		l.mini.reset(&a.nowPlaying.miniLyricsScroll)
 	}
@@ -124,7 +127,18 @@ func findLyrics(ctx context.Context, lookup lyrics.Source, client *youtube.Clien
 		total = parseDuration(item.Duration)
 	}
 	if lookup != nil {
-		got, err := lookup(ctx, lyrics.Query{Title: item.Title, Artist: item.Artist, Album: item.Album, Duration: total})
+		queryTitle := item.Title
+		if item.IsWide() {
+			if cleaned := cleanLyricsTitle(item.Title); cleaned != "" {
+				queryTitle = cleaned
+			}
+		}
+		got, err := lookup(ctx, lyrics.Query{Title: queryTitle, Artist: item.Artist, Album: item.Album, Duration: total})
+		if (err != nil || (len(got.Synced) == 0 && got.Plain == "")) && queryTitle != item.Title {
+			if fallback, fbErr := lookup(ctx, lyrics.Query{Title: item.Title, Artist: item.Artist, Album: item.Album, Duration: total}); fbErr == nil && (len(fallback.Synced) > 0 || fallback.Plain != "") {
+				got, err = fallback, nil
+			}
+		}
 		source := "Source: " + cmp.Or(got.Source, "Better Lyrics")
 		switch {
 		case err != nil:
@@ -226,6 +240,34 @@ func (a *app) lyricsModes(c *ui.Context, synced bool) {
 			}
 			a.saveSettings()
 		}
+		if synced {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				if m3.IconButton(c, m3.IconButtonSpec{
+					Icon: m3.IconRemove, Label: "Delay lyrics by 0.5s", Key: "lyrics-offset-minus",
+				}).Clicked() {
+					l.offset -= 500 * time.Millisecond
+					l.followed, l.mini.followed = -1, -1
+				}
+				label := "0.0s"
+				if l.offset != 0 {
+					label = fmt.Sprintf("%+.1fs", l.offset.Seconds())
+				}
+				if ui.ButtonBase(c.Key("lyrics-offset-reset")).Padding(2, 6).Radius(m3.Full).
+					Tooltip("Reset lyrics sync offset").Label("Reset lyrics sync offset").
+					Children(func() {
+						m3.Text(c, m3.LabelSmall, label).TextColor(sc.OnSurfaceVariant)
+					}).Clicked() && l.offset != 0 {
+					l.offset = 0
+					l.followed, l.mini.followed = -1, -1
+				}
+				if m3.IconButton(c, m3.IconButtonSpec{
+					Icon: m3.IconAdd, Label: "Advance lyrics by 0.5s", Key: "lyrics-offset-plus",
+				}).Clicked() {
+					l.offset += 500 * time.Millisecond
+					l.followed, l.mini.followed = -1, -1
+				}
+			})
+		}
 		ui.Box(c).Grow(1)
 		if l.footer != "" {
 			if m3.IconButton(c, m3.IconButtonSpec{
@@ -275,7 +317,7 @@ func (a *app) syncedLyrics(c *ui.Context, compact bool) {
 	if compact {
 		follow, scroll = &l.mini, &a.nowPlaying.miniLyricsScroll
 	}
-	at := a.playbackPosition()
+	at := max(a.playbackPosition()+l.offset, 0)
 	if a.effectivePlaying() {
 		c.AnimationFrame()
 	}
@@ -437,4 +479,11 @@ func (a *app) lyricLine(c *ui.Context, line lyrics.Line, at time.Duration, i, no
 			}
 		}
 	}
+}
+
+var videoTitleNoiseRe = regexp.MustCompile(`(?i)\s*[\(\[](?:official\s+)?(?:music\s+|lyrical\s+|lyric\s+|full\s+|4k\s+|hd\s+)?(?:video|audio|mv|visualizer|teaser)[\)\]]|\s*\|.*$`)
+
+func cleanLyricsTitle(title string) string {
+	cleaned := videoTitleNoiseRe.ReplaceAllString(title, "")
+	return strings.TrimSpace(cleaned)
 }

@@ -177,7 +177,7 @@ func (a *app) captureKey(action keymap.Action, ev ui.InputEvent) bool {
 func (a *app) keyboardCard(c *ui.Context) {
 	sc := m3.Of(c).Scheme
 	keys := a.keyMap()
-	a.settingsCard(c, "Keyboard", m3.IconLyrics, func() {
+	a.settingsCard(c, "Keyboard", m3.IconKeyboard, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Shortcuts", "Choose a shortcut to change it. Hold "+keymap.CmdLabel(keymap.OS())+" anywhere to see the key over each button.").Grow(1)
 			if m3.Button(c, m3.ButtonSpec{Label: "Reset all", Kind: m3.Outlined, Size: m3.Small40, Key: "shortcuts-reset"}).Clicked() {

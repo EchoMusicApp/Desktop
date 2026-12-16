@@ -250,7 +250,7 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 		return
 	}
 	if len(l.synced) > 0 {
-		at := a.playbackPosition()
+		at := max(a.playbackPosition()+l.offset, 0)
 		if a.effectivePlaying() {
 			c.AnimationFrame()
 		}

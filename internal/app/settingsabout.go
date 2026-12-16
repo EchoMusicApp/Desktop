@@ -156,7 +156,7 @@ func (a *app) loadContributors() {
 func (a *app) contributorsCard(c *ui.Context) {
 	a.loadContributors()
 	sc := m3.Of(c).Scheme
-	a.settingsCard(c, "Contributors", m3.IconPerson, func() {
+	a.settingsCard(c, "Contributors", m3.IconGroup, func() {
 		m3.Text(c, m3.BodyMedium, "People who built and contributed to Echo Music Desktop on GitHub.").TextColor(sc.OnSurfaceVariant)
 		switch {
 		case a.contributorsLookup.busy():
@@ -350,7 +350,7 @@ const reportTimeout = 30 * time.Second
 
 func (a *app) reportCard(c *ui.Context) {
 	sc := m3.Of(c).Scheme
-	a.settingsCard(c, "Support", m3.IconError, func() {
+	a.settingsCard(c, "Support", m3.IconHelp, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Something not working?", "Open a new issue on GitHub with the Echo Music, system, yt-dlp and ffmpeg versions filled in. Nothing about your account or listening is included.").Grow(1)
 			spec := m3.ButtonSpec{Label: "Report a problem", Kind: m3.Tonal, Size: m3.Small40, Key: "report-problem"}

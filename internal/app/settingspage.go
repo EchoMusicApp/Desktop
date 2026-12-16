@@ -259,7 +259,7 @@ var settingsCategories = []settingsCategory{
 	{
 		title:    "AI Control",
 		subtitle: "Connect local AI assistants via Model Context Protocol (MCP) to control playback and queues.",
-		icon:     m3.IconAutoAwesome,
+		icon:     m3.IconSmartToy,
 		render: func(a *app, c *ui.Context) {
 			a.aiControlCard(c)
 		},
@@ -305,7 +305,7 @@ func (a *app) echoConnectCard(c *ui.Context) {
 }
 
 func (a *app) aiControlCard(c *ui.Context) {
-	a.settingsCard(c, "AI Control (MCP)", m3.IconAutoAwesome, func() {
+	a.settingsCard(c, "AI Control (MCP)", m3.IconSmartToy, func() {
 		a.mcpSetting(c)
 	})
 }
@@ -421,9 +421,7 @@ func (a *app) settingsCard(c *ui.Context, title string, icon *ui.SVG, build func
 		Border(1, sc.OutlineVariant.Alpha(0.24)).
 		Children(func() {
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(30, 30).Radius(m3.Small).Background(sc.PrimaryContainer.Alpha(0.5)).Center().Children(func() {
-					ui.Icon(c, icon).FontSize(17).TextColor(sc.Primary)
-				})
+				ui.Icon(c, icon).FontSize(20).TextColor(sc.Primary)
 				m3.EmphasizedText(c, m3.TitleMedium, title).TextColor(sc.OnSurface)
 			})
 			ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.1))
@@ -549,7 +547,7 @@ func (a *app) appearanceCard(c *ui.Context) {
 
 func (a *app) playbackCacheCard(c *ui.Context) {
 	sc := m3.Of(c).Scheme
-	a.settingsCard(c, "Playback cache", m3.IconFolder, func() {
+	a.settingsCard(c, "Playback cache", m3.IconStorage, func() {
 		ui.Column(c).Gap(12).Children(func() {
 			settingLabel(c, "Keep recent songs", "Enter any non-negative whole number and press Enter to apply. Set 0 to turn the cache off. Older songs are removed first; each is kept in the format YouTube serves it, in a private Echo Music cache folder.")
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
@@ -728,7 +726,7 @@ func formatDB(db float64) string {
 }
 
 func (a *app) playbackCard(c *ui.Context) {
-	a.settingsCard(c, "Playback", m3.IconMusicNote, func() {
+	a.settingsCard(c, "Playback", m3.IconPlay, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Play audio as my account", "Gives YouTube Premium its higher bitrate. Needs sign-in; starting a song takes a few seconds longer.").Grow(1)
 			on := a.settings.AccountAudio
@@ -751,7 +749,7 @@ func (a *app) playbackCard(c *ui.Context) {
 
 func (a *app) crossfadeCard(c *ui.Context) {
 	sc := m3.Of(c).Scheme
-	a.settingsCard(c, "Crossfade", m3.IconMusicNote, func() {
+	a.settingsCard(c, "Crossfade", m3.IconSwapHoriz, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Fade between tracks", "").Grow(1)
 			on := a.settings.Crossfade
@@ -779,7 +777,7 @@ func (a *app) crossfadeCard(c *ui.Context) {
 }
 
 func (a *app) aiFilterCard(c *ui.Context) {
-	a.settingsCard(c, "AI-generated songs", m3.IconMusicNote, func() {
+	a.settingsCard(c, "AI-generated songs", m3.IconAutoAwesome, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Skip AI-generated songs",
 				"Skip songs YouTube marks as made with AI. Echo Music checks before each song plays; unlabelled AI music may still play.").Grow(1)

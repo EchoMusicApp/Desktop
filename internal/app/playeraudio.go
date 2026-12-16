@@ -138,7 +138,7 @@ func (a *app) codecLine(c *ui.Context) {
 // audioQualityCard is the Android app's audio quality and loudness preset.
 func (a *app) audioQualityCard(c *ui.Context) {
 	sc := m3.Of(c).Scheme
-	a.settingsCard(c, "Audio quality", m3.IconMusicNote, func() {
+	a.settingsCard(c, "Audio quality", m3.IconHighQuality, func() {
 		current := a.settings.AudioQuality.Valid()
 		settingLabel(c, "Streaming quality", current.Label()+": "+current.Detail())
 		ui.Row(c).Gap(8).Wrap().Children(func() {

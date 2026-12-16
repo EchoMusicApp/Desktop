@@ -227,7 +227,7 @@ func (a *app) extensionsCards(c *ui.Context) {
 }
 
 func (a *app) addonPriorityCard(c *ui.Context) {
-	a.settingsCard(c, "Playback priority", m3.IconExtension, func() {
+	a.settingsCard(c, "Playback priority", m3.IconQueue, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Prefer extension audio", "Search your add-ons before YouTube Music. Songs no add-on has still play from YouTube. At Auto, High and Lossless quality add-ons are used even when this is off, as on Android.").Grow(1)
 			on := a.settings.ExtensionAudio()
@@ -249,7 +249,7 @@ func (a *app) addonPriorityCard(c *ui.Context) {
 
 func (a *app) addonSourceCard(c *ui.Context) {
 	sc := m3.Of(c).Scheme
-	a.settingsCard(c, "Audio source", m3.IconMusicNote, func() {
+	a.settingsCard(c, "Audio source", m3.IconHeadphones, func() {
 		settingLabel(c, "Preferred extension", "Automatic tries every enabled add-on in order. Pick one to use only that add-on.")
 		var enabled []extensions.Addon
 		for _, addon := range a.settings.Addons {
