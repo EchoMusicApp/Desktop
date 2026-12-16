@@ -270,16 +270,19 @@ func (a *app) lyricsModes(c *ui.Context, timed, synced bool) {
 				}
 			})
 		}
-		ui.Box(c).Grow(1)
-		a.floatingLyricsButton(c, "lyrics-float")
-		// Plain lyrics name their source under them instead.
-		if timed && l.footer != "" {
-			if m3.IconButton(c, m3.IconButtonSpec{
-				Icon: m3.IconHelp, Label: "Where these lyrics come from", Key: "lyrics-source",
-			}).Clicked() {
-				l.explain = true
+		// The pin and the source sit together at the end, for the header to
+		// fit the mini player beside the sync offset.
+		ui.Row(c).Grow(1).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			a.floatingLyricsButton(c, "lyrics-float")
+			// Plain lyrics name their source under them instead.
+			if timed && l.footer != "" {
+				if m3.IconButton(c, m3.IconButtonSpec{
+					Icon: m3.IconHelp, Label: "Where these lyrics come from", Key: "lyrics-source",
+				}).Clicked() {
+					l.explain = true
+				}
 			}
-		}
+		})
 	})
 }
 
