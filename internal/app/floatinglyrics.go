@@ -919,7 +919,7 @@ func (a *app) floatingLyricsBody(c *ui.Context, sc m3.Scheme, o floatBody) {
 			}
 		})
 	case len(l.synced) > 0:
-		at := a.effectivePosition()
+		at := a.lyricsPosition()
 		if a.effectivePlaying() {
 			c.AnimationFrame()
 		}

@@ -398,6 +398,12 @@ func (a *app) effectivePosition() time.Duration {
 	return a.playbackPosition()
 }
 
+// lyricsPosition is where the lyrics are in the song: where playback is,
+// on the device being controlled too, moved by the lyrics' sync offset.
+func (a *app) lyricsPosition() time.Duration {
+	return max(a.effectivePosition()+a.nowPlaying.lyrics.offset, 0)
+}
+
 func (a *app) attachLANControllerByID(peerID string) {
 	if peerID == "" {
 		return

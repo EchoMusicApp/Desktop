@@ -360,3 +360,16 @@ func TestFloatingLyricsTurnedOnInTheSettingsFileLookUpTheLyrics(t *testing.T) {
 		t.Fatalf("changing the style or turning off looked the lyrics up: %d lookups, want 1", asked)
 	}
 }
+
+// The floating lyrics follow the lyrics' sync offset, as the lyrics panel
+// does.
+func TestFloatingLyricsFollowTheSyncOffset(t *testing.T) {
+	a := floatingTestApp(t)
+	a.resumeID, a.scrub = a.current.VideoID, 1
+	a.nowPlaying.lyrics.offset = 5 * time.Second // the lyrics run 5s ahead
+	tt := ui.NewTester(a.floatingLyricsView, 640, 300)
+	tt.Advance(400 * time.Millisecond)
+	if tt.HasText("there") || !tt.HasText("Second line") {
+		t.Fatalf("the floating lyrics show %q, want the line 5s ahead", tt.Texts())
+	}
+}
