@@ -181,9 +181,15 @@ type app struct {
 	cacheDirError      string
 	report             task
 	reportError        string
-	tools              report.Info
-	toolsLoaded        bool
-	toolsLookup        task
+	tools                report.Info
+	toolsLoaded          bool
+	toolsLookup          task
+	ytdlpCheck           task
+	ytdlpLatest          string
+	ytdlpUpdateAvailable bool
+	ytdlpUpdate          task
+	ytdlpUpdateError     string
+	ytdlpUpdateStatus    string
 
 	eqApplied  [player.EQBandCount]float64
 	eqDebounce task

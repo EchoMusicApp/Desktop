@@ -819,6 +819,7 @@ func openOto() (device, error) {
 		SampleRate:      sampleRate,
 		ChannelCount:    channelCount,
 		Format:          oto.FormatSignedInt16LE,
+		BufferSize:      150 * time.Millisecond,
 		ApplicationName: "Echo Music",
 	})
 	if err != nil {

@@ -36,6 +36,7 @@ type Settings struct {
 	AutoPlay           bool              `json:"autoPlay"`
 	AutoSkipDisliked   bool              `json:"autoSkipDisliked,omitempty"`
 	AccountAudio       bool              `json:"accountAudio,omitempty"`
+	PreferSystemYtDlp  bool              `json:"preferSystemYtDlp,omitempty"`
 	PremiumOffered     bool              `json:"premiumOffered,omitempty"`
 	ExcludeAIGenerated bool              `json:"excludeAIGenerated,omitempty"`
 	NormalizeLoudness  bool              `json:"normalizeLoudness"`

@@ -13,7 +13,7 @@ import (
 
 const issuesURL = "https://github.com/EchoMusicApp/Desktop/issues/new"
 
-const versionTimeout = 5 * time.Second
+const versionTimeout = 25 * time.Second
 
 const Unknown = "unknown"
 
@@ -30,9 +30,13 @@ func Collect(ctx context.Context, app string) Info {
 		App:    app,
 		OS:     runtime.GOOS,
 		Arch:   runtime.GOARCH,
-		YtDlp:  toolVersion(ctx, "yt-dlp", "--version", ParseYtDlp),
+		YtDlp:  YtDlp(ctx),
 		FFmpeg: FFmpeg(ctx),
 	}
+}
+
+func YtDlp(ctx context.Context) string {
+	return toolVersion(ctx, "yt-dlp", "--version", ParseYtDlp)
 }
 
 func FFmpeg(ctx context.Context) string {

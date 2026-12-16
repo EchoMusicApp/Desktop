@@ -112,6 +112,7 @@ func Run() {
 		a.loadScrobbleSession()
 		a.loadHistory()
 		a.startPrivacy()
+		a.checkAndAutoUpdateYtDlp()
 		a.startTicker()
 		a.every(persistInterval, func() { a.update(a.persistPlayback) })
 		a.every(freeOSMemoryInterval, debug.FreeOSMemory)
@@ -211,6 +212,10 @@ func (a *app) setup() {
 	} else {
 		a.account.signIn.err = err.Error()
 	}
+	if cacheRoot, err := mygo.App.Path(mygo.PathCache); err == nil {
+		proc.SetToolsDir(filepath.Join(cacheRoot, "Echo Music Tools"))
+	}
+	proc.SetPreferSystemYtDlp(a.settings.PreferSystemYtDlp)
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)
 	a.volume = a.settings.Volume
 	a.player.SetVolume(playbackVolume(a.volume, 0, false, a.settings.LogVolume))

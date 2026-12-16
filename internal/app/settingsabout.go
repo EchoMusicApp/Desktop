@@ -12,8 +12,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/EchoMusicApp/Echo-Music/internal/report"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+	"github.com/EchoMusicApp/Echo-Music/internal/proc"
+	"github.com/EchoMusicApp/Echo-Music/internal/report"
 )
 
 func (a *app) updatesCard(c *ui.Context) {
@@ -217,21 +218,135 @@ func (a *app) loadToolVersions() {
 		return a.collectInfo(ctx, version), nil
 	}, func(info report.Info, _ error) {
 		a.tools, a.toolsLoaded = info, true
+		if a.ytdlpLatest == "" {
+			a.checkAndAutoUpdateYtDlp()
+		}
+	})
+}
+
+const ytdlpUpdateTimeout = 2 * time.Minute
+
+type ytdlpCheckResult struct {
+	current   string
+	latest    string
+	available bool
+	status    string
+}
+
+func (a *app) checkAndAutoUpdateYtDlp() {
+	if a.ytdlpCheck.busy() || a.ytdlpUpdate.busy() {
+		return
+	}
+	preferSystem := a.settings.PreferSystemYtDlp
+	startTask(a, &a.ytdlpCheck, ytdlpUpdateTimeout, func(ctx context.Context) (ytdlpCheckResult, error) {
+		current := report.YtDlp(ctx)
+		latest, err := proc.LatestYtDlpVersion(ctx)
+		if err != nil {
+			return ytdlpCheckResult{current: current}, nil
+		}
+		if !proc.IsYtDlpUpdateAvailable(current, latest) {
+			return ytdlpCheckResult{current: current, latest: latest}, nil
+		}
+		if preferSystem {
+			return ytdlpCheckResult{current: current, latest: latest, available: true}, nil
+		}
+		newVer, err := proc.UpdateYtDlp(ctx)
+		if err != nil {
+			return ytdlpCheckResult{current: current, latest: latest, available: true}, err
+		}
+		log.Printf("yt-dlp auto-updated from %s to %s", current, newVer)
+		return ytdlpCheckResult{
+			current: newVer,
+			latest:  latest,
+			status:  "Updated yt-dlp to " + newVer,
+		}, nil
+	}, func(res ytdlpCheckResult, err error) {
+		if res.current != "" {
+			a.tools.YtDlp = res.current
+		}
+		if res.latest != "" {
+			a.ytdlpLatest = res.latest
+		}
+		a.ytdlpUpdateAvailable = res.available
+		if err != nil {
+			a.ytdlpUpdateError = err.Error()
+		} else if res.status != "" {
+			a.ytdlpUpdateError = ""
+			a.ytdlpUpdateStatus = res.status
+		}
 	})
 }
 
 func (a *app) toolsCard(c *ui.Context) {
+	sc := m3.Of(c).Scheme
 	a.settingsCard(c, "Playback tools", m3.IconSettings, func() {
 		yt, ff := "Looking up…", "Looking up…"
-		if a.toolsLoaded {
-			yt, ff = a.tools.YtDlp, a.tools.FFmpeg
+		if a.toolsLoaded || a.tools.YtDlp != "" {
+			if a.tools.YtDlp != "" {
+				yt = a.tools.YtDlp
+			}
+			if a.toolsLoaded {
+				ff = a.tools.FFmpeg
+			}
 		}
-		settingLabel(c, "yt-dlp "+yt, "Finds the audio of each track. The full build includes it; the minimal build uses PATH and needs Node.js or Bun.")
+		desc := "Finds the audio of each track. The full build includes it; the minimal build uses PATH and needs Node.js or Bun."
+		if a.ytdlpUpdateAvailable || a.ytdlpUpdate.busy() {
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+				settingLabel(c, "yt-dlp "+yt, desc).Grow(1)
+				label := "Update yt-dlp"
+				if a.ytdlpUpdate.busy() {
+					label = "Updating…"
+				}
+				if m3.Button(c, m3.ButtonSpec{
+					Label: label, Kind: m3.Tonal, Size: m3.Small40, Disabled: a.ytdlpUpdate.busy(), Key: "update-ytdlp",
+				}).Clicked() {
+					a.updateYtDlp()
+				}
+			})
+		} else {
+			settingLabel(c, "yt-dlp "+yt, desc)
+		}
+		if a.ytdlpUpdateError != "" {
+			m3.Text(c, m3.BodyMedium, a.ytdlpUpdateError).TextColor(sc.Error).MaxLines(3)
+		} else if a.ytdlpUpdateStatus != "" {
+			m3.Text(c, m3.BodyMedium, a.ytdlpUpdateStatus).TextColor(sc.OnSurfaceVariant).MaxLines(2)
+		}
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Prefer system yt-dlp", "Use yt-dlp from PATH before the bundled or downloaded version.").Grow(1)
+			on := a.settings.PreferSystemYtDlp
+			if m3.Switch(c, &on, "Prefer system yt-dlp").Changed() {
+				a.settings.PreferSystemYtDlp = on
+				proc.SetPreferSystemYtDlp(on)
+				a.saveSettings()
+				a.toolsLoaded = false
+				a.ytdlpLatest = ""
+				a.ytdlpUpdateAvailable = false
+				a.loadToolVersions()
+			}
+		})
 		settingLabel(c, "ffmpeg "+ff, "Decodes audio for playback. The full build includes it; the minimal build uses the version on PATH.")
 	})
 }
 
-const reportTimeout = 15 * time.Second
+func (a *app) updateYtDlp() {
+	a.ytdlpUpdateError = ""
+	a.ytdlpUpdateStatus = ""
+	startTask(a, &a.ytdlpUpdate, ytdlpUpdateTimeout, func(ctx context.Context) (string, error) {
+		return proc.UpdateYtDlp(ctx)
+	}, func(version string, err error) {
+		if err != nil {
+			a.ytdlpUpdateError = err.Error()
+			return
+		}
+		a.tools.YtDlp = version
+		a.ytdlpUpdateAvailable = false
+		a.ytdlpUpdateStatus = "Updated yt-dlp to " + version
+		a.toolsLoaded = false
+		a.loadToolVersions()
+	})
+}
+
+const reportTimeout = 30 * time.Second
 
 func (a *app) reportCard(c *ui.Context) {
 	sc := m3.Of(c).Scheme

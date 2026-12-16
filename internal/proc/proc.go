@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -21,14 +23,72 @@ const StaleAge = 2 * time.Hour
 
 const tempRootPrefix = "echomusic-tmp-"
 
+var (
+	toolsDirMu        sync.RWMutex
+	toolsDir          string
+	preferSystemYtDlp atomic.Bool
+)
+
+// SetToolsDir configures the writable directory where user-updated tools
+// (such as yt-dlp) are stored under a bin/ subdirectory.
+func SetToolsDir(dir string) {
+	toolsDirMu.Lock()
+	toolsDir = dir
+	toolsDirMu.Unlock()
+}
+
+// ToolsDir returns the configured writable directory for user-updated tools.
+func ToolsDir() string {
+	toolsDirMu.RLock()
+	defer toolsDirMu.RUnlock()
+	return toolsDir
+}
+
+// SetPreferSystemYtDlp controls whether yt-dlp on PATH takes precedence over
+// the bundled or user-updated binary.
+func SetPreferSystemYtDlp(prefer bool) {
+	preferSystemYtDlp.Store(prefer)
+}
+
+// PreferSystemYtDlp reports whether system PATH yt-dlp is preferred.
+func PreferSystemYtDlp() bool {
+	return preferSystemYtDlp.Load()
+}
+
+func exeName(name string) string {
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		return name + ".exe"
+	}
+	return name
+}
+
+func updatedToolPath(name string) (string, bool) {
+	dir := ToolsDir()
+	if dir == "" {
+		return "", false
+	}
+	path := filepath.Join(dir, "bin", exeName(name))
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		return path, true
+	}
+	return "", false
+}
+
 func Tool(name string) (string, error) {
+	if name == "yt-dlp" {
+		if preferSystemYtDlp.Load() {
+			if path, err := exec.LookPath(exeName(name)); err == nil {
+				return path, nil
+			}
+		}
+		if updated, ok := updatedToolPath(name); ok {
+			return updated, nil
+		}
+	}
 	if bundled, ok := bundledPath(name); ok {
 		return bundled, nil
 	}
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	return exec.LookPath(name)
+	return exec.LookPath(exeName(name))
 }
 
 func Bundled(name string) bool {
