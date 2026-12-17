@@ -24,6 +24,11 @@ type playback struct {
 	total               time.Duration
 	scrub               float64
 	scrubbing           bool
+	scrubOwner          string // the position slider being dragged, the one to seek as it lets go
+	scrubSong           string // the song it was dragged on
+	scrubPeer           string // and the Echo Connect device
+	scrubDropped        bool   // a drag another song or device ended, still held
+	scrubDroppedBy      string // by this slider
 	seekTarget          time.Duration
 	seekVersion         uint64
 	volume              float64

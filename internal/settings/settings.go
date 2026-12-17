@@ -84,6 +84,25 @@ type Settings struct {
 	AudioQuality       AudioQuality      `json:"audioQuality,omitempty"`
 	LoudnessPreset     LoudnessPreset    `json:"loudnessPreset,omitempty"`
 	ShowCodec          bool              `json:"showCodecOnPlayer,omitempty"`
+
+	// Floating lyrics: pinned above all windows, with its type, style,
+	// animation, font and text size ("" for lyrics alone, classic, slide,
+	// the app font and medium), whether its window is wide rather than
+	// narrow, and whether it hides the next line.
+	FloatingLyrics          bool   `json:"floatingLyrics,omitempty"`
+	FloatingLyricsLayout    string `json:"floatingLyricsLayout,omitempty"`
+	FloatingLyricsStyle     string `json:"floatingLyricsStyle,omitempty"`
+	FloatingLyricsAnimation string `json:"floatingLyricsAnimation,omitempty"`
+	FloatingLyricsFont      string `json:"floatingLyricsFont,omitempty"`
+	FloatingLyricsSize      string `json:"floatingLyricsSize,omitempty"`
+	FloatingLyricsWide      bool   `json:"floatingLyricsWide,omitempty"`
+	FloatingLyricsHideNext  bool   `json:"floatingLyricsHideNext,omitempty"`
+	// FloatingLyricsFit is the type, text size and width the floating
+	// lyrics window's remembered size was fitted to.
+	FloatingLyricsFit string `json:"floatingLyricsFit,omitempty"`
+	// FullScreenLyricsTheme is how the full screen shows the lyrics: ""
+	// for the scrolling list, "constellation", "messages", "fisheye" or "code".
+	FullScreenLyricsTheme string `json:"fullScreenLyricsTheme,omitempty"`
 }
 
 type TrayMark string
