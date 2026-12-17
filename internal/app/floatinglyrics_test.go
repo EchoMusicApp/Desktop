@@ -15,6 +15,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/lansync"
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
 )
 
 // floatingTestLines are a line timed word by word, sung from first, and a
@@ -371,5 +372,53 @@ func TestFloatingLyricsFollowTheSyncOffset(t *testing.T) {
 	tt.Advance(400 * time.Millisecond)
 	if tt.HasText("there") || !tt.HasText("Second line") {
 		t.Fatalf("the floating lyrics show %q, want the line 5s ahead", tt.Texts())
+	}
+}
+
+// A song that comes on without the panels looking its lyrics up, as one
+// handed over from another device without playing does, is looked up for
+// the floating lyrics, once.
+func TestFloatingLyricsLookUpASongThatCameOnQuietly(t *testing.T) {
+	a := floatingTestApp(t)
+	asked := 0
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		asked++
+		return lyrics.Result{Synced: floatingTestLines(0)}, nil
+	}
+	a.current = youtube.MusicItem{VideoID: "b", Title: "Track b"}
+	a.syncFloatingLyrics()
+	a.syncFloatingLyrics()
+	if asked != 1 || a.nowPlaying.lyrics.videoID != "b" {
+		t.Fatalf("looked up %d times for the song that came on, lyrics for %q", asked, a.nowPlaying.lyrics.videoID)
+	}
+}
+
+// Podcasts have no lyrics: turning the floating lyrics on during one
+// looks nothing up.
+func TestFloatingLyricsLookNothingUpForAPodcast(t *testing.T) {
+	a := floatingTestApp(t)
+	a.settings.FloatingLyrics = false
+	asked := 0
+	a.lyricsSource = func(context.Context, lyrics.Query) (lyrics.Result, error) {
+		asked++
+		return lyrics.Result{}, nil
+	}
+	a.current = youtube.MusicItem{VideoID: "ep", Title: "An episode", Kind: youtube.KindEpisode}
+	a.setFloatingLyrics(true)
+	if asked != 0 {
+		t.Fatalf("looked up lyrics %d times for a podcast", asked)
+	}
+}
+
+// Searching Settings for the floating lyrics finds their card.
+func TestSettingsSearchFindsTheFloatingLyrics(t *testing.T) {
+	for _, query := range []string{"floating", "pin", "lyrics on screen"} {
+		found := false
+		for _, row := range settingsRowsFor(query) {
+			found = found || row.key == "floating-lyrics"
+		}
+		if !found {
+			t.Fatalf("searching settings for %q does not find the floating lyrics", query)
+		}
 	}
 }

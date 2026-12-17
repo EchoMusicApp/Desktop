@@ -73,6 +73,9 @@ type floatingLyricsWindow struct {
 type floatingUI struct {
 	cover, disc coverState
 	menu        string
+	// asked is the song the window last looked up lyrics for, once each:
+	// a song can come on without the panels looking its lyrics up.
+	asked string
 }
 
 func (a *app) floatingLyricsOn() bool {
@@ -92,8 +95,14 @@ func (a *app) setFloatingLyrics(on bool) {
 }
 
 // loadFloatingLyrics looks up the lyrics of the song playing, if any, for
-// the floating lyrics turning on.
-func (a *app) loadFloatingLyrics() { a.loadLyrics() }
+// the floating lyrics turning on. Podcasts have none to look up.
+func (a *app) loadFloatingLyrics() {
+	a.floatUI.asked = a.current.VideoID
+	if a.current.IsEpisode() {
+		return
+	}
+	a.loadLyrics()
+}
 
 // floatingResizable reports whether the window can be resized by hand. On
 // Windows it cannot, as its frame would show over the clear window, so its
@@ -126,6 +135,13 @@ func floatingWindowSize(layout, size string, wide bool) (width, height int) {
 }
 
 func (a *app) syncFloatingLyrics() {
+	// The window shows the song's lyrics, looked up once for each song: a
+	// song paused since the app started too, and one that came on without
+	// the panels looking its lyrics up, as one handed over from another
+	// device does.
+	if a.floatingLyricsOn() && a.floatUI.asked != a.current.VideoID {
+		a.loadFloatingLyrics()
+	}
 	d := a.desktop
 	if d == nil {
 		return
@@ -138,9 +154,6 @@ func (a *app) syncFloatingLyrics() {
 		w.Invalidate()
 		return
 	}
-	// Opening, it shows the song's lyrics, a song paused since the app
-	// started too: looked up once, unless they are already.
-	a.loadFloatingLyrics()
 	s := &a.settings
 	width, height := floatingWindowSize(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
 	w := mygo.NewWindow(mygo.WindowOptions{
