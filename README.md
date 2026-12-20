@@ -36,6 +36,8 @@
 - **10-Band Equalizer & Audio Controls**: Real-time 10-band EQ (`31 Hz – 16 kHz`) with presets, loudness normalization, configurable track crossfade, playback speed, and audio output switching.
 - **Material You & Dynamic Themes**: Monochrome, Tonal Spot, Vibrant, Expressive, and Gradient Aurora palettes with album artwork color extraction and Matugen support.
 - **Offline Cache, Downloads & Listening Stats**: Automatic song caching, offline track downloads, on-device listening history & stats, Discord Rich Presence, and local MCP AI control.
+- **Last.fm Scrobbling**: Scrobble your listening to Last.fm, with an offline outbox so plays are never lost when you disconnect.
+- **Extensions & Lossless Audio Add-ons**: Connect the same 320 kbps and lossless audio extension servers as Echo Music on Android.
 - **Echo Connect (LAN Continuity & Sync)**: Pair with Echo Music Android via a 6-digit code to hand off playback at the exact millisecond, remote-control either device, auto-login your Google account, and sync local playlists, Spotify playlists, and podcast progress every 5 minutes.
 - **Release Update Notifications**: Checks `EchoMusicApp/Desktop` release tags and opens [`desktop.echomusic.fun/update`](https://desktop.echomusic.fun/update) when a newer version is available.
 
