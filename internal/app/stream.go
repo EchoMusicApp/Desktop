@@ -94,6 +94,7 @@ func (a *app) syncAudioAuth() {
 type resolvedAudio struct {
 	url        string
 	codec      string // shown on the player when "Show codec on player" is on
+	addon      string // add-on that served the stream, for the playback details
 	total      time.Duration
 	fromCache  bool
 	playErr    error
@@ -178,7 +179,7 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 	} else if changed {
 		a.reportPlayback(item)
 	}
-	a.playing = playingAudio{videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec}
+	a.playing = playingAudio{videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec, addon: found.addon}
 	if !found.fromCache {
 		cache.Add(item.VideoID, cacheSource(found.url))
 	}
@@ -372,7 +373,7 @@ func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem,
 		return found, nil
 	}
 	if stream, ok := addons.resolve(ctx, item); ok {
-		found.url, found.codec = stream.URL, addonCodec(stream)
+		found.url, found.codec, found.addon = stream.URL, addonCodec(stream), stream.Addon
 		if found.total <= 0 && stream.DurationSec > 0 {
 			found.total = time.Duration(stream.DurationSec) * time.Second
 		}

@@ -63,6 +63,7 @@ type playingAudio struct {
 	url     string
 	file    bool
 	codec   string
+	addon   string // name of the add-on that served the stream, if any
 }
 
 type nerdState struct{ open bool }
@@ -93,11 +94,14 @@ func (a *app) playbackDetails() []detailRow {
 		}
 	}
 	add("Track", a.current.Title+" ("+a.current.VideoID+")")
+	add("Codec", a.currentCodec())
 	trace, traced := a.traces.get(a.current.VideoID)
 	stream := a.streamAddress()
 	if a.playing.videoID == a.current.VideoID && a.playing.file {
 		add("Source", "File on disk")
 		add("File", a.playing.url)
+	} else if a.playing.videoID == a.current.VideoID && a.playing.addon != "" {
+		add("Source", "Add-on: "+a.playing.addon)
 	} else if traced {
 		add("Source", trace.Source)
 		add("Resolved in", trace.Elapsed.Round(time.Millisecond).String())
@@ -170,7 +174,7 @@ func (a *app) nerdDialog(c *ui.Context) {
 		m3.EmphasizedText(c, m3.HeadlineSmall, "Playback details")
 		ui.Column(c).Padding(12, 16).Gap(8).Radius(m3.Large).Background(sc.SurfaceContainerHighest).Children(func() {
 			for i, row := range rows {
-				ui.Column(c).Gap(0).Key(c.Key("nerd-" + strconv.Itoa(i))).Children(func() {
+				ui.Column(c.Key("nerd-" + strconv.Itoa(i))).Gap(0).Children(func() {
 					m3.Text(c, m3.LabelSmall, row.label).TextColor(sc.OnSurfaceVariant)
 					m3.Text(c, m3.BodyMedium, row.value).TextColor(sc.OnSurface)
 				})
