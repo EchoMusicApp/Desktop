@@ -113,15 +113,25 @@ func fileCodec(path string) string {
 	return ""
 }
 
-// playingCodec is the codec label for the song on screen, or "".
-func (a *app) playingCodec() string {
-	if !a.settings.ShowCodec || a.playing.videoID == "" || a.playing.videoID != a.current.VideoID {
+// currentCodec is the codec label for the song on screen, whether or not the
+// player shows it below the timeline.
+func (a *app) currentCodec() string {
+	if a.playing.videoID == "" || a.playing.videoID != a.current.VideoID {
 		return ""
 	}
 	return a.playing.codec
 }
 
+// playingCodec is the codec label for the song on screen, or "".
+func (a *app) playingCodec() string {
+	if !a.settings.ShowCodec {
+		return ""
+	}
+	return a.currentCodec()
+}
+
 // codecLine draws the codec under the timeline, as the Android player does.
+// Clicking it opens the playback details.
 func (a *app) codecLine(c *ui.Context) {
 	label := a.playingCodec()
 	if label == "" {
@@ -129,9 +139,16 @@ func (a *app) codecLine(c *ui.Context) {
 	}
 	sc := m3.Of(c).Scheme
 	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-		ui.Row(c).Padding(2, 10).Radius(m3.Full).Background(sc.SurfaceContainerHighest.Alpha(0.88)).Children(func() {
+		chip := ui.ButtonBase(c.Key("codec"))
+		chip.Padding(2, 10).Radius(m3.Full).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+			Background(m3.StateFill(sc.SurfaceContainerHighest.Alpha(0.88), sc.OnSurface, chip.Hovered(), chip.Pressed(), chip.FocusVisible())).
+			Label("Playback details: " + label).Tooltip("Playback details")
+		chip.Children(func() {
 			m3.Text(c, m3.LabelSmall, label).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum").SingleLine()
 		})
+		if chip.Clicked() {
+			a.nerd = &nerdState{open: true}
+		}
 	})
 }
 

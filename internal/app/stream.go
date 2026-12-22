@@ -94,6 +94,7 @@ func (a *app) syncAudioAuth() {
 type resolvedAudio struct {
 	url        string
 	codec      string // shown on the player when "Show codec on player" is on
+	addon      string // add-on that served the stream, for the playback details
 	total      time.Duration
 	fromCache  bool
 	playErr    error
@@ -178,11 +179,18 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 	} else if changed {
 		a.reportPlayback(item)
 	}
-	a.playing = playingAudio{videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec}
+	a.recordPlayingSource(item, found)
 	if !found.fromCache {
 		cache.Add(item.VideoID, cacheSource(found.url))
 	}
 	a.warmNext()
+}
+
+// recordPlayingSource keeps the stream the player is actually on: the codec
+// chip and the playback details read it. Recovery calls it again with the
+// stream it resolved, so they do not keep naming the broken one.
+func (a *app) recordPlayingSource(item youtube.MusicItem, found resolvedAudio) {
+	a.playing = playingAudio{videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec, addon: found.addon}
 }
 
 const preloadLead = 20 * time.Second
@@ -327,6 +335,9 @@ func (a *app) recoverStream(failure string) bool {
 		found.playErr = a.player.PlayAtContext(ctx, found.url, at, paused)
 		return found, nil
 	}, func(found resolvedAudio, err error) {
+		if a.current.VideoID != item.VideoID {
+			return
+		}
 		if err == nil {
 			err = found.playErr
 		}
@@ -340,6 +351,7 @@ func (a *app) recoverStream(failure string) bool {
 		}
 		a.applyLoudness()
 		a.applySpeed()
+		a.recordPlayingSource(item, found)
 		if paused && bySleep && !a.suspendedWhilePlaying {
 			a.player.Resume()
 		}
@@ -372,7 +384,7 @@ func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem,
 		return found, nil
 	}
 	if stream, ok := addons.resolve(ctx, item); ok {
-		found.url, found.codec = stream.URL, addonCodec(stream)
+		found.url, found.codec, found.addon = stream.URL, addonCodec(stream), stream.Addon
 		if found.total <= 0 && stream.DurationSec > 0 {
 			found.total = time.Duration(stream.DurationSec) * time.Second
 		}

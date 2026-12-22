@@ -9,6 +9,7 @@ import (
 
 	"github.com/EchoMusicApp/Echo-Music/internal/extensions"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
 )
 
 func TestStreamCodecNamesYouTubeFormats(t *testing.T) {
@@ -83,6 +84,56 @@ func TestTheCodecShowsOnlyWhenSwitchedOnAndForTheCurrentSong(t *testing.T) {
 	a.current.VideoID = "v2"
 	if got := a.playingCodec(); got != "" {
 		t.Errorf("the previous song's codec showed for the next one: %q", got)
+	}
+}
+
+func TestClickingTheCodecOpensPlaybackDetails(t *testing.T) {
+	a := newTestApp(t)
+	a.settings.ShowCodec = true
+	a.current = youtube.MusicItem{VideoID: "v1", Title: "Song One", Artists: "Artist"}
+	a.playing = playingAudio{
+		videoID: "v1",
+		url:     "https://rr1---sn.googlevideo.com/videoplayback?itag=251&mime=audio%2Fwebm&clen=1000000&dur=60",
+		codec:   "OPUS • 130 kbps",
+	}
+	tt := ui.NewTester(a.view, 1280, 800)
+	tt.Frame()
+	a.openPlayer(tabQueue, false)
+	afterAnimations(tt)
+	if err := tt.Click("Playback details: OPUS • 130 kbps"); err != nil {
+		t.Fatalf("the codec below the timeline is not clickable: %v", err)
+	}
+	afterAnimations(tt)
+	if a.nerd == nil || !a.nerd.open {
+		t.Fatal("clicking the codec did not open the playback details")
+	}
+	for _, want := range []string{"OPUS • 130 kbps", "itag 251: Opus, ~130 kbps", "rr1---sn.googlevideo.com"} {
+		if !tt.HasText(want) {
+			t.Errorf("the playback details do not mention %q: %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Close"); err != nil {
+		t.Fatal(err)
+	}
+	afterAnimations(tt)
+	if a.nerd != nil {
+		t.Error("Close did not dismiss the playback details")
+	}
+}
+
+func TestPlaybackDetailsNameTheCodecAndAddonSource(t *testing.T) {
+	a := newTestApp(t)
+	a.current = youtube.MusicItem{VideoID: "v1", Title: "Song One", Artists: "Artist"}
+	a.playing = playingAudio{videoID: "v1", url: "http://127.0.0.1:5000/cache/v1", codec: "FLAC • Lossless", addon: "NetEase Lossless"}
+	rows := map[string]string{}
+	for _, row := range a.playbackDetails() {
+		rows[row.label] = row.value
+	}
+	if rows["Codec"] != "FLAC • Lossless" {
+		t.Errorf("Codec row = %q, want the playing codec even with the player chip off", rows["Codec"])
+	}
+	if rows["Source"] != "Add-on: NetEase Lossless" {
+		t.Errorf("Source row = %q, want the add-on that served the stream", rows["Source"])
 	}
 }
 

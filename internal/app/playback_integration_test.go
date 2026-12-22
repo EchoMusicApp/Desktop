@@ -944,19 +944,28 @@ func TestABrokenStreamResumesFromItsPosition(t *testing.T) {
 	if out, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=duration=30", tone).CombinedOutput(); err != nil {
 		t.Fatalf("making a tone: %v: %s", err, out)
 	}
+	media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, tone)
+	}))
+	defer media.Close()
 	expired := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "expired", http.StatusForbidden)
 	}))
 	defer expired.Close()
 
 	a, r := playbackApp(t)
+	first := expired.URL + "/a.m4a?itag=140&mime=audio%2Fmp4"
+	recovered := media.URL + "/a.wav?itag=251&mime=audio%2Fwebm"
 	r.url = func(_ string, n int) (string, error) {
 		if n == 1 {
-			return expired.URL + "/a.m4a", nil
+			return first, nil
 		}
-		return tone, nil
+		return recovered, nil
 	}
 	a.play(tracks("a")[0], nil)
+	if a.playing.url != first || a.playing.codec != "AAC • 128 kbps" {
+		t.Fatalf("before the break the playing source is %+v, want %q", a.playing, first)
+	}
 	a.player.Seek(12 * time.Second)
 	waitFor(t, func() bool { return a.player.Failure() != "" })
 
@@ -972,6 +981,9 @@ func TestABrokenStreamResumesFromItsPosition(t *testing.T) {
 	}
 	if a.playErr != "" || a.current.VideoID != "a" {
 		t.Errorf("playErr %q, current %q", a.playErr, a.current.VideoID)
+	}
+	if a.playing.url != recovered || a.playing.codec != "OPUS • 130 kbps" || a.playing.file || a.playing.videoID != "a" {
+		t.Errorf("after recovery the playing source is %+v, want the recovered stream %q", a.playing, recovered)
 	}
 }
 
