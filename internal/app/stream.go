@@ -4,13 +4,15 @@ import (
 	"context"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
+	"github.com/EchoMusicApp/Echo-Music/internal/extensions"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
+	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 )
 
 func resolveAudio(client *youtube.Client, auth *audioAuth, traces *resolveTraces) audio.Resolver {
@@ -91,15 +93,25 @@ func (a *app) syncAudioAuth() {
 	}
 }
 
+type resolveStep struct {
+	stage  string
+	result string
+}
+
 type resolvedAudio struct {
-	url        string
-	codec      string // shown on the player when "Show codec on player" is on
-	addon      string // add-on that served the stream, for the playback details
-	total      time.Duration
-	fromCache  bool
-	playErr    error
-	loudness   youtube.Loudness
-	loudnessOK bool
+	url          string
+	codec        string // shown on the player when "Show codec on player" is on
+	addon        string // add-on that served the stream, for the playback details
+	addonFormat  string
+	addonQuality string
+	origin       string // where the stream came from, for the playback details
+	stages       []resolveStep
+	resolvedIn   time.Duration
+	total        time.Duration
+	fromCache    bool
+	playErr      error
+	loudness     youtube.Loudness
+	loudnessOK   bool
 }
 
 func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed bool) {
@@ -186,11 +198,16 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 	a.warmNext()
 }
 
-// recordPlayingSource keeps the stream the player is actually on: the codec
-// chip and the playback details read it. Recovery calls it again with the
-// stream it resolved, so they do not keep naming the broken one.
+// recordPlayingSource keeps the stream the player is actually on, with the
+// pipeline that chose it: the codec chip and the playback details read it.
+// Recovery calls it again with the stream it resolved, so they do not keep
+// naming the broken one.
 func (a *app) recordPlayingSource(item youtube.MusicItem, found resolvedAudio) {
-	a.playing = playingAudio{videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec, addon: found.addon}
+	a.playing = playingAudio{
+		videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec,
+		addon: found.addon, addonFormat: found.addonFormat, addonQuality: found.addonQuality,
+		origin: found.origin, stages: found.stages, resolvedIn: found.resolvedIn,
+	}
 }
 
 const preloadLead = 20 * time.Second
@@ -361,18 +378,35 @@ func (a *app) recoverStream(failure string) bool {
 }
 
 func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem, local string, cache *audio.Cache, addons extensionSource) (resolvedAudio, error) {
+	started := time.Now()
 	found := resolvedAudio{total: parseDuration(item.Duration)}
+	step := func(stage, result string) {
+		found.stages = append(found.stages, resolveStep{stage: stage, result: result})
+	}
+	finish := func(origin string) resolvedAudio {
+		found.origin = origin
+		found.resolvedIn = time.Since(started)
+		return found
+	}
 	if local != "" {
 		if _, err := os.Stat(local); err != nil {
 			log.Printf("playback: downloaded audio unavailable video_id=%s: %v", item.VideoID, err)
+			step("Download", "unavailable: "+err.Error())
 			local = ""
+		} else {
+			step("Download", "found")
 		}
+	} else {
+		step("Download", "not downloaded")
 	}
 	path, ok := local, local != ""
 	if ok {
 		log.Printf("playback: playing downloaded audio video_id=%s", item.VideoID)
 	} else if path, ok = cache.Get(item.VideoID); ok {
 		log.Printf("playback: audio cache hit video_id=%s", item.VideoID)
+		step("Song cache", "hit")
+	} else {
+		step("Song cache", "miss")
 	}
 	if ok {
 		found.url, found.fromCache, found.codec = path, true, fileCodec(path)
@@ -381,10 +415,15 @@ func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem,
 			defer cancel()
 			found.total = audio.Probe(probe, path)
 		}
-		return found, nil
+		if local != "" {
+			return finish("Downloaded file"), nil
+		}
+		return finish("Song cache"), nil
 	}
 	if stream, ok := addons.resolve(ctx, item); ok {
+		step("Add-ons", addonPipelineResult(stream))
 		found.url, found.codec, found.addon = stream.URL, addonCodec(stream), stream.Addon
+		found.addonFormat, found.addonQuality = strings.ToUpper(stream.Format), addonQualityLabel(stream)
 		if found.total <= 0 && stream.DurationSec > 0 {
 			found.total = time.Duration(stream.DurationSec) * time.Second
 		}
@@ -393,14 +432,44 @@ func findAudio(ctx context.Context, streams *audio.URLs, item youtube.MusicItem,
 				found.total = ytTotal
 			}
 		}
-		return found, nil
+		return finish("Add-on"), nil
+	}
+	switch {
+	case len(addons.addons) == 0:
+		step("Add-ons", "off")
+	case !addons.usable(item):
+		step("Add-ons", "not used for this item")
+	default:
+		step("Add-ons", "no match")
 	}
 	url, total, err := streams.Get(ctx, item.VideoID)
 	found.url, found.codec = url, streamCodec(url)
 	if total > 0 {
 		found.total = total
 	}
-	return found, err
+	if err != nil {
+		step("YouTube", "failed: "+err.Error())
+	} else {
+		step("YouTube", "stream resolved")
+	}
+	return finish("YouTube"), err
+}
+
+// addonPipelineResult names the add-on and stream the playback pipeline chose.
+func addonPipelineResult(stream extensions.Stream) string {
+	result := stream.Addon
+	if label := addonCodec(stream); label != "" {
+		result += " — " + label
+	}
+	return result
+}
+
+// addonQualityLabel is the add-on's quality or audio quality, for the details.
+func addonQualityLabel(stream extensions.Stream) string {
+	if stream.AudioQuality != "" {
+		return stream.AudioQuality
+	}
+	return stream.Quality
 }
 
 func (a *app) warmNext() {

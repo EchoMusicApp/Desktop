@@ -10,9 +10,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 	"github.com/EchoMusicApp/Echo-Music/internal/player"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 )
 
 type resolveTrace struct {
@@ -59,11 +60,16 @@ func (t *resolveTraces) get(videoID string) (resolveTrace, bool) {
 }
 
 type playingAudio struct {
-	videoID string
-	url     string
-	file    bool
-	codec   string
-	addon   string // name of the add-on that served the stream, if any
+	videoID      string
+	url          string
+	file         bool
+	codec        string
+	addon        string // name of the add-on that served the stream, if any
+	addonFormat  string
+	addonQuality string
+	origin       string // where the stream came from
+	stages       []resolveStep
+	resolvedIn   time.Duration
 }
 
 type nerdState struct{ open bool }
@@ -73,7 +79,10 @@ var audioFormats = map[string]string{
 	"249": "Opus, ~50 kbps", "250": "Opus, ~70 kbps", "251": "Opus, ~130 kbps", "774": "Opus, ~256 kbps (Premium)",
 }
 
-type detailRow struct{ label, value string }
+type detailRow struct {
+	label, value string
+	heading      bool
+}
 
 func (a *app) streamAddress() string {
 	if a.playing.videoID == a.current.VideoID {
@@ -90,43 +99,98 @@ func (a *app) playbackDetails() []detailRow {
 	var rows []detailRow
 	add := func(label, value string) {
 		if value != "" {
-			rows = append(rows, detailRow{label, value})
+			rows = append(rows, detailRow{label: label, value: value})
 		}
 	}
-	add("Track", a.current.Title+" ("+a.current.VideoID+")")
-	add("Codec", a.currentCodec())
+	current := a.playing.videoID != "" && a.playing.videoID == a.current.VideoID
 	trace, traced := a.traces.get(a.current.VideoID)
 	stream := a.streamAddress()
-	if a.playing.videoID == a.current.VideoID && a.playing.file {
-		add("Source", "File on disk")
+	fromFile := current && a.playing.file
+	fromAddon := current && !fromFile && a.playing.addon != ""
+
+	add("Track", a.current.Title+" ("+a.current.VideoID+")")
+	add("Codec", a.currentCodec())
+	switch {
+	case fromFile:
+		source := a.playing.origin
+		if source == "" {
+			source = "File on disk"
+		}
+		add("Source", source)
 		add("File", a.playing.url)
-	} else if a.playing.videoID == a.current.VideoID && a.playing.addon != "" {
+	case fromAddon:
 		add("Source", "Add-on: "+a.playing.addon)
-	} else if traced {
+	case traced:
 		add("Source", trace.Source)
-		add("Resolved in", trace.Elapsed.Round(time.Millisecond).String())
+	}
+
+	var resolution []detailRow
+	resolveAdd := func(label, value string) {
+		if value != "" {
+			resolution = append(resolution, detailRow{label: label, value: value})
+		}
+	}
+	if current {
+		for _, step := range a.playing.stages {
+			resolveAdd(step.stage, step.result)
+		}
+	}
+	if fromAddon {
+		resolveAdd("Add-on format", a.playing.addonFormat)
+		resolveAdd("Add-on quality", a.playing.addonQuality)
+	}
+	if traced && !fromFile && !fromAddon {
 		if trace.Signed {
-			add("Account", "Signed in, cookies sent to yt-dlp")
+			resolveAdd("Account", "Signed in, cookies sent to yt-dlp")
 		} else {
-			add("Account", "Anonymous")
+			resolveAdd("Account", "Anonymous")
 		}
-		add("Player request failed", trace.DirectError)
+		resolveAdd("Player request failed", trace.DirectError)
 		if trace.Run.Args != nil {
-			add("yt-dlp", strings.Join(trace.Run.Args, " "))
-			add("JS runtime", trace.Run.JSRuntime)
+			resolveAdd("yt-dlp", strings.Join(trace.Run.Args, " "))
+			resolveAdd("JS runtime", trace.Run.JSRuntime)
 		}
 	}
-	for _, row := range streamRows(stream) {
-		add(row.label, row.value)
+	if current && a.playing.resolvedIn > 0 {
+		resolveAdd("Resolved in", a.playing.resolvedIn.Round(time.Millisecond).String())
+	} else if traced && !fromFile && !fromAddon && trace.Elapsed > 0 {
+		resolveAdd("Resolved in", trace.Elapsed.Round(time.Millisecond).String())
 	}
-	add("Audio from account", map[bool]string{true: "On", false: "Off"}[a.settings.AccountAudio])
-	add("Output", player.OutputFormat())
-	add("Speed", strconv.FormatFloat(a.player.Speed(), 'f', -1, 64)+"×")
-	add("Volume", strconv.Itoa(int(a.player.Volume()*100+0.5))+"%")
+	if len(resolution) > 0 {
+		rows = append(rows, detailRow{label: "Resolution", heading: true})
+		rows = append(rows, resolution...)
+	}
+
+	if streamMeta := streamRows(stream); len(streamMeta) > 0 {
+		rows = append(rows, detailRow{label: "Stream", heading: true})
+		rows = append(rows, streamMeta...)
+	}
+
+	var playback []detailRow
+	playAdd := func(label, value string) {
+		if value != "" {
+			playback = append(playback, detailRow{label: label, value: value})
+		}
+	}
+	playAdd("Audio from account", map[bool]string{true: "On", false: "Off"}[a.settings.AccountAudio])
+	playAdd("Loudness normalization", map[bool]string{true: "On", false: "Off"}[a.settings.NormalizeLoudness])
 	if a.loudnessOK {
-		add("Loudness", fmt.Sprintf("%.1f dB", a.loudness))
+		playAdd("Loudness", fmt.Sprintf("%.1f dB", a.loudness))
 	}
-	add("Equaliser", map[bool]string{true: "On", false: "Off"}[a.settings.EQOn])
+	playAdd("Loudness preset", a.settings.LoudnessPreset.Valid().Label())
+	playAdd("Equaliser", map[bool]string{true: "On", false: "Off"}[a.settings.EQOn])
+	playAdd("Speed", strconv.FormatFloat(a.player.Speed(), 'f', -1, 64)+"×")
+	playAdd("Volume", strconv.Itoa(int(a.player.Volume()*100+0.5))+"%")
+	if a.settings.Crossfade {
+		playAdd("Crossfade", fmt.Sprintf("On (%d s)", settings.ClampCrossfade(a.settings.CrossfadeSeconds)))
+	} else {
+		playAdd("Crossfade", "Off")
+	}
+	playAdd("Output", player.OutputFormat())
+	if len(playback) > 0 {
+		rows = append(rows, detailRow{label: "Playback", heading: true})
+		rows = append(rows, playback...)
+	}
 	return rows
 }
 
@@ -137,24 +201,24 @@ func streamRows(stream string) []detailRow {
 	}
 	q := parsed.Query()
 	var rows []detailRow
-	rows = append(rows, detailRow{"Host", parsed.Host})
+	rows = append(rows, detailRow{label: "Host", value: parsed.Host})
 	if itag := q.Get("itag"); itag != "" {
 		format := audioFormats[itag]
 		if format == "" {
 			format = "unknown"
 		}
-		rows = append(rows, detailRow{"Format", "itag " + itag + ": " + format})
+		rows = append(rows, detailRow{label: "Format", value: "itag " + itag + ": " + format})
 	}
 	if mime := q.Get("mime"); mime != "" {
-		rows = append(rows, detailRow{"Container", mime})
+		rows = append(rows, detailRow{label: "Container", value: mime})
 	}
 	size, _ := strconv.ParseFloat(q.Get("clen"), 64)
 	seconds, _ := strconv.ParseFloat(q.Get("dur"), 64)
 	if size > 0 {
-		rows = append(rows, detailRow{"Size", fmt.Sprintf("%.2f MB", size/1e6)})
+		rows = append(rows, detailRow{label: "Size", value: fmt.Sprintf("%.2f MB", size/1e6)})
 	}
 	if size > 0 && seconds > 0 {
-		rows = append(rows, detailRow{"Average bitrate", fmt.Sprintf("%.0f kbps", size*8/seconds/1000)})
+		rows = append(rows, detailRow{label: "Average bitrate", value: fmt.Sprintf("%.0f kbps", size*8/seconds/1000)})
 	}
 	return rows
 }
@@ -175,6 +239,10 @@ func (a *app) nerdDialog(c *ui.Context) {
 		ui.Column(c).Padding(12, 16).Gap(8).Radius(m3.Large).Background(sc.SurfaceContainerHighest).Children(func() {
 			for i, row := range rows {
 				ui.Column(c.Key("nerd-" + strconv.Itoa(i))).Gap(0).Children(func() {
+					if row.heading {
+						m3.EmphasizedText(c, m3.TitleSmall, row.label).TextColor(sc.OnSurfaceVariant)
+						return
+					}
 					m3.Text(c, m3.LabelSmall, row.label).TextColor(sc.OnSurfaceVariant)
 					m3.Text(c, m3.BodyMedium, row.value).TextColor(sc.OnSurface)
 				})
@@ -187,6 +255,10 @@ func (a *app) nerdDialog(c *ui.Context) {
 			if m3.Button(c, m3.ButtonSpec{Label: "Copy", Kind: m3.TextOnly, Key: "copy-nerd"}).Clicked() {
 				var out strings.Builder
 				for _, row := range rows {
+					if row.heading {
+						fmt.Fprintf(&out, "%s:\n", row.label)
+						continue
+					}
 					fmt.Fprintf(&out, "%s: %s\n", row.label, row.value)
 				}
 				c.WriteClipboard(out.String())
