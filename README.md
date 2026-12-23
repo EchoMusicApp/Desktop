@@ -14,12 +14,6 @@
   <a href="https://support.iad1tya.cyou/">Support</a>
 </p>
 
-<p align="center">
-  <img src="https://img.shields.io/github/stars/EchoMusicApp/Desktop?style=flat" alt="GitHub stars">
-  <img src="https://img.shields.io/github/v/release/EchoMusicApp/Desktop?style=flat" alt="Latest release">
-  <img src="https://img.shields.io/github/license/EchoMusicApp/Desktop?style=flat" alt="License: GPL-3.0">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=flat" alt="Platforms: macOS, Windows, Linux">
-</p>
 
 ---
 
@@ -29,12 +23,11 @@
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [Echo Connect](#echo-connect-lan-continuity--sync)
-- [Downloads](#downloads)
+- [Installation & Setup](#installation--setup)
 - [Keyboard Shortcuts](#keyboard-shortcuts)
-- [Building from Source](#building-from-source)
 - [Privacy & Security](#privacy--security)
 - [Community](#community)
-- [Support](#support)
+- [Support the Project](#support-the-project)
 - [Credits & Upstream](#credits--upstream)
 - [Powered by](#powered-by)
 - [License & Legal](#license--legal)
@@ -90,7 +83,9 @@
 
 ---
 
-## Downloads
+## Installation & Setup
+
+### Downloads
 
 
 Prebuilt installers and packages are published directly on [GitHub Releases](https://github.com/EchoMusicApp/Desktop/releases/latest) and on [desktop.echomusic.fun](https://desktop.echomusic.fun/):
@@ -101,31 +96,15 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 | **Windows** | `x64` (`amd64`) | `-setup-.exe`, `.zip` (Portable) |
 | **Linux** | `x86_64` (`amd64`) / `arm64` | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `.flatpak` |
 
----
-
-## Keyboard Shortcuts
+### Building from Source
 
 
-| Action | Shortcut |
-| --- | --- |
-| Search songs, albums, artists, podcasts | `⌘K` / `⌘F` (or `Ctrl+K` / `Ctrl+F`) |
-| Home / Explore / Library | `⌘1` / `⌘2` / `⌘3` |
-| Open Settings | `⌘,` |
-| Refresh view | `⌘R` |
-| Close player panel / Full screen | `Esc` |
-| Zoom in / out / reset | `⌘=` / `⌘-` / `⌘0` |
-
----
-
-## Building from Source
-
-
-### Prerequisites
+#### Prerequisites
 
 - **Go** `1.27+` (see [go.mod](./go.mod))
 - `curl`, `tar`, and `unzip` for fetching bundled playback tools (`yt-dlp`, `ffmpeg`, `QuickJS`)
 
-### Steps
+#### Steps
 
 1. **Clone the repository**
    ```bash
@@ -152,6 +131,21 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 
 ---
 
+## Keyboard Shortcuts
+
+
+| Action | Shortcut |
+| --- | --- |
+| Search songs, albums, artists, podcasts | `⌘K` / `⌘F` (or `Ctrl+K` / `Ctrl+F`) |
+| Home / Explore / Library | `⌘1` / `⌘2` / `⌘3` |
+| Open Settings | `⌘,` |
+| Refresh view | `⌘R` |
+| Close player panel / Full screen | `Esc` |
+| Zoom in / out / reset | `⌘=` / `⌘-` / `⌘0` |
+
+
+---
+
 ## Privacy & Security
 
 
@@ -163,15 +157,19 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 
 ## Community
 
-- **Discord**: [Join the Echo Music Discord server](https://discord.gg/Xt5hgsJJuA) for support, announcements and discussion.
-- **Bugs & features**: open an issue in this repository, following its template. Android app issues belong in [EchoMusicApp/Echo-Music](https://github.com/EchoMusicApp/Echo-Music/issues/new/choose).
+**Discord**: [Join the Echo Music Discord server](https://discord.gg/Xt5hgsJJuA)
+
+**Bugs & features**: open an issue in this repository, following its template. Android app issues belong in [EchoMusicApp/Echo-Music](https://github.com/EchoMusicApp/Echo-Music/issues/new/choose).
 
 ---
 
-## Support
+## Support the Project
 
+If Echo Music Desktop has been useful to you, consider supporting its development:
 
-- **Support development**: [support.iad1tya.cyou](https://support.iad1tya.cyou/) · [Buy Me a Coffee](https://buymeacoffee.com/iad1tya) · [GitHub Sponsors](https://github.com/sponsors/iad1tya)
+- **Support page:** [support.iad1tya.cyou](https://support.iad1tya.cyou/)
+- **Buy Me a Coffee:** [buymeacoffee.com/iad1tya](https://buymeacoffee.com/iad1tya)
+- **GitHub Sponsors:** [github.com/sponsors/iad1tya](https://github.com/sponsors/iad1tya)
 
 ---
 
