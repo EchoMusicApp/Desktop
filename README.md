@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/banner.png" alt="Echo Music Desktop" />
+  <img src="./assets/banner.png" alt="Echo Music Desktop" width="100%">
 </p>
 
 <p align="center">
@@ -10,16 +10,46 @@
   <a href="https://desktop.echomusic.fun/">Website</a> ·
   <a href="https://github.com/EchoMusicApp/Desktop/releases/latest">Latest Release</a> ·
   <a href="https://github.com/EchoMusicApp/Echo-Music">Echo Music Android</a> ·
+  <a href="https://discord.gg/Xt5hgsJJuA">Discord</a> ·
   <a href="https://support.iad1tya.cyou/">Support</a>
 </p>
+
+<p align="center">
+  <img src="https://img.shields.io/github/stars/EchoMusicApp/Desktop?style=flat" alt="GitHub stars">
+  <img src="https://img.shields.io/github/v/release/EchoMusicApp/Desktop?style=flat" alt="Latest release">
+  <img src="https://img.shields.io/github/license/EchoMusicApp/Desktop?style=flat" alt="License: GPL-3.0">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=flat" alt="Platforms: macOS, Windows, Linux">
+</p>
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [Echo Connect](#echo-connect-lan-continuity--sync)
+- [Downloads](#downloads)
+- [Keyboard Shortcuts](#keyboard-shortcuts)
+- [Building from Source](#building-from-source)
+- [Privacy & Security](#privacy--security)
+- [Community](#community)
+- [Support](#support)
+- [Credits & Upstream](#credits--upstream)
+- [Powered by](#powered-by)
+- [License & Legal](#license--legal)
 
 ---
 
 ## Overview
 
+
 **Echo Music Desktop** brings the ad-free YouTube Music experience from [Echo Music](https://github.com/EchoMusicApp/Echo-Music) natively to **macOS**, **Windows**, and **Linux**. Written in Go using `mygo`, it launches quickly, uses minimal memory, and integrates deeply with desktop surfaces like the MacBook notch, menu bar / system tray, Discord Rich Presence, and a local MCP server.
 
-### Screenshots
+---
+
+## Screenshots
+
 
 | Full-Screen 3D Album Art | Full-Screen Synced Lyrics |
 | :---: | :---: |
@@ -28,6 +58,7 @@
 ---
 
 ## Features
+
 
 - **Native Go + Hardware UI**: Compiled native binary with GPU-accelerated rendering and fast cold starts across macOS, Windows, and Linux.
 - **MacBook Notch & Menu Bar Players**: Compact dynamic notch island with a wavy progress scrubber and live lyric line, plus a menu bar / tray mini player with Up Next queue controls.
@@ -45,6 +76,7 @@
 
 ## Echo Connect (LAN Continuity & Sync)
 
+
 **Echo Connect** pairs **Echo Music Desktop** with **[Echo Music (Android)](https://github.com/EchoMusicApp/Echo-Music)** over your local Wi-Fi network using mDNS (`_echomusic._tcp.`) and a local HTTP/1.1 JSON API — no external servers required.
 
 ### Highlights
@@ -60,6 +92,7 @@
 
 ## Downloads
 
+
 Prebuilt installers and packages are published directly on [GitHub Releases](https://github.com/EchoMusicApp/Desktop/releases/latest) and on [desktop.echomusic.fun](https://desktop.echomusic.fun/):
 
 | Platform | Architecture | Formats |
@@ -71,6 +104,7 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 ---
 
 ## Keyboard Shortcuts
+
 
 | Action | Shortcut |
 | --- | --- |
@@ -84,6 +118,7 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 ---
 
 ## Building from Source
+
 
 ### Prerequisites
 
@@ -119,19 +154,29 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 
 ## Privacy & Security
 
+
 - **Privacy**: See [docs/PRIVACY.md](./docs/PRIVACY.md) for details on what stays local on your device and how the optional anonymous install ping works.
 - **Security**: See [SECURITY.md](./SECURITY.md) for vulnerability reporting instructions.
 - **Contributing**: See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup and pull request guidelines.
 
 ---
 
+## Community
+
+- **Discord**: [Join the Echo Music Discord server](https://discord.gg/Xt5hgsJJuA) for support, announcements and discussion.
+- **Bugs & features**: open an issue in this repository, following its template. Android app issues belong in [EchoMusicApp/Echo-Music](https://github.com/EchoMusicApp/Echo-Music/issues/new/choose).
+
+---
+
 ## Support
+
 
 - **Support development**: [support.iad1tya.cyou](https://support.iad1tya.cyou/) · [Buy Me a Coffee](https://buymeacoffee.com/iad1tya) · [GitHub Sponsors](https://github.com/sponsors/iad1tya)
 
 ---
 
 ## Credits & Upstream
+
 
 **Echo Music Desktop** is forked from and built upon **[Meiro](https://github.com/elianiva/meiro)** by **[Dicha Zelianivan Arkana (`elianiva`)](https://github.com/elianiva)**. Special thanks to `@elianiva` for creating Meiro and the native Go + `mygo` desktop foundation that made this project possible.
 
@@ -142,11 +187,13 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 
 ## Powered by
 
+
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
 
 ---
 
 ## License & Legal
+
 
 - **License**: This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](./LICENSE). In accordance with GPL-3.0, upstream copyright and license notices are preserved, and any redistributed or modified versions must also be licensed under GPL-3.0.
 - **No Affiliation / Trademark Notice**: Echo Music Desktop is an independent open-source project and is **not affiliated with, endorsed by, or sponsored by YouTube, YouTube Music, Google LLC, or Alphabet Inc.** "YouTube" and "YouTube Music" are trademarks of Google LLC; all album artwork, audio streams, and metadata belong to their respective copyright holders.
