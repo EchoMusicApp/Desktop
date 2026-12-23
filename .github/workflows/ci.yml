@@ -49,6 +49,7 @@ jobs:
             echo "::endgroup::"
           done
 
+# macOS excluded from blocking matrix: GitHub macOS runners queue/cancel (run 51183718905); darwin cross-compile in verify remains blocking.
   test:
     strategy:
       fail-fast: false
@@ -56,8 +57,6 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux
-          - os: macos-latest
-            platform: darwin
           - os: windows-latest
             platform: windows
     runs-on: ${{ matrix.os }}
@@ -115,7 +114,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: darwin-universal, os: macos-latest }
           - { platform: linux-amd64, os: ubuntu-latest }
           - { platform: linux-arm64, os: ubuntu-latest }
           - { platform: windows-amd64, os: ubuntu-latest }
