@@ -1,0 +1,113 @@
+name: Bug Report
+description: Report a reproducible bug in Echo Music Desktop. Incomplete reports are closed.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Before you submit
+
+        - Search existing issues first — duplicates are closed.
+        - Update to the **latest Desktop release** and confirm the bug still happens.
+        - Support questions and setup help belong on [Discord](https://discord.gg/Xt5hgsJJuA), not here.
+        - Android app bugs belong in [EchoMusicApp/Echo-Music](https://github.com/EchoMusicApp/Echo-Music/issues/new/choose).
+
+        **Every field below is required, including a screenshot or screen recording.
+        Reports that do not follow this template are closed automatically.**
+        Edit the report to add the missing details and it will be reopened.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What is the bug? Be specific — which screen, which action, what goes wrong.
+      placeholder: e.g. Clicking a playlist opens it, but pressing play does nothing and the progress bar stays at 0:00.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps, starting from launching the app. Someone else must be able to reproduce it from these steps alone.
+      placeholder: |
+        1. Launch Echo Music Desktop
+        2. Open Library > Playlists
+        3. Click a playlist, then press play
+        4. Nothing plays, progress stays at 0:00
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What should have happened?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What actually happened? Include any error message exactly as shown.
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or screen recording
+      description: Required. Drag and drop a screenshot or screen recording showing the bug. For audio-only bugs, attach a recording with sound or a screenshot of the player state.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Echo Music Desktop version
+      description: Reports on old versions are closed.
+      placeholder: e.g. 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS version and architecture
+      placeholder: e.g. macOS 15.2 arm64 / Windows 11 x64 / Ubuntu 24.04 x64
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - Once
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or crash output
+      description: Required for crashes. Paste the terminal/log output here, or write "Not a crash" if the app does not crash. Remove personal information first.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched existing issues and this is not a duplicate
+          required: true
+        - label: I am on the latest Desktop release and the bug still happens
+          required: true
+        - label: I attached a screenshot or screen recording above
+          required: true
