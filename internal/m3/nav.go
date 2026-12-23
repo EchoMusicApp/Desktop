@@ -32,12 +32,14 @@ var railSpring = Spring{260, 1}
 const railFadeGain = 3
 
 type RailSpec struct {
-	Items      []NavItem
-	Footer     []NavItem
-	Selected   string
-	Expanded   bool
-	HideToggle bool
-	TopInset   float32
+	Items       []NavItem
+	Footer      []NavItem
+	Selected    string
+	Expanded    bool
+	HideToggle  bool
+	Scrollable  bool
+	TopInset    float32
+	BottomInset float32
 }
 
 type RailEvent struct {
@@ -48,13 +50,19 @@ type RailEvent struct {
 func Rail(c *ui.Context, spec RailSpec) RailEvent {
 	var event RailEvent
 	sc := Of(c).Scheme
-	rail := ui.Column(c.Key("m3-rail"))
+	var rail ui.Element
+	if spec.Scrollable {
+		rail = ui.Scroll(c.Key("m3-rail")).MinHeight(0)
+	} else {
+		rail = ui.Column(c.Key("m3-rail"))
+	}
 	p := Animate(rail, "expand", pick(spec.Expanded, float32(1), 0), railSpring)
 	p = min(max(p, 0), 1)
 	railWidth := RailCollapsed + (RailExpanded-RailCollapsed)*p
 	expanded := p > 0.5
 	fade := min(abs32(2*p-1)*railFadeGain, 1)
-	rail.Width(railWidth).Shrink(0).FillHeight().ClipX().PaddingY(12).Gap(4).
+	rail.Width(railWidth).Shrink(0).FillHeight().ClipX().
+		Padding(12, 0, 12+spec.BottomInset).Gap(4).
 		Background(sc.SurfaceContainerLow)
 	rail.AlignItems(ui.Start).Children(func() {
 		if spec.TopInset > 0 {
