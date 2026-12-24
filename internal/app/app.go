@@ -34,6 +34,9 @@ import (
 )
 
 type app struct {
+	video       videoState
+	videoSource videoResolver
+
 	mcp                                  *mcpcontrol.Server
 	mcpSearch, mcpAdd, mcpPlayback       mcpcontrol.Limiter
 	mcpLocal, mcpRatings, mcpCollections mcpcontrol.Limiter
@@ -226,6 +229,7 @@ func newApp() *app {
 	}
 	a.notifications = mygo.NotificationsSupported
 	a.scrobble = newScrobbler()
+	a.videoSource = resolveVideo(youtube.NewClient(youtube.Options{}))
 	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), &a.audioAuth, &a.traces)), a.settings.Volume)
 	a.aiFilter = newAIFilter()
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)

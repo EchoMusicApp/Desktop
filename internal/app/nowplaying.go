@@ -547,8 +547,18 @@ func (a *app) nowPlayingArtworkRect(c *ui.Context, imageSize int, artW, artH, ra
 	key := itemKey("now-playing-menu", a.current)
 	var menuButton ui.Element
 	sc := m3.Of(c).Scheme
+	picture := a.currentVideo()
 	artwork := a.playerArtworkRect(&a.nowPlaying.cover, c, a.current.Thumbnail, imageSize, artW, artH, radius, func() {
-		if a.current.IsVideo() {
+		if picture != nil {
+			// Built before it is ready too, as showing it is what loads it;
+			// until then it draws nothing over the cover.
+			screen := ui.Video(c, picture).Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
+				Size(artW, artH).Radius(radius).Fit(ui.Contain)
+			if picture.Ready() {
+				screen.Background(ui.RGB(0, 0, 0))
+			}
+		}
+		if a.current.IsVideo() && (picture == nil || !picture.Ready()) {
 			m3.VideoBadge(c, artH)
 		}
 		ui.Row(c).Gap(6).Attach(ui.AnchorTopRight, ui.AnchorTopRight).Top(8).Right(8).Children(func() {
