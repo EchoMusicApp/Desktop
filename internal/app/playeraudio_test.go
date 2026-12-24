@@ -3,7 +3,9 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -90,13 +92,23 @@ func TestTheCodecShowsOnlyWhenSwitchedOnAndForTheCurrentSong(t *testing.T) {
 func TestClickingTheCodecOpensPlaybackDetails(t *testing.T) {
 	a := newTestApp(t)
 	a.settings.ShowCodec = true
+	a.settings.NormalizeLoudness = true
+	a.settings.EQOn = true
 	a.current = youtube.MusicItem{VideoID: "v1", Title: "Song One", Artists: "Artist"}
 	a.playing = playingAudio{
 		videoID: "v1",
 		url:     "https://rr1---sn.googlevideo.com/videoplayback?itag=251&mime=audio%2Fwebm&clen=1000000&dur=60",
 		codec:   "OPUS • 130 kbps",
+		origin:  "YouTube",
+		stages: []resolveStep{
+			{stage: "Download", result: "not downloaded"},
+			{stage: "Song cache", result: "miss"},
+			{stage: "Add-ons", result: "no match"},
+			{stage: "YouTube", result: "stream resolved"},
+		},
+		resolvedIn: 1500 * time.Millisecond,
 	}
-	tt := ui.NewTester(a.view, 1280, 800)
+	tt := ui.NewTester(a.view, 1280, 1600)
 	tt.Frame()
 	a.openPlayer(tabQueue, false)
 	afterAnimations(tt)
@@ -107,7 +119,13 @@ func TestClickingTheCodecOpensPlaybackDetails(t *testing.T) {
 	if a.nerd == nil || !a.nerd.open {
 		t.Fatal("clicking the codec did not open the playback details")
 	}
-	for _, want := range []string{"OPUS • 130 kbps", "itag 251: Opus, ~130 kbps", "rr1---sn.googlevideo.com"} {
+	for _, want := range []string{
+		"OPUS • 130 kbps", "itag 251: Opus, ~130 kbps", "rr1---sn.googlevideo.com",
+		"Resolution", "Download", "not downloaded", "Song cache", "miss", "Add-ons", "no match",
+		"YouTube", "stream resolved", "Resolved in", "1.5s",
+		"Stream", "Playback", "Loudness normalization", "Loudness preset", "Normal",
+		"Equaliser", "Crossfade", "Output",
+	} {
 		if !tt.HasText(want) {
 			t.Errorf("the playback details do not mention %q: %q", want, tt.Texts())
 		}
@@ -124,16 +142,44 @@ func TestClickingTheCodecOpensPlaybackDetails(t *testing.T) {
 func TestPlaybackDetailsNameTheCodecAndAddonSource(t *testing.T) {
 	a := newTestApp(t)
 	a.current = youtube.MusicItem{VideoID: "v1", Title: "Song One", Artists: "Artist"}
-	a.playing = playingAudio{videoID: "v1", url: "http://127.0.0.1:5000/cache/v1", codec: "FLAC • Lossless", addon: "NetEase Lossless"}
+	a.playing = playingAudio{
+		videoID: "v1", url: "http://127.0.0.1:5000/cache/v1", codec: "FLAC • Lossless",
+		addon: "NetEase Lossless", addonFormat: "FLAC", addonQuality: "LOSSLESS",
+		origin: "Add-on", resolvedIn: time.Second,
+		stages: []resolveStep{
+			{stage: "Download", result: "not downloaded"},
+			{stage: "Song cache", result: "miss"},
+			{stage: "Add-ons", result: "NetEase Lossless — FLAC • Lossless"},
+		},
+	}
 	rows := map[string]string{}
+	var labels []string
 	for _, row := range a.playbackDetails() {
-		rows[row.label] = row.value
+		if !row.heading {
+			rows[row.label] = row.value
+			labels = append(labels, row.label)
+		}
 	}
 	if rows["Codec"] != "FLAC • Lossless" {
 		t.Errorf("Codec row = %q, want the playing codec even with the player chip off", rows["Codec"])
 	}
 	if rows["Source"] != "Add-on: NetEase Lossless" {
 		t.Errorf("Source row = %q, want the add-on that served the stream", rows["Source"])
+	}
+	for label, want := range map[string]string{
+		"Download":       "not downloaded",
+		"Song cache":     "miss",
+		"Add-ons":        "NetEase Lossless — FLAC • Lossless",
+		"Add-on format":  "FLAC",
+		"Add-on quality": "LOSSLESS",
+		"Resolved in":    "1s",
+	} {
+		if rows[label] != want {
+			t.Errorf("%s row = %q, want %q", label, rows[label], want)
+		}
+	}
+	if !slices.Contains(labels, "Loudness normalization") || !slices.Contains(labels, "Output") {
+		t.Errorf("playback pipeline rows missing from %v", labels)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -21,6 +22,27 @@ func TestMacLoadsLegacyDesktopSettingsWithoutTrayOrBanners(t *testing.T) {
 	s := Load(path)
 	if s.CloseToTray == nil || !*s.CloseToTray || s.Volume != 42 {
 		t.Fatal("unrelated playback preferences changed")
+	}
+}
+
+func TestSavedEQPresetsAreCleanedUpOnLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	data := `{"eqPresets":[
+		{"name":"  Warm  ","bands":[20,-20,0,0,0,0,0,0,0,0]},
+		{"name":"Short","bands":[1,2]},
+		{"name":"","bands":[0,0,0,0,0,0,0,0,0,0]},
+		{"name":"warm","bands":[1,1,1,1,1,1,1,1,1,1]}
+	]}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := Load(path).EQPresets
+	if len(got) != 1 {
+		t.Fatalf("loaded presets = %+v, want only the usable unique preset", got)
+	}
+	want := []float64{12, -12, 0, 0, 0, 0, 0, 0, 0, 0}
+	if got[0].Name != "Warm" || !slices.Equal(got[0].Bands, want) {
+		t.Errorf("loaded preset = %+v, want Warm with %v", got[0], want)
 	}
 }
 

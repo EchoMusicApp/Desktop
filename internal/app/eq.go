@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/player"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 )
 
 var eqLabels = [player.EQBandCount]string{"31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"}
@@ -126,6 +130,43 @@ func (a *app) loadEQ() {
 	a.normalizeEQBands()
 	copy(a.eqApplied[:], a.settings.EQBands)
 	a.player.SetEQ(a.eqBands())
+}
+
+// eqPresetState is the Sound settings' saved-preset form.
+type eqPresetState struct {
+	name string
+	err  string
+}
+
+// saveEQPreset saves the current ten-band curve under the typed name. A name
+// already used by a saved preset updates that preset instead of duplicating it.
+func (a *app) saveEQPreset() bool {
+	s := &a.eqPreset
+	name := strings.TrimSpace(s.name)
+	if name == "" {
+		s.err = "Enter a name for the preset."
+		return false
+	}
+	if len([]rune(name)) > settings.MaxEQPresetName {
+		s.err = fmt.Sprintf("Use %d characters or fewer for the preset name.", settings.MaxEQPresetName)
+		return false
+	}
+	a.normalizeEQBands()
+	bands := slices.Clone(a.settings.EQBands)
+	s.err = ""
+	for i := range a.settings.EQPresets {
+		if strings.EqualFold(strings.TrimSpace(a.settings.EQPresets[i].Name), name) {
+			a.settings.EQPresets[i].Name = name
+			a.settings.EQPresets[i].Bands = bands
+			s.name = ""
+			a.saveSettings()
+			return true
+		}
+	}
+	a.settings.EQPresets = append(a.settings.EQPresets, settings.EQPreset{Name: name, Bands: bands})
+	s.name = ""
+	a.saveSettings()
+	return true
 }
 
 func (a *app) normalizeEQBands() {

@@ -4,6 +4,7 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,6 +121,111 @@ func TestPresetsMatchTheAndroidApp(t *testing.T) {
 	}
 	if len(eqPresets) != 17 {
 		t.Errorf("%d presets, want the Android app's 17", len(eqPresets))
+	}
+}
+
+func TestSavedEQPresetsCanBeSavedAppliedDeletedAndSurviveARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	a := newTestApp(t)
+	a.saver.Path = path
+	a.router.Push("/settings")
+	tt := ui.NewTester(a.view, 1000, 4400)
+	tt.Frame()
+	openSoundSettings(t, tt)
+
+	if err := tt.Click("Equaliser on"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Jazz"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	jazz := slices.Clone(a.settings.EQBands)
+
+	if err := tt.Click("Preset name"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("My Jazz")
+	tt.Frame()
+	if err := tt.Click("Save preset"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.settings.EQPresets) != 1 {
+		t.Fatalf("saved presets = %+v, want one", a.settings.EQPresets)
+	}
+	saved := a.settings.EQPresets[0]
+	if saved.Name != "My Jazz" || !slices.Equal(saved.Bands, jazz) {
+		t.Fatalf("saved preset = %+v, want My Jazz with the Jazz bands %v", saved, jazz)
+	}
+	if a.eqPreset.name != "" {
+		t.Errorf("preset name input = %q, want cleared after saving", a.eqPreset.name)
+	}
+
+	// Overwriting with the same name (ignoring case) updates the curve instead
+	// of adding a duplicate.
+	if err := tt.Click("Rock"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	rock := slices.Clone(a.settings.EQBands)
+	if err := tt.Click("Preset name"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("my jazz")
+	tt.Frame()
+	if err := tt.Click("Save preset"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.settings.EQPresets) != 1 || a.settings.EQPresets[0].Name != "my jazz" || !slices.Equal(a.settings.EQPresets[0].Bands, rock) {
+		t.Fatalf("saved presets after overwriting = %+v, want one updated my jazz with %v", a.settings.EQPresets, rock)
+	}
+
+	// Applying the saved preset changes the active curve back.
+	if err := tt.Click("Flat"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("my jazz"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Equal(a.settings.EQBands, rock) || !slices.Equal(a.eqApplied[:], rock) {
+		t.Errorf("bands = %v, applied = %v, want the saved curve %v", a.settings.EQBands, a.eqApplied, rock)
+	}
+
+	a.saver.Wait()
+	restarted := newTestApp(t)
+	restarted.settings = settings.Load(path)
+	if len(restarted.settings.EQPresets) != 1 || restarted.settings.EQPresets[0].Name != "my jazz" || !slices.Equal(restarted.settings.EQPresets[0].Bands, rock) {
+		t.Errorf("after a restart saved presets = %+v, want my jazz with %v", restarted.settings.EQPresets, rock)
+	}
+
+	if err := tt.Click("Remove preset my jazz"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.settings.EQPresets) != 0 {
+		t.Errorf("saved presets after removing = %+v, want none", a.settings.EQPresets)
+	}
+	a.saver.Wait()
+	if len(settings.Load(path).EQPresets) != 0 {
+		t.Error("removing the preset did not persist")
+	}
+}
+
+func TestSavingAnEQPresetNeedsAValidName(t *testing.T) {
+	a := newTestApp(t)
+	a.settings.EQPresets = nil
+	a.eqPreset.name = "   "
+	if a.saveEQPreset() || a.eqPreset.err == "" || len(a.settings.EQPresets) != 0 {
+		t.Errorf("blank preset name returned err=%q presets=%+v", a.eqPreset.err, a.settings.EQPresets)
+	}
+	a.eqPreset.name = strings.Repeat("x", settings.MaxEQPresetName+1)
+	if a.saveEQPreset() || a.eqPreset.err == "" || len(a.settings.EQPresets) != 0 {
+		t.Errorf("overlong preset name returned err=%q presets=%+v", a.eqPreset.err, a.settings.EQPresets)
 	}
 }
 

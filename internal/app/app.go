@@ -194,6 +194,7 @@ type app struct {
 
 	eqApplied  [player.EQBandCount]float64
 	eqDebounce task
+	eqPreset   eqPresetState
 
 	lyricsSource   lyrics.Source
 	lyricsPrefetch task
