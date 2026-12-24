@@ -54,6 +54,7 @@ var settingsRows = []settingsRow{
 
 	{key: "h-look", heading: "Appearance and sound"},
 	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar codec show codec on player bitrate", card: (*app).appearanceCard},
+	{key: "floating-lyrics", search: "floating lyrics pin lyrics on screen overlay always on top window card pill vinyl style font animation karaoke", card: (*app).floatingLyricsCard},
 	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser equalizer bass treble preset volume", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
@@ -230,10 +231,11 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Appearance",
-		subtitle: "Customize theme mode, dynamic colors, player progress bar, and UI zoom.",
+		subtitle: "Customize theme mode, dynamic colors, player progress bar, UI zoom, and floating lyrics.",
 		icon:     m3.IconPalette,
 		render: func(a *app, c *ui.Context) {
 			a.appearanceCard(c)
+			a.floatingLyricsCard(c)
 		},
 	},
 	{

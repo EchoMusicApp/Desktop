@@ -204,11 +204,23 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		a.keyboard.keys = nil
 		a.keyboard.problem = ""
 	}
+	if s.FloatingLyrics && !previous.FloatingLyrics {
+		a.loadFloatingLyrics()
+	}
 	if s.ShowTray != previous.ShowTray || s.TrayMark != previous.TrayMark || s.ShowNotch != previous.ShowNotch ||
+		s.FloatingLyrics != previous.FloatingLyrics ||
+		s.FloatingLyricsStyle != previous.FloatingLyricsStyle || s.FloatingLyricsAnimation != previous.FloatingLyricsAnimation ||
+		s.FloatingLyricsSize != previous.FloatingLyricsSize || s.FloatingLyricsHideNext != previous.FloatingLyricsHideNext ||
+		s.FloatingLyricsFont != previous.FloatingLyricsFont || s.FloatingLyricsWide != previous.FloatingLyricsWide ||
+		s.FloatingLyricsLayout != previous.FloatingLyricsLayout ||
 		s.DiscordPresence != previous.DiscordPresence ||
 		s.Volume != previous.Volume || s.NormalizeLoudness != previous.NormalizeLoudness ||
 		s.LogVolume != previous.LogVolume {
 		a.syncSystemMedia()
+	}
+	if s.FloatingLyricsSize != previous.FloatingLyricsSize || s.FloatingLyricsWide != previous.FloatingLyricsWide ||
+		s.FloatingLyricsLayout != previous.FloatingLyricsLayout {
+		a.fitFloatingLyrics(s.FloatingLyricsLayout, s.FloatingLyricsSize, s.FloatingLyricsWide)
 	}
 	if s.GlobalShortcut != previous.GlobalShortcut {
 		a.syncShortcut()
