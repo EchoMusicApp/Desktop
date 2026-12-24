@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -63,6 +64,7 @@ type Settings struct {
 	EQOn               bool              `json:"eqOn"`
 	EQBands            []float64         `json:"eqBands,omitempty"`
 	EQMode             int               `json:"eqMode,omitempty"` // 0 simple (Bass/Mid/Treble), 1 advanced (ten bands)
+	EQPresets          []EQPreset        `json:"eqPresets,omitempty"`
 	Crossfade          bool              `json:"crossfade,omitempty"`
 	CrossfadeSeconds   int               `json:"crossfadeSeconds,omitempty"`
 	PodcastSpeed       float64           `json:"podcastSpeed,omitempty"`
@@ -132,7 +134,63 @@ func (s *Settings) clone() Settings {
 	c.Recent = slices.Clone(s.Recent)
 	c.Shortcuts = maps.Clone(s.Shortcuts)
 	c.Addons = slices.Clone(s.Addons)
+	c.EQPresets = cloneEQPresets(s.EQPresets)
 	return c
+}
+
+// MaxEQPresetName is the longest name a saved equaliser preset can have.
+const MaxEQPresetName = 40
+
+const (
+	eqPresetBandCount = 10
+	eqPresetMaxGainDB = 12
+)
+
+// EQPreset is a named equaliser curve saved by the user.
+type EQPreset struct {
+	Name  string    `json:"name"`
+	Bands []float64 `json:"bands"`
+}
+
+func cloneEQPresets(in []EQPreset) []EQPreset {
+	if in == nil {
+		return nil
+	}
+	out := make([]EQPreset, len(in))
+	for i, preset := range in {
+		out[i] = EQPreset{Name: preset.Name, Bands: slices.Clone(preset.Bands)}
+	}
+	return out
+}
+
+// cleanEQPresets keeps usable saved curves and drops malformed entries from
+// hand-edited settings files.
+func cleanEQPresets(in []EQPreset) []EQPreset {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []EQPreset
+	for _, preset := range in {
+		name := strings.TrimSpace(preset.Name)
+		if name == "" || len([]rune(name)) > MaxEQPresetName || len(preset.Bands) != eqPresetBandCount {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		bands := make([]float64, eqPresetBandCount)
+		for i, gain := range preset.Bands {
+			if math.IsNaN(gain) || math.IsInf(gain, 0) {
+				gain = 0
+			}
+			bands[i] = min(max(gain, -eqPresetMaxGainDB), eqPresetMaxGainDB)
+		}
+		out = append(out, EQPreset{Name: name, Bands: bands})
+	}
+	return out
 }
 
 // Addon is an audio add-on server (Settings > Extensions, as in the Android app).
@@ -249,6 +307,7 @@ func Parse(data []byte) (Settings, error) {
 		read.NotifyTrack, read.ShowTray = false, false
 	}
 	read.CrossfadeSeconds = ClampCrossfade(read.CrossfadeSeconds)
+	read.EQPresets = cleanEQPresets(read.EQPresets)
 	return read, nil
 }
 

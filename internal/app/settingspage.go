@@ -54,7 +54,7 @@ var settingsRows = []settingsRow{
 
 	{key: "h-look", heading: "Appearance and sound"},
 	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar codec show codec on player bitrate", card: (*app).appearanceCard},
-	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser equalizer bass treble preset volume", card: (*app).soundCard},
+	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser equalizer bass treble preset presets save saved custom bands volume", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
 	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
@@ -238,7 +238,7 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Playback & Sound",
-		subtitle: "Configure audio quality, loudness preset, crossfade, AI track filtering, and equalizer.",
+		subtitle: "Configure audio quality, loudness preset, crossfade, AI track filtering, and the equalizer with saved presets.",
 		icon:     m3.IconMusicNote,
 		render: func(a *app, c *ui.Context) {
 			a.playbackCard(c)
@@ -635,6 +635,7 @@ func (a *app) eqControls(c *ui.Context) {
 	} else {
 		a.eqBandSliders(c, disabled)
 	}
+	a.eqSavedPresets(c, disabled)
 	for _, group := range eqPresetGroups {
 		ui.Column(c).Gap(8).Children(func() {
 			m3.Text(c, m3.LabelLarge, group.title).TextColor(sc.OnSurfaceVariant)
@@ -651,6 +652,66 @@ func (a *app) eqControls(c *ui.Context) {
 			})
 		})
 	}
+}
+
+// eqSavedPresets shows the user's saved curves and lets them save the current
+// curve under a name. Applying a saved curve works like a built-in preset.
+func (a *app) eqSavedPresets(c *ui.Context, disabled bool) {
+	sc := m3.Of(c).Scheme
+	ui.Column(c).Gap(8).Children(func() {
+		m3.Text(c, m3.LabelLarge, "My presets").TextColor(sc.OnSurfaceVariant)
+		if len(a.settings.EQPresets) == 0 {
+			m3.Text(c, m3.BodySmall, "Tune the equaliser and save the curve here to reuse it later.").TextColor(sc.OnSurfaceVariant).LineHeight(1.35)
+		} else {
+			remove := -1
+			ui.Column(c).Gap(4).Children(func() {
+				for i, preset := range a.settings.EQPresets {
+					selected := slices.Equal(a.settings.EQBands, preset.Bands)
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						if m3.Button(c, m3.ButtonSpec{
+							Label: preset.Name, Kind: m3.Tonal, Size: m3.ExtraSmall32,
+							Toggle: true, Selected: selected, Disabled: disabled,
+							Key: "eq-saved-preset-" + strconv.Itoa(i),
+						}).Clicked() {
+							a.setEQBands(preset.Bands, true)
+						}
+						if m3.IconButton(c, m3.IconButtonSpec{
+							Icon: m3.IconDelete, Label: "Remove preset " + preset.Name,
+							Kind: m3.StandardIcon, Size: m3.ExtraSmall32,
+							Key: "eq-saved-remove-" + strconv.Itoa(i),
+						}).Clicked() {
+							remove = i
+						}
+					})
+				}
+			})
+			if remove >= 0 {
+				a.settings.EQPresets = slices.Delete(a.settings.EQPresets, remove, remove+1)
+				if len(a.settings.EQPresets) == 0 {
+					a.settings.EQPresets = nil
+				}
+				a.saveSettings()
+			}
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			input := ui.TextInputBase(c.Key("eq-preset-name"), &a.eqPreset.name).
+				MinWidth(0).Grow(1).MaxWidth(320).Height(40).Padding(8, 12).Radius(m3.Medium).
+				Background(sc.SurfaceContainerHigh).TextColor(sc.OnSurface).FontSize(14).
+				Label("Preset name").Placeholder("Preset name").OnSubmit(func() { a.saveEQPreset() })
+			if input.Changed() {
+				a.eqPreset.err = ""
+			}
+			if m3.Button(c, m3.ButtonSpec{
+				Label: "Save preset", Icon: m3.IconAdd, Kind: m3.Filled,
+				Size: m3.Small40, Key: "eq-preset-save",
+			}).Clicked() {
+				a.saveEQPreset()
+			}
+		})
+		if a.eqPreset.err != "" {
+			m3.Text(c, m3.BodySmall, a.eqPreset.err).TextColor(sc.Error).MaxLines(2)
+		}
+	})
 }
 
 // setEQBands replaces all ten bands. now applies and saves at once (presets);
