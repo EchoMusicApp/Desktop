@@ -310,7 +310,7 @@ jobs:
           TAG: ${{ needs.gate.outputs.tag }}
         run: |
           python3 - << 'PY'
-          import json, os, subprocess, urllib.request
+          import html, json, os, re, subprocess, urllib.request
 
           webhook = os.environ.get("DISCORD_RELEASE_WEBHOOK", "").strip()
           if not webhook:
@@ -322,21 +322,62 @@ jobs:
           )
           release = json.loads(raw)
           body = (release.get("body") or "").strip()
+          url = release["html_url"]
+          image = None
+          match = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', body, re.I)
+          if not match:
+              match = re.search(r'!\[[^\]]*\]\((https?://[^)\s]+)', body)
+          if match:
+              image = match.group(1)
+          body = re.sub(r'<img[^>]*>', '', body, flags=re.I)
+          body = re.sub(r'!\[[^\]]*\]\([^)]+\)', '', body)
+          body = re.sub(r'<br\s*/?>', '\n', body, flags=re.I)
+          body = re.sub(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', r'[\2](\1)', body, flags=re.I | re.S)
+          body = re.sub(r'</?(?:p|div|h[1-6]|li|ul|ol|blockquote)[^>]*>', '\n', body, flags=re.I)
+          body = re.sub(r'<[^>]+>', '', body)
+          body = html.unescape(body)
+          lines = []
+          skipping = False
+          for line in body.splitlines():
+              heading = re.match(r'^\s*#{1,6}\s+(.*\S)\s*$', line)
+              if heading:
+                  title = heading.group(1).strip().lower()
+                  skipping = title.startswith(("new contributors", "full changelog"))
+                  if skipping:
+                      continue
+              if skipping:
+                  continue
+              if re.match(r'^\s*\**full changelog\**\s*:', line, re.I):
+                  continue
+              if re.match(r'^\s*[-*+]\s+.*\bby\s+@[\w-]+\s+in\s+https?://github\.com/\S+/pull/\d+\s*$', line):
+                  continue
+              lines.append(line.rstrip())
+          body = "\n".join(lines)
+          body = re.sub(r'(?m)^(\s*)[*+]\s+', r'\1- ', body)
+          body = re.sub(r'([^\n])\n(#{2,3}\s)', r'\1\n\n\2', body)
+          body = re.sub(r'\n{3,}', '\n\n', body).strip()
+          body = re.sub(r"(?im)^#{1,6}\s+what's changed\s*\n+(?=#{1,6}\s|\Z)", '', body).strip()
+          
           if len(body) > 3500:
-              body = body[:3500].rsplit("\n", 1)[0] + "\n\n..."
+              body = body[:3500].rsplit("\n", 1)[0].rstrip() + f"\n\n[Read full release notes]({url})"
+          embed = {
+              "title": f"Echo Music Desktop {tag} released",
+              "description": body or "A new version of Echo Music Desktop is available.",
+              "url": url,
+              "color": 15158332,
+              "fields": [
+                  {"name": "Version", "value": tag, "inline": True},
+                  {"name": "Download", "value": f"[GitHub Release]({url})", "inline": True},
+              ],
+              "footer": {"text": "Echo Music - free and open-source music player"},
+          }
+          if image:
+              embed["image"] = {"url": image}
           payload = {
               "username": "Echo Music",
-              "embeds": [{
-                  "title": f"Echo Music Desktop {tag} released",
-                  "description": body or "A new version of Echo Music Desktop is available.",
-                  "url": release["html_url"],
-                  "color": 15158332,
-                  "fields": [
-                      {"name": "Version", "value": tag, "inline": True},
-                      {"name": "Download", "value": f"[GitHub Release]({release['html_url']})", "inline": True},
-                  ],
-                  "footer": {"text": "Echo Music - free and open-source music player"},
-              }],
+              "content": f"@everyone **Echo Music Desktop {tag} is out!**",
+              "allowed_mentions": {"parse": ["everyone"]},
+              "embeds": [embed],
           }
           req = urllib.request.Request(
               webhook,
