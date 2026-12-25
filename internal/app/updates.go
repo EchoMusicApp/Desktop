@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	updateDownloadURL      = "https://desktop.echomusic.fun/update"
-	githubLatestReleaseURL = "https://api.github.com/repos/EchoMusicApp/Desktop/releases/latest"
+	updateDownloadURL      = releasesURL + "/latest"
+	githubLatestReleaseURL = "https://api.github.com/repos/Prometheus-Open/Desktop/releases/latest"
 	updateCheckTimeout     = 10 * time.Second
 )
 
@@ -144,7 +144,7 @@ func (a *app) updateDialog(c *ui.Context) {
 			m3.EmphasizedText(c, m3.HeadlineSmall, "Update available").TextColor(sc.OnSurface)
 		})
 		m3.Text(c, m3.BodyMedium, fmt.Sprintf(
-			"Echo Music %s is available (you are on %s). Visit desktop.echomusic.fun/update to download the latest version.",
+			"Echo Music %s is available (you are on %s). Download the latest version from its GitHub releases page.",
 			a.updates.available, currentAppVersion(),
 		)).TextColor(sc.OnSurfaceVariant).LineHeight(1.45)
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {

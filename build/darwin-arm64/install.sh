@@ -5,7 +5,7 @@
 # checked, in /Applications, or ~/Applications when it cannot write there.
 # Made by mygo build.
 #
-#   curl -fsSL https://github.com/EchoMusicApp/Desktop/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/Prometheus-Open/Desktop/releases/latest/download/install.sh | sh
 #   sh install.sh [ARCHIVE]
 #   sh install.sh --uninstall
 set -eu
@@ -19,7 +19,7 @@ version='1.0.0'
 # Where the manifests of the latest version are, with updates: in the
 # release of the newest tag with the prefix when the repository's releases
 # (api) hold others too.
-releases='https://github.com/EchoMusicApp/Desktop/releases/latest/download/'
+releases='https://github.com/Prometheus-Open/Desktop/releases/latest/download/'
 api=''
 tag_prefix=''
 # macOS: the bundle of the app, its identifier, and the Ed25519 public key
