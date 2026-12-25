@@ -98,7 +98,7 @@ jobs:
             "$ffmpeg" -hide_banner -decoders | grep -E ' (opus|aac) '
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ffmpeg-${{ matrix.platform }}
           path: resources/${{ matrix.platform }}
@@ -233,7 +233,7 @@ jobs:
           esac
           ls -lh artifacts/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: echomusic-${{ matrix.platform }}
           path: artifacts/*
