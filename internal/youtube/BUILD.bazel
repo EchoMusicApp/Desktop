@@ -36,6 +36,7 @@ go_test(
         "integration_test.go",
         "library_test.go",
         "lyrics_test.go",
+        "moods_test.go",
         "playback_test.go",
         "playlists_test.go",
         "podcasts_test.go",

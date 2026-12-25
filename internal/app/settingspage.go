@@ -50,6 +50,7 @@ var settingsRows = []settingsRow{
 	{key: "h-account", heading: "Account and Sync"},
 	{key: "account", search: "sign in profile account session", card: (*app).accountCard},
 	{key: "lastfm", search: "lastfm last.fm scrobble scrobbling api key secret profile", card: (*app).lastFMCard},
+	{key: "listenbrainz", search: "listenbrainz listen brainz scrobble scrobbling user token", card: (*app).listenBrainzCard},
 	{key: "echo-connect", search: "echo connect lan sync pair code spotify playlists handoff remote phone", card: (*app).echoConnectCard},
 
 	{key: "h-look", heading: "Appearance and sound"},
@@ -57,11 +58,12 @@ var settingsRows = []settingsRow{
 	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser equalizer bass treble preset presets save saved custom bands volume", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
-	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
+	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated sponsorblock sponsor intro outro non-music pause muted mute", card: (*app).playbackCard},
 	{key: "audio-quality", search: "audio quality streaming bitrate kbps low medium high lossless opus auto data saver loudness preset quiet normal loud aggressive", card: (*app).audioQualityCard},
 	{key: "extensions", search: "extensions extension add-on addon addons plugin plugins third party lossless flac 320kbps server source bitchord", card: (*app).extensionsCards},
 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
+	{key: "hidden", search: "hidden songs hide video songs music videos block blocked artist artists unblock", card: (*app).hiddenSongsCard},
 
 	{key: "h-system", heading: "System"},
 	{key: "ai-control", search: "mcp ai control agent claude cursor antigravity server prompt", card: (*app).aiControlCard},
@@ -72,6 +74,7 @@ var settingsRows = []settingsRow{
 	{key: "cache", search: "storage cache playback downloads", card: (*app).playbackCacheCard},
 	{key: "privacy", search: "privacy telemetry analytics ping anonymous crash reports data sentry posthog", card: (*app).privacyCard},
 	{key: "history", search: "privacy history listening plays", card: (*app).historyCard},
+	{key: "backup", search: "backup restore export import playlist m3u csv spotify settings history file", card: (*app).backupCard},
 
 	{key: "h-about", heading: "About and support"},
 	{key: "updates", search: "about updates version", card: (*app).updatesCard},
@@ -213,11 +216,12 @@ type settingsCategory struct {
 var settingsCategories = []settingsCategory{
 	{
 		title:    "Account",
-		subtitle: "Manage your YouTube Music session, connected profile, and Last.fm scrobbling.",
+		subtitle: "Manage your YouTube Music session, connected profile, and Last.fm or ListenBrainz scrobbling.",
 		icon:     m3.IconPerson,
 		render: func(a *app, c *ui.Context) {
 			a.accountCard(c)
 			a.lastFMCard(c)
+			a.listenBrainzCard(c)
 		},
 	},
 	{
@@ -238,7 +242,7 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Playback & Sound",
-		subtitle: "Configure audio quality, loudness preset, crossfade, AI track filtering, and the equalizer with saved presets.",
+		subtitle: "Configure audio quality, loudness preset, crossfade, hidden songs, and the equalizer with saved presets.",
 		icon:     m3.IconMusicNote,
 		render: func(a *app, c *ui.Context) {
 			a.playbackCard(c)
@@ -246,6 +250,7 @@ var settingsCategories = []settingsCategory{
 			a.soundCard(c)
 			a.crossfadeCard(c)
 			a.aiFilterCard(c)
+			a.hiddenSongsCard(c)
 		},
 	},
 	{
@@ -275,12 +280,13 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Storage & Privacy",
-		subtitle: "Manage song cache, diagnostics telemetry, and listening history.",
+		subtitle: "Manage song cache, diagnostics telemetry, listening history, backups, and playlist import.",
 		icon:     m3.IconShield,
 		render: func(a *app, c *ui.Context) {
 			a.playbackCacheCard(c)
 			a.privacyCard(c)
 			a.historyCard(c)
+			a.backupCard(c)
 		},
 	},
 	{
@@ -805,6 +811,23 @@ func (a *app) playbackCard(c *ui.Context) {
 			on := a.settings.AutoSkipDisliked
 			if m3.Switch(c, &on, "Skip disliked songs").Changed() {
 				a.settings.AutoSkipDisliked = on
+				a.saveSettings()
+			}
+		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Skip parts without music", "Jump over sponsor messages, intros, outros and talking that listeners marked on SponsorBlock. It is asked with a short code that does not name the song.").Grow(1)
+			on := a.settings.SkipSegments
+			if m3.Switch(c, &on, "Skip parts without music").Changed() {
+				a.settings.SkipSegments = on
+				a.saveSettings()
+				a.loadSegments()
+			}
+		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Pause when muted", "Pause when the volume reaches zero, and play on when you turn it up again.").Grow(1)
+			on := a.settings.PauseOnMute
+			if m3.Switch(c, &on, "Pause when muted").Changed() {
+				a.settings.PauseOnMute = on
 				a.saveSettings()
 			}
 		})

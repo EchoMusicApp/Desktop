@@ -212,7 +212,9 @@ func (a *app) disconnectLastFM() {
 	s.connect.stop()
 	s.load.stop()
 	s.flush.stop()
-	s.listen = nil
+	if a.settings.ListenBrainzUser == "" {
+		s.listen = nil
+	}
 	s.session, s.reconnect, s.connectErr = "", false, ""
 	a.settings.LastFMUser, a.settings.LastFMPaused = "", false
 	s.outbox.Clear()
@@ -236,10 +238,14 @@ func (a *app) setLastFMPaused(paused bool) {
 		return
 	}
 	a.settings.LastFMPaused = paused
-	a.scrobble.listen = nil
+	if a.settings.ListenBrainzUser == "" {
+		a.scrobble.listen = nil
+	}
 	a.saveSettings()
 	if !paused {
-		a.followCurrent()
+		if a.scrobble.listen == nil {
+			a.followCurrent()
+		}
 		a.flushScrobbles()
 	}
 }

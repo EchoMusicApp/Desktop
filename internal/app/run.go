@@ -110,6 +110,7 @@ func Run() {
 		a.syncSystemMedia()
 		a.restoreAccount()
 		a.loadScrobbleSession()
+		a.loadListenBrainz()
 		a.loadHistory()
 		a.startPrivacy()
 		a.checkAndAutoUpdateYtDlp()
@@ -123,7 +124,12 @@ func Run() {
 		a.every(5*time.Minute, a.syncWithPairedPeer)
 		a.every(1*time.Second, a.refreshLANRemoteStates)
 		a.watchSession()
-		a.every(flushInterval, func() { a.update(a.flushScrobbles) })
+		a.every(flushInterval, func() {
+			a.update(func() {
+				a.flushScrobbles()
+				a.flushListenBrainz()
+			})
+		})
 		a.desktop.win.OnClosed(a.stopTicking)
 		mygo.App.OnQuit(a.shutdown)
 	})
@@ -207,6 +213,7 @@ func (a *app) setup() {
 		a.restorePlayback(filepath.Join(directory, "playback.json"))
 		a.openScrobbler(secretfile.File{Path: filepath.Join(directory, "lastfm-session.txt"), Keychain: mygo.Secrets, Name: credentialsKey}, filepath.Join(directory, "lastfm-pending.json"))
 		a.openScrobbleCreds(secretfile.File{Path: filepath.Join(directory, "lastfm-app.json"), Keychain: mygo.Secrets, Name: credentialsKey})
+		a.openListenBrainz(secretfile.File{Path: filepath.Join(directory, "listenbrainz-token.txt"), Keychain: mygo.Secrets, Name: credentialsKey}, filepath.Join(directory, "listenbrainz-pending.json"))
 		a.openCredits(filepath.Join(directory, "credits.json"))
 		a.openDownloads(filepath.Join(directory, "Downloads"))
 	} else {
@@ -283,6 +290,7 @@ func (a *app) shutdown() {
 		a.downloads.writer.Wait()
 		a.playSave.writer.Wait()
 		a.scrobble.outbox.Wait()
+		a.listenBrainz.outbox.Wait()
 		a.scrobble.credits.Wait()
 		a.desktop.close()
 		if a.discord != nil {

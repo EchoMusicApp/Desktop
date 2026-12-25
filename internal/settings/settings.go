@@ -86,6 +86,17 @@ type Settings struct {
 	AudioQuality       AudioQuality      `json:"audioQuality,omitempty"`
 	LoudnessPreset     LoudnessPreset    `json:"loudnessPreset,omitempty"`
 	ShowCodec          bool              `json:"showCodecOnPlayer,omitempty"`
+	SkipSegments       bool              `json:"skipSegments,omitempty"`
+	HideVideos         bool              `json:"hideVideoSongs,omitempty"`
+	PauseOnMute        bool              `json:"pauseOnMute,omitempty"`
+	BlockedArtists     []BlockedArtist   `json:"blockedArtists,omitempty"`
+	ListenBrainzUser   string            `json:"listenBrainzUser,omitempty"`
+}
+
+// BlockedArtist is an artist whose songs are hidden and never played.
+type BlockedArtist struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type TrayMark string
@@ -135,7 +146,28 @@ func (s *Settings) clone() Settings {
 	c.Shortcuts = maps.Clone(s.Shortcuts)
 	c.Addons = slices.Clone(s.Addons)
 	c.EQPresets = cloneEQPresets(s.EQPresets)
+	c.BlockedArtists = slices.Clone(s.BlockedArtists)
 	return c
+}
+
+// Portable is what a backup may hold: no account, no pairing secret, no add-on address and no folder of this computer.
+func (s *Settings) Portable() Settings {
+	c, blank := s.clone(), Defaults()
+	c.TakeLocal(&blank)
+	return c
+}
+
+// TakeLocal copies from from everything that belongs to this computer, so restoring a backup leaves it alone.
+func (s *Settings) TakeLocal(from *Settings) {
+	s.MCPControl, s.OpenAtLogin = from.MCPControl, from.OpenAtLogin
+	s.PremiumOffered, s.AccountAudio, s.PreferSystemYtDlp = from.PremiumOffered, from.AccountAudio, from.PreferSystemYtDlp
+	s.CacheDirectory, s.Recent = from.CacheDirectory, slices.Clone(from.Recent)
+	s.Channel, s.AccountIndex, s.AccountEmail, s.SignInSource = from.Channel, from.AccountIndex, from.AccountEmail, from.SignInSource
+	s.LastFMUser, s.LastFMPaused, s.ListenBrainzUser = from.LastFMUser, from.LastFMPaused, from.ListenBrainzUser
+	s.UsagePing, s.UsagePingDetails, s.UsagePingSent, s.CrashReports = from.UsagePing, from.UsagePingDetails, from.UsagePingSent, from.CrashReports
+	s.LANSync, s.DeviceID, s.DeviceName = from.LANSync, from.DeviceID, from.DeviceName
+	s.PairedPeerID, s.PairedPeerName, s.PairToken = from.PairedPeerID, from.PairedPeerName, from.PairToken
+	s.Addons, s.PreferredAddonID = slices.Clone(from.Addons), from.PreferredAddonID
 }
 
 // MaxEQPresetName is the longest name a saved equaliser preset can have.

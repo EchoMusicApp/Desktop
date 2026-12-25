@@ -156,6 +156,7 @@ func (a *app) reloadSettings(data []byte) {
 	next.SignInSource = a.settings.SignInSource
 	next.LastFMUser = a.settings.LastFMUser
 	next.LastFMPaused = a.settings.LastFMPaused
+	next.ListenBrainzUser = a.settings.ListenBrainzUser
 	next.CacheDirectory = a.settings.CacheDirectory
 	if reflect.DeepEqual(next, a.settings) {
 		return
@@ -222,7 +223,11 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 			a.run(func() { cache.SetLimit(s.CacheSongs) })
 		}
 	}
-	if s.ExcludeAIGenerated != previous.ExcludeAIGenerated {
+	if s.SkipSegments != previous.SkipSegments {
+		a.loadSegments()
+	}
+	if s.ExcludeAIGenerated != previous.ExcludeAIGenerated || s.HideVideos != previous.HideVideos ||
+		!slices.Equal(s.BlockedArtists, previous.BlockedArtists) {
 		a.applyAIFilterChange()
 	}
 }

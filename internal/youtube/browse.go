@@ -211,6 +211,103 @@ func (c *Client) GetExplore(ctx context.Context) (*BrowseResult, error) {
 	return c.browse(ctx, "FEmusic_explore")
 }
 
+func (c *Client) GetCharts(ctx context.Context) (*BrowseResult, error) {
+	return c.browse(ctx, "FEmusic_charts")
+}
+
+// Mood is one mood or genre; Params opens its page.
+type Mood struct {
+	Title, Params string
+	// Color is the 0xAARRGGBB stripe YouTube Music gives it, 0 when it gives none.
+	Color uint32
+}
+
+type MoodGroup struct {
+	Title string
+	Moods []Mood
+}
+
+func (c *Client) GetMoods(ctx context.Context) ([]MoodGroup, error) {
+	raw, err := c.execute(ctx, "browse", map[string]any{"browseId": "FEmusic_moods_and_genres"})
+	if err != nil {
+		return nil, err
+	}
+	return moodGroups(raw)
+}
+
+func (c *Client) GetMood(ctx context.Context, params string) (*BrowseResult, error) {
+	return c.browseWithParams(ctx, "FEmusic_moods_and_genres_category", params)
+}
+
+func moodGroups(raw json.RawMessage) ([]MoodGroup, error) {
+	type runs struct {
+		Runs []struct {
+			Text string `json:"text"`
+		} `json:"runs"`
+	}
+	text := func(r runs) string {
+		if len(r.Runs) == 0 {
+			return ""
+		}
+		return r.Runs[0].Text
+	}
+	var page struct {
+		Contents struct {
+			Single struct {
+				Tabs []struct {
+					Tab struct {
+						Content struct {
+							List struct {
+								Contents []struct {
+									Grid struct {
+										Header struct {
+											Grid struct {
+												Title runs `json:"title"`
+											} `json:"gridHeaderRenderer"`
+										} `json:"header"`
+										Items []struct {
+											Button struct {
+												Text  runs `json:"buttonText"`
+												Solid struct {
+													Color uint32 `json:"leftStripeColor"`
+												} `json:"solid"`
+												Command struct {
+													Browse struct {
+														Params string `json:"params"`
+													} `json:"browseEndpoint"`
+												} `json:"clickCommand"`
+											} `json:"musicNavigationButtonRenderer"`
+										} `json:"items"`
+									} `json:"gridRenderer"`
+								} `json:"contents"`
+							} `json:"sectionListRenderer"`
+						} `json:"content"`
+					} `json:"tabRenderer"`
+				} `json:"tabs"`
+			} `json:"singleColumnBrowseResultsRenderer"`
+		} `json:"contents"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return nil, fmt.Errorf("youtube: decode moods: %w", err)
+	}
+	var groups []MoodGroup
+	for _, tab := range page.Contents.Single.Tabs {
+		for _, section := range tab.Tab.Content.List.Contents {
+			group := MoodGroup{Title: text(section.Grid.Header.Grid.Title)}
+			for _, item := range section.Grid.Items {
+				b := item.Button
+				if title, params := text(b.Text), b.Command.Browse.Params; title != "" && params != "" {
+					group.Moods = append(group.Moods, Mood{Title: title, Params: params, Color: b.Solid.Color})
+				}
+			}
+			if len(group.Moods) > 0 {
+				groups = append(groups, group)
+			}
+		}
+	}
+	return groups, nil
+}
+
 func (c *Client) GetLibrary(ctx context.Context) (*BrowseResult, error) {
 	return c.browse(ctx, "FEmusic_library_landing")
 }

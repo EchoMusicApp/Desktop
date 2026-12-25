@@ -1,0 +1,16 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "listenbrainz",
+    srcs = ["listenbrainz.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/listenbrainz",
+    visibility = ["//:__subpackages__"],
+    deps = ["//internal/lastfm"],
+)
+
+go_test(
+    name = "listenbrainz_test",
+    srcs = ["listenbrainz_test.go"],
+    embed = [":listenbrainz"],
+    deps = ["//internal/lastfm"],
+)

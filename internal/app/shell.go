@@ -72,6 +72,8 @@ func (a *app) view(c *ui.Context) {
 	a.newPlaylistDialog(c)
 	a.deletePlaylistDialog(c)
 	a.addToPlaylistDialog(c)
+	a.aboutSongDialog(c)
+	a.importDialog(c)
 	a.toolHelpDialog(c)
 	a.nerdDialog(c)
 	a.privacyDialog(c)
@@ -361,6 +363,14 @@ func (a *app) topBar(c *ui.Context) {
 			title := ""
 			if r.heading != nil {
 				title = r.heading(c.Now())
+			}
+			if r.sub {
+				if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconArrowBack, Label: "Back", Key: "back"}).Clicked() {
+					a.router.Back()
+				}
+				if a.page != nil && a.page.detail.title != "" {
+					title = a.page.detail.title
+				}
 			}
 			if title != "" {
 				m3.EmphasizedText(c, m3.HeadlineMedium, title).SingleLine().Margin(0, 0, 0, 8).MaxWidth(topbarLeftBlock - 8).Shrink(1).MinWidth(0).TextColor(sc.OnSurface)

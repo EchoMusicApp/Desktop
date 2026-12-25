@@ -29,6 +29,10 @@ const (
 	routePlaylist
 	routeArtist
 	routePodcast
+	routeMoods
+	routeMood
+	routeCharts
+	routeYear
 )
 
 type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
@@ -55,6 +59,8 @@ type route struct {
 	needsAccount *signInPrompt
 	grid         bool
 	appOwned     bool
+	// sub marks a page opened from another one, which gets a Back button.
+	sub bool
 }
 
 func (r route) refreshable() bool { return r.load != nil && !r.isDetail() }
@@ -118,6 +124,24 @@ func appRoutes() []route {
 		{
 			id: routeStats, pattern: "/stats", title: "Stats", heading: heading("Listening stats"), nav: routeSettings, appOwned: true,
 			view: (*app).statsPage, open: (*app).loadHistory,
+		},
+		{
+			id: routeYear, pattern: "/year", title: "Year in review", heading: heading("Year in review"), nav: routeSettings, appOwned: true, sub: true,
+			view: (*app).yearPage, open: (*app).loadHistory,
+		},
+		{
+			id: routeMoods, pattern: "/moods", title: "Moods & genres", heading: heading("Moods & genres"), nav: routeExplore, sub: true,
+			view: (*app).moodsPage, open: (*app).loadMoods,
+		},
+		{
+			id: routeMood, empty: emptyMessage{"Nothing here yet", "YouTube Music returned nothing for this mood."}, pattern: "/mood/{id}", title: "Mood", heading: heading("Mood"), nav: routeExplore, source: "Moods & genres", sub: true,
+			load: loadMood,
+		},
+		{
+			id: routeCharts, empty: emptyMessage{"No charts yet", "YouTube Music returned no charts."}, pattern: "/charts", title: "Charts", heading: heading("Charts"), nav: routeExplore, source: "Charts", sub: true,
+			load: func(ctx context.Context, c *youtube.Client, _ string, _ func(*youtube.BrowseResult)) (*youtube.BrowseResult, error) {
+				return c.GetCharts(ctx)
+			},
 		},
 		{
 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,

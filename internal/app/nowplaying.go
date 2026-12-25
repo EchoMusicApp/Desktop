@@ -59,6 +59,7 @@ type nowPlayingState struct {
 	miniOpen             bool
 	speedMenu            string
 	speedChoices         bool
+	sleepChoices         bool
 	devicesMenu          bool
 	barDevicesMenu       bool
 }

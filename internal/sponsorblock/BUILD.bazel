@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sponsorblock",
+    srcs = ["sponsorblock.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/sponsorblock",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "sponsorblock_test",
+    srcs = ["sponsorblock_test.go"],
+    embed = [":sponsorblock"],
+)

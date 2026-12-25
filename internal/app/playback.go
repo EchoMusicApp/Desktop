@@ -28,6 +28,7 @@ type playback struct {
 	seekVersion         uint64
 	volume              float64
 	muted               float64
+	pausedByMute        bool
 	loudness            float64
 	loudnessOK          bool
 	loudnessMap         *lru.Cache[string, youtube.Loudness]
@@ -109,9 +110,7 @@ func (a *app) playFromWithContinuation(item youtube.MusicItem, tracks []youtube.
 	a.queueRest.stop()
 	a.clearQueueSelection()
 	a.queue.replace(item, tracks, index, source)
-	if a.settings.ExcludeAIGenerated {
-		a.queue.dropMarkedAI(a.excludesItem)
-	}
+	a.queue.dropMarkedAI(a.excludesItem)
 	clear(a.scrobble.queued)
 	a.learnCredits(tracks...)
 	a.learnCredits(item)
@@ -194,6 +193,8 @@ func (a *app) enterTrack(item youtube.MusicItem, automatic bool) (time.Duration,
 		a.leaveEpisode()
 	}
 	a.current = item
+	a.pausedByMute = false
+	a.skips.left = nil
 	a.total = parseDuration(item.Duration)
 	a.loudness, a.loudnessOK = 0, false
 	startAt := time.Duration(0)
@@ -220,6 +221,7 @@ func (a *app) afterEnter(item youtube.MusicItem, changed bool) {
 	if changed {
 		a.notch.resetLyrics()
 	}
+	a.loadSegments()
 	a.ensureUpNext()
 	a.loadPanel()
 	a.loadFullScreenLyrics(changed)
@@ -283,7 +285,7 @@ func (a *app) enqueue(item youtube.MusicItem, playNext bool) int {
 		return -1
 	}
 	if a.excludesItem(item) {
-		a.notice = "Skipped " + item.Title + ": YouTube marks it as made with AI"
+		a.notice = "Skipped " + item.Title + ": " + a.excludedNotice(item)
 		return -1
 	}
 	if a.current.VideoID == "" || a.queue.len() == 0 {
@@ -467,6 +469,9 @@ func (a *app) poll() {
 			a.recoveries = 0
 		}
 		a.observeListen()
+		if a.skipSegment() {
+			return
+		}
 		a.syncPreload()
 		a.ensureUpNext()
 		if !a.scrubbing {
@@ -477,6 +482,9 @@ func (a *app) poll() {
 }
 
 func (a *app) trackEnded() {
+	if a.sleepNow() {
+		return
+	}
 	if a.repeat == repeatTrack {
 		a.startNext(a.current)
 		return
@@ -612,6 +620,7 @@ func (a *app) resume() {
 }
 
 func (a *app) resumeLocal() {
+	a.pausedByMute = false
 	if a.starting() || a.player.Playing() {
 		return
 	}
@@ -700,8 +709,15 @@ func (a *app) setVolumeLocal(v float64) {
 	if a.volume > 0 {
 		a.muted = a.volume
 	}
-	a.player.SetVolume(playbackVolume(a.volume, a.loudness, a.loudnessOK && a.settings.NormalizeLoudness, a.settings.LogVolume))
+	a.player.SetVolume(a.outputVolume())
 	a.settings.Volume = a.volume
+	switch {
+	case a.volume > 0 && a.pausedByMute:
+		a.resumeLocal()
+	case a.volume == 0 && a.settings.PauseOnMute && a.player.Playing():
+		a.pauseLocal()
+		a.pausedByMute = true
+	}
 	a.syncSystemMedia()
 }
 

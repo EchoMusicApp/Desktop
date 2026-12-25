@@ -92,6 +92,8 @@ func (a *app) rowView(c *ui.Context, rows []row, i int) {
 		} else {
 			a.sectionHeading(c, r, next, i == 0)
 		}
+	case rowLinks:
+		a.exploreLinks(c)
 	case rowCards:
 		a.cardShelf(c, r)
 	case rowColumns:

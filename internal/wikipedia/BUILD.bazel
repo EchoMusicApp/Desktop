@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wikipedia",
+    srcs = ["wikipedia.go"],
+    importpath = "github.com/EchoMusicApp/Echo-Music/internal/wikipedia",
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "wikipedia_test",
+    srcs = ["wikipedia_test.go"],
+    embed = [":wikipedia"],
+)

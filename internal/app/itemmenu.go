@@ -1,6 +1,7 @@
 package app
 
 import (
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -100,6 +101,9 @@ func (a *app) cardMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 				close()
 			}
 		}
+		if target.Kind == youtube.TargetArtist {
+			a.blockMenuItem(c, target.ID, item.Title, close)
+		}
 		if target.ID != "" && m3.MenuItem(c, "Copy link", m3.IconCopy).Clicked() {
 			c.WriteClipboard(youtube.BrowseURL(target.ID))
 			c.Toast("Link copied")
@@ -181,6 +185,14 @@ func (a *app) songMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 			a.removeFromPlaylist(playlistID, item)
 			close()
 		}
+		if entry("About this song", m3.IconInfo).Clicked() {
+			a.openAboutSong(item)
+			close()
+		}
+		if artistID := item.ArtistID(); artistID != "" && entry("Block artist", m3.IconVisibilityOff).Clicked() {
+			a.setArtistBlocked(artistID, item.Artist, true)
+			close()
+		}
 		if entry("Copy", m3.IconCopy).Clicked() {
 			a.menu.copying = true
 		}
@@ -220,6 +232,11 @@ func (a *app) copyMenuPage(c *ui.Context, entry func(string, *ui.SVG) ui.Element
 		c.Toast("Link copied")
 		close()
 	}
+	if item.VideoID != "" && !item.IsEpisode() && entry("Copy link for any app", m3.IconOpenInNew).Clicked() {
+		c.WriteClipboard("https://song.link/y/" + url.PathEscape(item.VideoID))
+		c.Toast("Link copied. It opens in Spotify, Apple Music and more")
+		close()
+	}
 }
 
 func (a *app) queueMenuItems(index int, entry func(string, *ui.SVG) ui.Element, close func()) {
@@ -257,6 +274,18 @@ func (a *app) queueMenuItems(index int, entry func(string, *ui.SVG) ui.Element, 
 	})
 }
 
+func (a *app) blockMenuItem(c *ui.Context, id, name string, close func()) {
+	blocked := a.artistBlocked(id)
+	label, icon := "Block artist", m3.IconVisibilityOff
+	if blocked {
+		label, icon = "Unblock artist", m3.IconPerson
+	}
+	if id != "" && m3.MenuItem(c, label, icon).Clicked() {
+		a.setArtistBlocked(id, name, !blocked)
+		close()
+	}
+}
+
 func (a *app) heroMenu(c *ui.Context, anchor ui.Element) {
 	if !a.menu.owns("hero") {
 		return
@@ -273,6 +302,9 @@ func (a *app) heroMenu(c *ui.Context, anchor ui.Element) {
 				a.shufflePage()
 				close()
 			}
+		}
+		if r.target == youtube.TargetArtist {
+			a.blockMenuItem(c, id, a.page.detail.title, close)
 		}
 		if id != "" && m3.MenuItem(c, "Copy link", m3.IconCopy).Clicked() {
 			c.WriteClipboard(youtube.BrowseURL(id))

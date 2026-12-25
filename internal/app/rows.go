@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,7 @@ const (
 	rowError
 	rowEmpty
 	rowStreaming
+	rowLinks
 )
 
 type row struct {
@@ -62,7 +64,7 @@ func (r row) key() any {
 		return strconv.Itoa(int(r.kind)) + ":" + r.shelf + "#" + strconv.Itoa(r.position)
 	case rowCards, rowColumns, rowHeading:
 		return strconv.Itoa(int(r.kind)) + ":" + r.shelf
-	case rowHero, rowMore, rowLoading, rowError, rowEmpty, rowStreaming, rowSimilar:
+	case rowHero, rowMore, rowLoading, rowError, rowEmpty, rowStreaming, rowSimilar, rowLinks:
 	}
 	return strconv.Itoa(int(r.kind)) + ":" + r.title
 }
@@ -113,6 +115,8 @@ type rowsKey struct {
 	top          youtube.MusicItem
 	aiVersion    uint64
 	excludeAI    bool
+	hides        bool
+	hidden       uint64
 	filter       string
 	sort         playlistSort
 }
@@ -132,6 +136,7 @@ func (a *app) syncRows() {
 		moreBusy: a.pageMore.busy(), similar: len(s.similar), similarShown: s.similarShown,
 		shelves: s.shelfShape(), loose: len(s.items),
 		columns: a.gridColumns(r), aiVersion: a.aiFilter.generation(), excludeAI: a.settings.ExcludeAIGenerated,
+		hides: a.hidesSongs(), hidden: a.hiddenVersion,
 	}
 	if r.id == routeSearch {
 		key.submitted, key.top = a.search.submitted, a.search.top
@@ -472,6 +477,8 @@ func buildRows(rows []row, playable []youtube.MusicItem, r *route, s *pageState,
 		(searching && len(rows) == 2 && rows[0].kind == rowHero && rows[1].shelf == "playlist-sort-header") {
 		title, body := r.empty.title, r.empty.body
 		switch {
+		case hiddenAI && key.hides:
+			title, body = "Everything here is hidden", "Your settings hide these songs. See Hidden songs in Settings, Playback & Sound."
 		case hiddenAI:
 			title, body = "No non-AI tracks found", "YouTube marked every song here as made with AI, or the page has nothing else to show."
 		case r.id == routeSearch:
@@ -480,6 +487,8 @@ func buildRows(rows []row, playable []youtube.MusicItem, r *route, s *pageState,
 			title, body = "No songs match “"+key.filter+"”", ""
 		}
 		rows = append(rows, row{kind: rowEmpty, title: title, body: body, track: noTrack})
+	} else if r.id == routeExplore {
+		rows = slices.Insert(rows, 0, row{kind: rowLinks, track: noTrack})
 	}
 	return rows, playable
 }

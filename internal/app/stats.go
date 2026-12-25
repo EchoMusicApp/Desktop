@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strconv"
 	"time"
 
@@ -107,6 +108,9 @@ func (a *app) statsPage(c *ui.Context) {
 					if m3.ButtonGroup(c, "stats-range", &picked, labels, nil) {
 						a.statsRangeDays = statsRanges[picked]
 					}
+					if m3.Button(c, m3.ButtonSpec{Label: "Year in review", Icon: m3.IconAutoAwesome, Kind: m3.Tonal, Size: m3.Small40, Key: "open-year"}).Clicked() {
+						a.navigate(routeYear)
+					}
 				})
 				if summary.Plays == 0 && a.historyLoaded {
 					a.message(c, m3.IconTrending, "No plays yet", "Songs you listen to in Echo Music are counted here, for the last "+strconv.Itoa(a.statsRangeDays)+" days.", "", nil)
@@ -133,20 +137,25 @@ func (a *app) statsPage(c *ui.Context) {
 	})
 }
 
+type statTile struct {
+	value, label string
+	icon         *ui.SVG
+}
+
 func (a *app) statsTotals(c *ui.Context, summary history.Summary) {
-	sc := m3.Of(c).Scheme
 	avgPerDay := 0
 	if a.statsRangeDays > 0 {
 		avgPerDay = (summary.Plays + a.statsRangeDays/2) / a.statsRangeDays
 	}
-	cards := []struct {
-		value, label string
-		icon         *ui.SVG
-	}{
+	a.statTiles(c, []statTile{
 		{strconv.Itoa(summary.Plays), "Total plays", m3.IconPlay},
 		{strconv.Itoa(summary.Artists), "Unique artists", m3.IconPerson},
 		{strconv.Itoa(avgPerDay), "Avg per day", m3.IconTrending},
-	}
+	})
+}
+
+func (a *app) statTiles(c *ui.Context, cards []statTile) {
+	sc := m3.Of(c).Scheme
 	ui.Row(c).FillWidth().Gap(14).Children(func() {
 		for _, card := range cards {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(18, 20).Gap(10).Radius(m3.LargeIncreased).
@@ -164,29 +173,32 @@ func (a *app) statsTotals(c *ui.Context, summary history.Summary) {
 }
 
 func (a *app) playsChart(c *ui.Context, summary history.Summary) {
+	labels, plays := make([]string, len(summary.ByDay)), make([]int, len(summary.ByDay))
+	for i, d := range summary.ByDay {
+		labels[i], plays[i] = d.Day.Format("Jan 2"), d.Plays
+	}
+	a.barChart(c, "Plays per day", labels, plays)
+}
+
+func (a *app) barChart(c *ui.Context, title string, labels []string, plays []int) {
 	sc := m3.Of(c).Scheme
-	a.settingsCard(c, "Plays per day", m3.IconTrending, func() {
-		most := 1
-		labels := make([]string, len(summary.ByDay))
-		for i, d := range summary.ByDay {
-			most = max(most, d.Plays)
-			labels[i] = d.Day.Format("Jan 2")
-		}
+	a.settingsCard(c, title, m3.IconTrending, func() {
+		most := max(slices.Max(plays), 1)
 		x := chart.NewBand(labels...).Padding(0.32, 0.2)
 		y := chart.NewLinear(0, float64(most)).Nice(4)
 		chart.Plot(c, chart.Axes{Left: y.Ticks(4)}, func(area ui.Element) {
 			area.Height(190)
-			for i, d := range summary.ByDay {
+			for i, count := range plays {
 				span := x.Band(i)
-				height := y.Span(0, float64(d.Plays))
+				height := y.Span(0, float64(count))
 				bar := chart.Rect(c, span, height)
-				if d.Plays > 0 {
+				if count > 0 {
 					bar.Gradient(sc.Primary, sc.Primary.Mix(sc.Tertiary, 0.6), 180).Radius(6, 6, 2, 2)
 					continue
 				}
 				bar.Background(sc.SurfaceContainerHighest.Alpha(0.55)).Radius(m3.Small)
 			}
-		}).Label("Plays per day").Gap(8)
+		}).Label(title).Gap(8)
 	})
 }
 

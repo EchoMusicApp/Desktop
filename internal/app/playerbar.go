@@ -219,7 +219,7 @@ func (a *app) speedButton(c *ui.Context, key string) {
 		} else {
 			a.nowPlaying.speedMenu = key
 		}
-		a.nowPlaying.speedChoices = false
+		a.nowPlaying.speedChoices, a.nowPlaying.sleepChoices = false, false
 	}
 	open := a.nowPlaying.speedMenu == key
 	if !open {
@@ -230,68 +230,89 @@ func (a *app) speedButton(c *ui.Context, key string) {
 			a.speedChoices(c, key, speed, &open)
 			return
 		}
+		if a.nowPlaying.sleepChoices {
+			a.sleepChoices(c, key, &open)
+			return
+		}
 		a.speedMenuRow(c, key, speed)
 	})
 	if !open {
-		a.nowPlaying.speedMenu, a.nowPlaying.speedChoices = "", false
+		a.nowPlaying.speedMenu, a.nowPlaying.speedChoices, a.nowPlaying.sleepChoices = "", false, false
 	}
 }
 
 func (a *app) speedMenuRow(c *ui.Context, key string, speed float64) {
-	sc := m3.Of(c).Scheme
-	row := ui.ButtonBase(c.Key(key + "-choices"))
-	row.Height(48).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).Cursor(ui.CursorPointer).
-		Label("Playback speed").Role(ui.RoleMenuItem).
-		Background(m3.StateFill(ui.Transparent, sc.OnSurface, row.Hovered(), row.Pressed(), row.FocusVisible()))
-	row.Children(func() {
-		m3.LabelLarge.Style(ui.Text(c, "Playback speed"), false).Grow(1).SingleLine().TextColor(sc.OnSurface)
-		m3.Text(c, m3.LabelMedium, speedLabel(speed)).TextColor(sc.OnSurfaceVariant)
-		ui.Icon(c, m3.IconChevronRight).FontSize(20).TextColor(sc.OnSurfaceVariant)
-	})
-	if row.Clicked() {
+	if a.playerMenuRow(c, key+"-choices", "Playback speed", speedLabel(speed)) {
 		a.nowPlaying.speedChoices = true
 	}
-	details := ui.ButtonBase(c.Key(key + "-details"))
-	details.Height(48).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).Cursor(ui.CursorPointer).
-		Label("Playback details").Role(ui.RoleMenuItem).
-		Background(m3.StateFill(ui.Transparent, sc.OnSurface, details.Hovered(), details.Pressed(), details.FocusVisible()))
-	details.Children(func() {
-		m3.LabelLarge.Style(ui.Text(c, "Playback details"), false).Grow(1).SingleLine().TextColor(sc.OnSurface)
-	})
-	if details.Clicked() {
+	if a.playerMenuRow(c, key+"-sleep", "Sleep timer", a.sleepTimer.label(c.Now())) {
+		a.nowPlaying.sleepChoices = true
+	}
+	if a.playerMenuRow(c, key+"-about", "About this song", "") {
+		a.openAboutSong(a.current)
+		a.nowPlaying.speedMenu = ""
+	}
+	if a.playerMenuRow(c, key+"-details", "Playback details", "") {
 		a.nerd = &nerdState{open: true}
 		a.nowPlaying.speedMenu = ""
 	}
 }
 
-func (a *app) speedChoices(c *ui.Context, key string, speed float64, open *bool) {
+// playerMenuRow opens another page of choices when value is not empty.
+func (a *app) playerMenuRow(c *ui.Context, key, label, value string) bool {
 	sc := m3.Of(c).Scheme
-	ui.Row(c).Height(48).Gap(4).AlignItems(ui.Center).Children(func() {
-		if m3.IconButton(c, m3.IconButtonSpec{
-			Icon: m3.IconChevronLeft, Label: "Back to the player menu", Size: m3.Small40, Key: key + "-back",
-		}).Clicked() {
-			a.nowPlaying.speedChoices = false
+	row := ui.ButtonBase(c.Key(key))
+	row.Height(48).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).Cursor(ui.CursorPointer).
+		Label(label).Role(ui.RoleMenuItem).
+		Background(m3.StateFill(ui.Transparent, sc.OnSurface, row.Hovered(), row.Pressed(), row.FocusVisible()))
+	row.Children(func() {
+		m3.LabelLarge.Style(ui.Text(c, label), false).Grow(1).SingleLine().TextColor(sc.OnSurface)
+		if value != "" {
+			m3.Text(c, m3.LabelMedium, value).TextColor(sc.OnSurfaceVariant)
+			ui.Icon(c, m3.IconChevronRight).FontSize(20).TextColor(sc.OnSurfaceVariant)
 		}
-		m3.EmphasizedText(c, m3.LabelLarge, "Playback speed").TextColor(sc.OnSurface)
 	})
+	return row.Clicked()
+}
+
+func (a *app) playerMenuBack(c *ui.Context, key, title string) bool {
+	clicked := false
+	ui.Row(c).Height(48).Gap(4).AlignItems(ui.Center).Children(func() {
+		clicked = m3.IconButton(c, m3.IconButtonSpec{
+			Icon: m3.IconChevronLeft, Label: "Back to the player menu", Size: m3.Small40, Key: key + "-back",
+		}).Clicked()
+		m3.EmphasizedText(c, m3.LabelLarge, title).TextColor(m3.Of(c).Scheme.OnSurface)
+	})
+	return clicked
+}
+
+func (a *app) playerMenuChoice(c *ui.Context, label string, checked bool) bool {
+	sc := m3.Of(c).Scheme
+	row := ui.ButtonBase(c.Key("choice-" + label))
+	row.Height(36).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).Cursor(ui.CursorPointer).Label(label).
+		Role(ui.RoleMenuItemRadio).Checked(checked).
+		Background(m3.StateFill(ui.Transparent, sc.OnSurface, row.Hovered(), row.Pressed(), row.FocusVisible()))
+	row.Children(func() {
+		if checked {
+			ui.Icon(c, m3.IconCheck).FontSize(22).TextColor(sc.Primary)
+		} else {
+			ui.Box(c).Size(22, 22)
+		}
+		m3.Text(c, m3.BodyLarge, label).Grow(1).SingleLine().TextColor(sc.OnSurface)
+	})
+	return row.Clicked()
+}
+
+func (a *app) speedChoices(c *ui.Context, key string, speed float64, open *bool) {
+	if a.playerMenuBack(c, key, "Playback speed") {
+		a.nowPlaying.speedChoices = false
+	}
 	for _, choice := range playbackSpeeds {
 		label := speedLabel(choice)
 		if choice == 1 {
 			label = "Normal"
 		}
-		row := ui.ButtonBase(c.Key("speed-" + label))
-		row.Height(36).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).Cursor(ui.CursorPointer).Label(label).
-			Role(ui.RoleMenuItemRadio).Checked(choice == speed).
-			Background(m3.StateFill(ui.Transparent, sc.OnSurface, row.Hovered(), row.Pressed(), row.FocusVisible()))
-		row.Children(func() {
-			if choice == speed {
-				ui.Icon(c, m3.IconCheck).FontSize(22).TextColor(sc.Primary)
-			} else {
-				ui.Box(c).Size(22, 22)
-			}
-			m3.Text(c, m3.BodyLarge, label).Grow(1).SingleLine().TextColor(sc.OnSurface)
-		})
-		if row.Clicked() {
+		if a.playerMenuChoice(c, label, choice == speed) {
 			*open = false
 			a.setSpeed(choice)
 		}

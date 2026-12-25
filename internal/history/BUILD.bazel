@@ -2,7 +2,10 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "history",
-    srcs = ["history.go"],
+    srcs = [
+        "history.go",
+        "year.go",
+    ],
     importpath = "github.com/EchoMusicApp/Echo-Music/internal/history",
     visibility = ["//:__subpackages__"],
     deps = ["//internal/fsutil"],
@@ -10,6 +13,9 @@ go_library(
 
 go_test(
     name = "history_test",
-    srcs = ["history_test.go"],
+    srcs = [
+        "history_test.go",
+        "year_test.go",
+    ],
     embed = [":history"],
 )
