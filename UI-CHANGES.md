@@ -4,7 +4,9 @@ Every change is counted once, and shared parts (such as a button) count once eve
 
 ## Colour
 
-1. Default theme now takes its colour from the cover (it was plain grey, the same as Monochrome)
+Changes 2 to 15 belong to the Premium palette, which is a choice in Settings.
+
+1. New Premium palette in Settings, Appearance, that takes its colour from the cover. The default palette keeps its colours
 2. New secondary and tertiary accents that sit next to the cover colour
 3. Near-black page background in dark mode
 4. Darker lowest surface

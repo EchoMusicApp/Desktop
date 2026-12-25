@@ -223,7 +223,7 @@ func (a *app) sheetContents(c *ui.Context) {
 
 func (a *app) attachAurora(c *ui.Context, el ui.Element, full bool) {
 	th := m3.Of(c)
-	if th.Style != m3.Gradient {
+	if !th.Style.Glows() {
 		return
 	}
 	fade := float32(1)
@@ -241,6 +241,9 @@ func (a *app) attachAurora(c *ui.Context, el ui.Element, full bool) {
 	}
 	sc := th.Scheme
 	aurora := sc
+	if th.Style == m3.Gradient {
+		aurora = a.stylePreview(th.Seed, th.Dark, m3.Vibrant)
+	}
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {
 			return

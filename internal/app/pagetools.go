@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,7 +131,7 @@ func (a *app) recentKey() string {
 		return ""
 	}
 	last := a.history[len(a.history)-1]
-	return last.VideoID + last.PlayedAt.String()
+	return last.VideoID + last.PlayedAt.String() + strconv.Itoa(a.historyVersion)
 }
 
 func (a *app) toolsRow(c *ui.Context) {
@@ -340,7 +341,7 @@ func historyRows(entries []history.Entry, now time.Time) (rows []historyRow, son
 
 func (a *app) historyPage(c *ui.Context) {
 	memo := &a.played
-	key := c.Now().Format("2006-01-02") + a.recentKey()
+	key := c.Now().Format("2006-01-02 ") + strconv.Itoa(a.historyVersion)
 	if len(a.history) > 0 {
 		key += a.history[len(a.history)-1].PlayedAt.String()
 	}

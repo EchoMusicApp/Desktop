@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"log"
 	"strings"
@@ -152,7 +153,29 @@ func (a *app) applyAIFilterChange() {
 	a.hiddenVersion++
 	a.page.rowsDirty = true
 	a.queueChanged()
+	if a.current.VideoID != "" && a.hidesItem(a.current) && a.playErr == "" {
+		a.leaveHiddenSong()
+	}
 	a.refresh()
+}
+
+// leaveHiddenSong moves on from the current song once it may no longer play.
+func (a *app) leaveHiddenSong() {
+	switch _, remote := a.activeLANPeer(); {
+	case remote:
+		if a.effectivePlaying() {
+			a.advance()
+		}
+	case a.player.Playing() || a.starting():
+		notice := a.notice
+		a.skipExcluded(a.current)
+		a.notice = cmp.Or(notice, a.notice)
+	default:
+		// Paused music stays silent; pressing play goes to the next song.
+		reason := a.excludedReason(a.current)
+		a.stopAtQueueEnd()
+		a.playErr, a.rawPlayErr = reason, reason
+	}
 }
 
 func (a *app) checkAIBeforePlay(item youtube.MusicItem, startAt time.Duration, changed bool) bool {

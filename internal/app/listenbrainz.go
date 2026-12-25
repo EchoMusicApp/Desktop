@@ -34,6 +34,7 @@ type listenBrainzState struct {
 func (a *app) openListenBrainz(token secretfile.File, outboxPath string) {
 	a.listenBrainz.store = token
 	a.listenBrainz.outbox = lastfm.OpenOutbox(outboxPath)
+	a.listenBrainz.outbox.KeepOld = true
 }
 
 // followsListens reports whether any service wants to know what plays.

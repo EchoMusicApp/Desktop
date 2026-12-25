@@ -8,7 +8,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 )
 
-const releasesURL = "https://github.com/Prometheus-Open/Desktop/releases"
+const releasesURL = "https://github.com/EchoMusicApp/Desktop/releases"
 
 type toolHelpState struct {
 	open bool

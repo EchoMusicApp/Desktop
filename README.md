@@ -69,7 +69,7 @@
 - **Backup & Playlist Import**: Save and restore your settings and history, and import M3U or CSV playlists, such as Spotify exports.
 - **Extensions & Lossless Audio Add-ons**: Connect the same 320 kbps and lossless audio extension servers as Echo Music on Android.
 - **Echo Connect (LAN Continuity & Sync)**: Pair with Echo Music Android via a 6-digit code to hand off playback at the exact millisecond, remote-control either device, auto-login your Google account, and sync local playlists, Spotify playlists, and podcast progress every 5 minutes.
-- **Release Update Notifications**: Checks `Prometheus-Open/Desktop` release tags and opens its [releases page](https://github.com/Prometheus-Open/Desktop/releases/latest) when a newer version is available.
+- **Release Update Notifications**: Checks `EchoMusicApp/Desktop` release tags and opens [`desktop.echomusic.fun/update`](https://desktop.echomusic.fun/update) when a newer version is available.
 
 ---
 

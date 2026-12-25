@@ -181,6 +181,7 @@ type app struct {
 	historyPath         string
 	history             []history.Entry
 	historyLoaded       bool
+	historyVersion      int // goes up with every change, for what is worked out from the history
 	historyLoading      bool
 	historyDiscard      bool
 	confirmClearHistory bool

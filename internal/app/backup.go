@@ -66,8 +66,7 @@ func (a *app) restoreBackup(data []byte) error {
 	a.applyReloadedSettings(previous)
 	a.saveSettings()
 	before := len(a.history)
-	a.history = history.Merge(a.history, file.History)
-	a.stats.valid = false
+	a.setHistory(history.Merge(a.history, file.History))
 	a.saveHistory()
 	a.notice = fmt.Sprintf("Backup restored, with %d new plays", max(len(a.history)-before, 0))
 	a.refresh()

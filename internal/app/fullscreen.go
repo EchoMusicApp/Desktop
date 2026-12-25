@@ -22,8 +22,8 @@ type fullScreenState struct {
 	artColorFor  string
 	artColorOK   bool
 	// movedAt is when the pointer last moved: the controls fade out when it rests.
-	movedAt    time.Time
-	atX, atY   float32
+	movedAt  time.Time
+	atX, atY float32
 }
 
 const fullScreenRest = 4 * time.Second
@@ -87,7 +87,11 @@ const fullScreenAround = 400
 func (a *app) fullScreenView(c *ui.Context) {
 	base := a.resolveTheme(c)
 	seed := a.fullScreenArtSeed(base.Seed)
-	fsTheme := m3.New(m3.Config{Seed: seed, Mode: m3.Dark, Style: m3.Gradient, Font: base.Font}, true)
+	style := m3.Vibrant
+	if base.Style == m3.Premium {
+		style = m3.Premium
+	}
+	fsTheme := m3.New(m3.Config{Seed: seed, Mode: m3.Dark, Style: style, Font: base.Font}, true)
 	m3.Provide(c, fsTheme)
 	sc := fsTheme.Scheme
 
@@ -366,10 +370,10 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 					row.Opacity(opacity).TransformOrigin(origin, 0.5).Scale(scale, scale).Children(func() {
 						if len(line.Words) > 0 {
 							m3.EmphasizedRichText(c, m3.DisplayMedium, lyricWords(line, at, white, white.Alpha(0.6*glow))...).
-								FontSize(44*a.lyricScale()).FontWeight(800).LineHeight(1.24).TextAlign(align)
+								FontSize(44 * a.lyricScale()).FontWeight(800).LineHeight(1.24).TextAlign(align)
 						} else {
 							txt := m3.EmphasizedText(c, m3.DisplayMedium, text).
-								FontSize(44*a.lyricScale()).FontWeight(800).LineHeight(1.24).TextAlign(align).TextColor(white)
+								FontSize(44 * a.lyricScale()).FontWeight(800).LineHeight(1.24).TextAlign(align).TextColor(white)
 							if glow > 0.02 {
 								txt.TextShadow(0, 0, 20*glow, white.Alpha(0.45*glow))
 							}
@@ -399,7 +403,7 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 			ui.Column(c).FillWidth().MaxWidth(920).AlignSelf(ui.Center).Children(func() {
 				align, _ := a.lyricSide()
 				m3.EmphasizedText(c, m3.HeadlineLarge, l.text).
-					FontSize(32*a.lyricScale()).FontWeight(700).TextColor(white.Alpha(0.92)).LineHeight(1.42).TextAlign(align)
+					FontSize(32 * a.lyricScale()).FontWeight(700).TextColor(white.Alpha(0.92)).LineHeight(1.42).TextAlign(align)
 			})
 		})
 		return

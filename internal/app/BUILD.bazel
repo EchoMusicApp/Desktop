@@ -160,6 +160,7 @@ go_test(
         "privacy_test.go",
         "queue_test.go",
         "refresh_test.go",
+        "reviewfixes_test.go",
         "routes_test.go",
         "scrobble_test.go",
         "settingspage_test.go",

@@ -122,9 +122,15 @@ const (
 	Neutral
 	Monochrome
 	Gradient
+	Premium
 )
 
-func Styles() []Style { return []Style{TonalSpot, Vibrant, Expressive, Gradient, Neutral, Monochrome} }
+func Styles() []Style {
+	return []Style{TonalSpot, Vibrant, Expressive, Gradient, Premium, Neutral, Monochrome}
+}
+
+// Glows reports whether pages have the moving light behind them.
+func (s Style) Glows() bool { return s == Gradient || s == Premium }
 
 func (s Style) String() string {
 	switch s {
@@ -138,6 +144,8 @@ func (s Style) String() string {
 		return "Monochrome"
 	case Gradient:
 		return "Gradient"
+	case Premium:
+		return "Premium"
 	}
 	return "Tonal spot"
 }
@@ -153,7 +161,9 @@ func (s Style) Blurb() string {
 	case Monochrome:
 		return "No colour at all"
 	case Gradient:
-		return "Cover colour and a soft glow"
+		return "Animated ambient glow"
+	case Premium:
+		return "Cover colour on near-black"
 	}
 	return "Calm and balanced"
 }
@@ -173,9 +183,9 @@ func (s Style) recipe() recipe {
 		return recipe{primary: 0.15, secondaryTurn: 40, secondary: 0.08, tertiaryTurn: 120, tertiary: 0.13, neutral: 0.014, neutralVariant: 0.028}
 	case Neutral:
 		return recipe{primary: 0.028, secondaryTurn: 0, secondary: 0.018, tertiaryTurn: 40, tertiary: 0.03, neutral: 0.006, neutralVariant: 0.012}
-	case Gradient:
+	case Premium:
 		return recipe{primary: 0.135, secondaryTurn: 10, secondary: 0.05, tertiaryTurn: 320, tertiary: 0.1, neutral: 0.009, neutralVariant: 0.016}
-	case Monochrome:
+	case Monochrome, Gradient:
 		return recipe{}
 	}
 	return recipe{primary: 0.125, secondaryTurn: 0, secondary: 0.042, tertiaryTurn: 60, tertiary: 0.07, neutral: 0.008, neutralVariant: 0.017}
@@ -183,6 +193,8 @@ func (s Style) recipe() recipe {
 
 type Palettes struct {
 	Primary, Secondary, Tertiary, Neutral, NeutralVariant, Error Palette
+
+	premium bool
 }
 
 func NewPalettes(seed ui.Color, style Style) Palettes {
@@ -195,6 +207,7 @@ func NewPalettes(seed ui.Color, style Style) Palettes {
 		Neutral:        Palette{hue, r.neutral},
 		NeutralVariant: Palette{hue, r.neutralVariant},
 		Error:          Palette{29, 0.19},
+		premium:        style == Premium,
 	}
 }
 
@@ -226,12 +239,12 @@ func NewScheme(p Palettes, dark bool) Scheme {
 
 	s.Primary = p.Primary.Tone(pick(40, 80))
 	s.OnPrimary = p.Primary.Tone(pick(100, 20))
-	s.PrimaryContainer = p.Primary.Tone(pick(90, 28))
+	s.PrimaryContainer = p.Primary.Tone(pick(90, 30))
 	s.OnPrimaryContainer = p.Primary.Tone(pick(10, 90))
 
 	s.Secondary = p.Secondary.Tone(pick(40, 80))
 	s.OnSecondary = p.Secondary.Tone(pick(100, 20))
-	s.SecondaryContainer = p.Secondary.Tone(pick(90, 25))
+	s.SecondaryContainer = p.Secondary.Tone(pick(90, 30))
 	s.OnSecondaryContainer = p.Secondary.Tone(pick(10, 90))
 
 	s.Tertiary = p.Tertiary.Tone(pick(40, 80))
@@ -244,24 +257,38 @@ func NewScheme(p Palettes, dark bool) Scheme {
 	s.ErrorContainer = p.Error.Tone(pick(90, 30))
 	s.OnErrorContainer = p.Error.Tone(pick(10, 90))
 
-	s.Surface = p.Neutral.Tone(pick(98.5, 5))
-	s.OnSurface = p.Neutral.Tone(pick(10, 94))
-	s.OnSurfaceVariant = p.NeutralVariant.Tone(pick(35, 74))
-	s.SurfaceDim = p.Neutral.Tone(pick(87, 5))
+	s.Surface = p.Neutral.Tone(pick(98, 6))
+	s.OnSurface = p.Neutral.Tone(pick(10, 90))
+	s.OnSurfaceVariant = p.NeutralVariant.Tone(pick(30, 80))
+	s.SurfaceDim = p.Neutral.Tone(pick(87, 6))
 	s.SurfaceBright = p.Neutral.Tone(pick(98, 24))
-	s.SurfaceContainerLowest = p.Neutral.Tone(pick(100, 3))
-	s.SurfaceContainerLow = p.Neutral.Tone(pick(96, 8))
-	s.SurfaceContainer = p.Neutral.Tone(pick(94, 11))
-	s.SurfaceContainerHigh = p.Neutral.Tone(pick(92, 15))
-	s.SurfaceContainerHighest = p.Neutral.Tone(pick(90, 20))
+	s.SurfaceContainerLowest = p.Neutral.Tone(pick(100, 4))
+	s.SurfaceContainerLow = p.Neutral.Tone(pick(96, 10))
+	s.SurfaceContainer = p.Neutral.Tone(pick(94, 12))
+	s.SurfaceContainerHigh = p.Neutral.Tone(pick(92, 17))
+	s.SurfaceContainerHighest = p.Neutral.Tone(pick(90, 22))
 
 	s.Outline = p.NeutralVariant.Tone(pick(50, 60))
-	s.OutlineVariant = p.NeutralVariant.Tone(pick(80, 28))
+	s.OutlineVariant = p.NeutralVariant.Tone(pick(80, 30))
 	s.InverseSurface = p.Neutral.Tone(pick(20, 90))
 	s.InverseOnSurface = p.Neutral.Tone(pick(95, 20))
 	s.InversePrimary = p.Primary.Tone(pick(80, 40))
 	s.Scrim = ui.RGB(0, 0, 0)
 	s.Shadow = ui.RGB(0, 0, 0)
+	if p.premium {
+		s.PrimaryContainer = p.Primary.Tone(pick(90, 28))
+		s.SecondaryContainer = p.Secondary.Tone(pick(90, 25))
+		s.OutlineVariant = p.NeutralVariant.Tone(pick(80, 28))
+		s.Surface = p.Neutral.Tone(pick(98.5, 5))
+		s.OnSurface = p.Neutral.Tone(pick(10, 94))
+		s.OnSurfaceVariant = p.NeutralVariant.Tone(pick(35, 74))
+		s.SurfaceDim = p.Neutral.Tone(pick(87, 5))
+		s.SurfaceContainerLowest = p.Neutral.Tone(pick(100, 3))
+		s.SurfaceContainerLow = p.Neutral.Tone(pick(96, 8))
+		s.SurfaceContainer = p.Neutral.Tone(pick(94, 11))
+		s.SurfaceContainerHigh = p.Neutral.Tone(pick(92, 15))
+		s.SurfaceContainerHighest = p.Neutral.Tone(pick(90, 20))
+	}
 	return s
 }
 

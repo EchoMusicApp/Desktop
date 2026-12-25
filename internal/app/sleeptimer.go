@@ -22,10 +22,12 @@ type sleepTimer struct {
 	wait, fade task
 }
 
-func (t *sleepTimer) on() bool { return t.endOfSong || !t.at.IsZero() }
+func (t *sleepTimer) on() bool { return t.endOfSong || !t.at.IsZero() || t.fade.busy() }
 
 func (t *sleepTimer) label(now time.Time) string {
 	switch {
+	case t.fade.busy():
+		return "Stopping now"
 	case t.endOfSong:
 		return "End of song"
 	case t.at.IsZero():

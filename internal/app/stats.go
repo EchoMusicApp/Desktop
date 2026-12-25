@@ -18,13 +18,18 @@ func (a *app) recordHistory(item youtube.MusicItem) {
 		return
 	}
 	a.loadHistory()
-	a.history = history.Append(a.history, history.Entry{
+	a.setHistory(history.Append(a.history, history.Entry{
 		VideoID:  item.VideoID,
 		Title:    item.Title,
 		Artist:   shownArtist(item),
 		PlayedAt: time.Now(),
-	})
+	}))
 	a.saveHistory()
+}
+
+func (a *app) setHistory(entries []history.Entry) {
+	a.history = entries
+	a.historyVersion++
 }
 
 func (a *app) loadHistory() {
@@ -38,7 +43,7 @@ func (a *app) loadHistory() {
 		if a.historyDiscard {
 			entries, pending, a.historyDiscard = nil, true, false
 		}
-		a.history = history.Append(entries, a.history...)
+		a.setHistory(history.Append(entries, a.history...))
 		a.historyLoaded, a.historyLoading = true, false
 		if pending {
 			a.saveHistory()
@@ -54,7 +59,7 @@ func (a *app) saveHistory() {
 }
 
 func (a *app) clearHistory() {
-	a.history = nil
+	a.setHistory(nil)
 	if !a.historyLoaded {
 		a.historyDiscard = true
 		a.loadHistory()
@@ -64,6 +69,7 @@ func (a *app) clearHistory() {
 }
 
 type statsMemo struct {
+	version int
 	summary history.Summary
 	entries int
 	last    time.Time
@@ -79,12 +85,12 @@ func (a *app) statsSummary(now time.Time, days int) history.Summary {
 	}
 	memo := &a.stats
 	today := history.CalendarDay(now)
-	if memo.valid && memo.entries == len(a.history) && memo.last.Equal(last) && memo.days == days && memo.today == today {
+	if memo.valid && memo.version == a.historyVersion && memo.entries == len(a.history) && memo.last.Equal(last) && memo.days == days && memo.today == today {
 		return memo.summary
 	}
 	*memo = statsMemo{
 		summary: history.Summarize(a.history, now, days),
-		entries: len(a.history), last: last, days: days, today: today, valid: true,
+		version: a.historyVersion, entries: len(a.history), last: last, days: days, today: today, valid: true,
 	}
 	return memo.summary
 }

@@ -36,3 +36,17 @@ func TestTextKeepsItsContrastInEveryPalette(t *testing.T) {
 		}
 	}
 }
+
+// The colours people start with are the brand's; the new look is a choice.
+func TestTheDefaultPaletteKeepsItsColours(t *testing.T) {
+	s := NewScheme(NewPalettes(DefaultSeed, Gradient), true)
+	grey := func(tone float64) ui.Color { return Palette{}.Tone(tone) }
+	for name, pair := range map[string][2]ui.Color{
+		"primary": {s.Primary, grey(80)}, "container": {s.PrimaryContainer, grey(30)}, "page": {s.Surface, grey(6)},
+		"text": {s.OnSurface, grey(90)}, "card": {s.SurfaceContainerLow, grey(10)}, "raised": {s.SurfaceContainerHighest, grey(22)},
+	} {
+		if pair[0] != pair[1] {
+			t.Errorf("%s is %v, want %v", name, pair[0], pair[1])
+		}
+	}
+}

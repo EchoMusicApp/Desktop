@@ -15,7 +15,7 @@ import (
 const yearsShown = 4
 
 type yearMemo struct {
-	entries int
+	version int
 	picked  int
 	years   []int
 	summary history.Year
@@ -23,8 +23,8 @@ type yearMemo struct {
 
 func (a *app) yearSummary() *yearMemo {
 	memo := &a.year
-	if memo.entries != len(a.history) || len(memo.years) == 0 {
-		memo.entries = len(a.history)
+	if memo.version != a.historyVersion || len(memo.years) == 0 {
+		memo.version = a.historyVersion
 		memo.years = history.Years(a.history, time.Local)
 		memo.years = memo.years[:min(len(memo.years), yearsShown)]
 		memo.summary = history.Year{}

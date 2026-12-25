@@ -123,9 +123,9 @@ type Day struct {
 
 type Count struct {
 	VideoID string
-	Title  string
-	Artist string
-	Plays  int
+	Title   string
+	Artist  string
+	Plays   int
 }
 
 type Summary struct {
