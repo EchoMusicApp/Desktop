@@ -9,6 +9,7 @@ type NavItem struct {
 	Label          string
 	Icon, Selected *ui.SVG
 	Hint           []KeyPart
+	Badge          string
 }
 
 const (
@@ -24,7 +25,7 @@ const (
 const (
 	navRowHeight             = 64
 	collapsedIndicatorHeight = 32
-	expandedIndicatorHeight  = 56
+	expandedIndicatorHeight  = 48
 )
 
 var railSpring = Spring{260, 1}
@@ -126,7 +127,9 @@ func navItem(c *ui.Context, item NavItem, selected, expanded bool, fade, railWid
 	}
 	iconColor, labelColor := sc.OnSurfaceVariant, sc.OnSurfaceVariant
 	if selected {
-		iconColor, labelColor = sc.OnSecondaryContainer, sc.OnSecondaryContainer
+		iconColor, labelColor = sc.Primary, sc.OnSurface
+	} else if b.Hovered() {
+		iconColor, labelColor = sc.OnSurface, sc.OnSurface
 	}
 
 	b.Column().Width(railWidth).Height(navRowHeight).Justify(ui.Start).AlignItems(ui.Start).Cursor(ui.CursorPointer).Label(item.Label)
@@ -141,7 +144,7 @@ func navItem(c *ui.Context, item NavItem, selected, expanded bool, fade, railWid
 		marginTop := 22 + 6*open - height/2
 		fill := ui.Transparent
 		if selected {
-			fill = sc.SecondaryContainer.Alpha(sel)
+			fill = sc.Primary.Alpha(0.16 * sel)
 		}
 		pill.Width(railWidth - 2*railInset)
 		pill.Height(height).Margin(marginTop, railInset, 0, railInset).Shrink(0).ClipX().
@@ -156,7 +159,7 @@ func navItem(c *ui.Context, item NavItem, selected, expanded bool, fade, railWid
 			label := ui.Box(c.Key(item.Label)).Absolute().Top(18).Left(expandedLabelLeft).
 				Width(railWidth - expandedLabelLeft).Height(LabelLarge.Line).Opacity(fade)
 			label.Children(func() {
-				LabelLarge.Style(ui.Text(c, item.Label), false).TextColor(labelColor).SingleLine()
+				LabelLarge.Style(ui.Text(c, item.Label), selected).TextColor(labelColor).SingleLine()
 			})
 		} else {
 			label := ui.Box(c.Key(item.Label)).Absolute().Top(42).Left(0).
@@ -164,6 +167,17 @@ func navItem(c *ui.Context, item NavItem, selected, expanded bool, fade, railWid
 			label.Children(func() {
 				LabelMedium.Style(ui.Text(c, item.Label), selected).TextColor(labelColor).
 					TextAlign(ui.Center).SingleLine()
+			})
+		}
+		if item.Badge != "" && len(item.Hint) == 0 {
+			at := ui.Box(c).Absolute().Height(18).MinWidth(18).PaddingX(5).Radius(Full).Center().Background(sc.Primary).PassThrough()
+			if expanded {
+				at.Top(20).Right(railInset + 14)
+			} else {
+				at.Top(4).Left(RailCollapsed/2 + 6)
+			}
+			at.Children(func() {
+				Text(c, LabelSmall, item.Badge).TextColor(sc.OnPrimary).FontFeatures("tnum").NoWrap()
 			})
 		}
 		if len(item.Hint) > 0 {

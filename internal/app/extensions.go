@@ -325,11 +325,11 @@ func (a *app) addAddonCard(c *ui.Context) {
 		settingLabel(c, "Add custom server", "Paste the add-on's address. Its name is read from its manifest.json unless you type one.")
 		ui.Column(c).Gap(8).Children(func() {
 			ui.TextInputBase(c.Key("addon-url"), &s.urlInput).
-				FillWidth().Height(44).Padding(10, 12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).
+				FillWidth().Height(44).Padding(10, 12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).Border(1, sc.Hairline()).
 				TextColor(sc.OnSurface).FontSize(14).Label("Add-on URL").Placeholder("https://your-addon.example.workers.dev").
 				OnSubmit(a.addAddon)
 			ui.TextInputBase(c.Key("addon-name"), &s.nameInput).
-				FillWidth().Height(44).Padding(10, 12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).
+				FillWidth().Height(44).Padding(10, 12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).Border(1, sc.Hairline()).
 				TextColor(sc.OnSurface).FontSize(14).Label("Name (optional)").Placeholder("Name (optional)").
 				OnSubmit(a.addAddon)
 		})

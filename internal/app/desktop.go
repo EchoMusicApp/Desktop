@@ -21,6 +21,7 @@ type desktop struct {
 	tray              *mygo.Tray
 	trayIcon          string
 	mini              mini
+	openMini          func()
 	notch             notchWindow
 	notification      *mygo.Notification
 	trayShown         trayState
@@ -207,7 +208,7 @@ func (d *desktop) setTray(on bool, mark settings.TrayMark, state trayState, mini
 		if d.tray != nil {
 			d.closeMini()
 			d.tray.Destroy()
-			d.tray, d.trayIcon, d.trayShown = nil, "", trayState{}
+			d.tray, d.trayIcon, d.trayShown, d.openMini = nil, "", trayState{}, nil
 		}
 		d.trayFailed = false
 		return
@@ -239,6 +240,7 @@ func (d *desktop) setTray(on bool, mark settings.TrayMark, state trayState, mini
 		}
 		if runtime.GOOS != "linux" {
 			tray.OnClick(onOpenMiniPlayer)
+			d.openMini = func() { d.showMini(mini, shown) }
 		}
 		d.tray, d.trayIcon, d.trayShown = tray, name, state
 		return

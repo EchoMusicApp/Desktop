@@ -22,6 +22,7 @@ const (
 	Medium56
 	Large96
 	ExtraLarge136
+	Regular48
 )
 
 type buttonDims struct {
@@ -34,6 +35,8 @@ func (s ButtonSize) dims() buttonDims {
 	switch s {
 	case ExtraSmall32:
 		return buttonDims{32, 12, 20, 4, LabelLarge, Medium, Small}
+	case Regular48:
+		return buttonDims{48, 22, 22, 8, LabelLarge, Large, Medium}
 	case Medium56:
 		return buttonDims{56, 24, 24, 8, TitleMedium, Large, Medium}
 	case Large96:
@@ -54,6 +57,7 @@ type ButtonSpec struct {
 	Padding          float32
 	Toggle, Selected bool
 	Disabled         bool
+	Danger           bool
 	Key              any
 }
 
@@ -61,7 +65,7 @@ func containerColors(s Scheme, kind ButtonKind, toggle, selected bool) (containe
 	switch kind {
 	case Tonal:
 		if toggle && selected {
-			return s.Secondary, s.OnSecondary, ui.Transparent
+			return s.Primary, s.OnPrimary, ui.Transparent
 		}
 		return s.SecondaryContainer, s.OnSecondaryContainer, ui.Transparent
 	case Elevated:
@@ -125,6 +129,11 @@ func focusRing(c *ui.Context, owner, shape ui.Element, radius float32) {
 	}
 }
 
+// pressScale sinks a control a little under the pointer.
+func pressScale(b ui.Element, depth float32) float32 {
+	return Animate(b, "press", pick(b.Pressed(), 1-depth, 1), SpatialFast)
+}
+
 const labelMeasureSlack = 4
 
 func buttonLabel(c *ui.Context, role Role, label string, emphasized bool, size float32) ui.Element {
@@ -144,6 +153,9 @@ func Button(c *ui.Context, spec ButtonSpec) ui.Element {
 	d := spec.Size.dims()
 	b := newButtonBase(c, spec.Key)
 	container, content, outline := containerColors(sc, spec.Kind, spec.Toggle, spec.Selected)
+	if spec.Danger {
+		container, content, outline = sc.Error, sc.OnError, ui.Transparent
+	}
 
 	if spec.Disabled {
 		b.Disabled(true)
@@ -174,19 +186,23 @@ func Button(c *ui.Context, spec ButtonSpec) ui.Element {
 	reachBy := slop(d.height)
 	b.Height(d.height+2*reachBy).Margin(-reachBy, 0)
 	iconRotation := Animate(b, "icon-rotation", spec.IconRotation, SpatialFast)
+	press := pressScale(b, 0.03)
 	b.Children(func() {
 		pad := d.pad
 		if spec.Padding > 0 {
 			pad = spec.Padding
 		}
 		shape := ui.Row(c).Height(d.height).PaddingX(pad).Gap(d.gap).Radius(radius).Background(fill).
-			Justify(ui.Center).AlignItems(ui.Center).TextColor(content).Transition(Fade(EffectsFast))
+			Justify(ui.Center).AlignItems(ui.Center).TextColor(content).Transition(Fade(EffectsFast)).Scale(press, press)
 		focusRing(c, b, shape, radius)
 		if outline.A != 0 {
 			shape.Border(1, outline)
 		}
 		if spec.Kind == Elevated && !spec.Disabled {
 			Elevation(c, shape, 1)
+		}
+		if spec.Kind == Filled && b.Hovered() && !spec.Disabled {
+			Elevation(c, shape, 2)
 		}
 		shape.Children(func() {
 			if spec.Icon != nil {
@@ -245,8 +261,14 @@ func IconButton(c *ui.Context, spec IconButtonSpec) ui.Element {
 		if spec.Container.A != 0 {
 			content = sc.OnSurface
 		}
+		if b.Hovered() {
+			content = sc.OnSurface
+		}
 		if spec.Toggle && spec.Selected {
 			content = sc.Primary
+			if container.A == 0 {
+				container = sc.Primary.Alpha(0.14)
+			}
 		}
 	}
 	if spec.Disabled {
@@ -270,6 +292,7 @@ func IconButton(c *ui.Context, spec IconButtonSpec) ui.Element {
 	}
 	radius := max(Animate(b, "radius", rest, SpatialFast), 0)
 
+	press := pressScale(b, 0.08)
 	side, reachBy := d.height, slop(d.height)
 	b.Center().Shrink(0).TextColor(content).Cursor(ui.CursorPointer).Transition(Fade(EffectsFast))
 	if reachBy > 0 {
@@ -284,7 +307,7 @@ func IconButton(c *ui.Context, spec IconButtonSpec) ui.Element {
 		b.Disabled(true)
 	}
 	b.Children(func() {
-		shape := ui.Box(c).Size(side, side).Radius(radius).Background(fill).Center()
+		shape := ui.Box(c).Size(side, side).Radius(radius).Background(fill).Center().Scale(press, press)
 		focusRing(c, b, shape, radius)
 		if outline.A != 0 {
 			shape.Border(1, outline)
@@ -350,9 +373,8 @@ func FAB(c *ui.Context, spec FABSpec) ui.Element {
 	if spec.Radius > 0 {
 		radius = spec.Radius
 	}
-	if b.Pressed() {
-		radius = max(radius/2, Small/2)
-	}
+	grow := Animate(b, "grow", pick(b.Pressed(), 0.94, pick(b.Hovered(), float32(1.07), 1)), SpatialFast)
+	b.Scale(grow, grow)
 	radius = max(Animate(b, "radius", radius, SpatialFast), 0)
 	b.Height(size).Radius(radius).Background(StateFill(container, content, b.Hovered(), b.Pressed(), b.FocusVisible())).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(8).Shrink(0).
@@ -390,10 +412,10 @@ func Chip(c *ui.Context, label string, selected bool, key any) ui.Element {
 	b.Height(MinTarget).Margin(-slop(32), 0).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).
 		Cursor(ui.CursorPointer).Label(label)
 	b.Children(func() {
-		shape := ui.Row(c).Height(32).PaddingX(12).Gap(8).Radius(Small).Justify(ui.Center).AlignItems(ui.Center).
+		shape := ui.Row(c).Height(32).PaddingX(14).Gap(8).Radius(Full).Justify(ui.Center).AlignItems(ui.Center).
 			Background(StateFill(container, content, b.Hovered(), b.Pressed(), b.FocusVisible())).
 			TextColor(content).Transition(Fade(EffectsFast))
-		focusRing(c, b, shape, Small)
+		focusRing(c, b, shape, Full)
 		if outline.A != 0 {
 			shape.Border(1, outline)
 		}
@@ -412,10 +434,10 @@ func IconChip(c *ui.Context, icon *ui.SVG, label string, key any) ui.Element {
 	b := newButtonBase(c, key)
 	b.Size(MinTarget, MinTarget).Margin(-slop(32)).Center().Shrink(0).Cursor(ui.CursorPointer).Label(label)
 	b.Children(func() {
-		shape := ui.Box(c).Size(32, 32).Radius(Small).Center().TextColor(sc.OnSurfaceVariant).Transition(Fade(EffectsFast)).
+		shape := ui.Box(c).Size(32, 32).Radius(Full).Center().TextColor(sc.OnSurfaceVariant).Transition(Fade(EffectsFast)).
 			Background(StateFill(ui.Transparent, sc.OnSurfaceVariant, b.Hovered(), b.Pressed(), b.FocusVisible())).
 			Border(1, sc.OutlineVariant)
-		focusRing(c, b, shape, Small)
+		focusRing(c, b, shape, Full)
 		shape.Children(func() {
 			ui.Icon(c, icon).FontSize(18).TextColor(sc.OnSurfaceVariant)
 		})
@@ -429,9 +451,9 @@ func ButtonGroup(c *ui.Context, key any, selected *int, labels []string, icons [
 	group.Track.Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 		for i, label := range labels {
 			on := i == *selected
-			container, content := sc.SecondaryContainer, sc.OnSecondaryContainer
+			container, content := sc.SurfaceContainerHighest, sc.OnSurfaceVariant
 			if on {
-				container, content = sc.Secondary, sc.OnSecondary
+				container, content = sc.Primary, sc.OnPrimary
 			}
 			seg := group.Segment(i)
 			outer, inner := float32(20), Small
@@ -441,6 +463,9 @@ func ButtonGroup(c *ui.Context, key any, selected *int, labels []string, icons [
 			}
 			if i == len(labels)-1 {
 				right = outer
+			}
+			if seg.Hovered() && !on {
+				content = sc.OnSurface
 			}
 			if on {
 				left, right = outer, outer

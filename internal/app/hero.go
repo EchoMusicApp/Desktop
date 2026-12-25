@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -12,7 +13,13 @@ func (a *app) detailWash(sc m3.Scheme) ui.Color {
 	wash := sc.PrimaryContainer.Mix(sc.Surface, 0.45)
 	if a.page.detail.art != "" {
 		if col, has, ready := a.thumbs.Colour(a.page.detail.art); ready && has {
-			return col.Mix(sc.Surface, 0.45)
+			// A fixed tone of the cover's hue, so the title reads on any cover.
+			hue, chroma := m3.HueOf(col)
+			tone := 86.0
+			if sc.Dark {
+				tone = 27
+			}
+			return m3.Palette{Hue: hue, Chroma: min(chroma, 0.11)}.Tone(tone)
 		}
 	}
 	return wash
@@ -22,14 +29,14 @@ func (a *app) hero(c *ui.Context) {
 	sc := m3.Of(c).Scheme
 	d := a.page.detail
 	r, id := a.route()
-	artRadius := float32(0)
+	artRadius := float32(m3.Large)
 	if r.target == youtube.TargetArtist {
 		artRadius = m3.Full
 	}
 	wash := a.detailWash(sc)
-	artSize, gap, titleRole := float32(220), float32(28), m3.DisplaySmall
+	artSize, gap, titleRole := float32(232), float32(32), m3.DisplayMedium
 	if a.narrowHero() {
-		artSize, gap, titleRole = 150, 20, m3.HeadlineMedium
+		artSize, gap, titleRole = 160, 22, m3.HeadlineLarge
 	}
 	buttons := a.heroButtonSize()
 	var art, catcher ui.Element
@@ -47,7 +54,7 @@ func (a *app) hero(c *ui.Context) {
 	if r.target == youtube.TargetPodcast {
 		align = ui.Center
 	}
-	ui.Row(c).Padding(8, pageGutter, 28).Gap(gap).AlignItems(align).Gradient(wash, sc.Surface, 180).Children(func() {
+	ui.Row(c).Padding(16, pageGutter, 32).Gap(gap).AlignItems(align).Gradient(wash, sc.Surface, 180).Children(func() {
 		art = a.artRect(c, d.art, 448, artW, artH, artRadius, func() {
 			catcher = ui.ButtonBase(c.Key("hero-art")).Size(artW, artH).Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
 				Radius(artRadius).Background(ui.Transparent).Label("More options for " + d.title)
@@ -58,19 +65,26 @@ func (a *app) hero(c *ui.Context) {
 			fly.Match, fly.Fly = a.cover.match, true
 			art.Transition(fly)
 		}
-		m3.Elevation(c, art, 2)
+		m3.Elevation(c, art, 3)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
 			if label := heroLabel(r.target); label != "" {
-				m3.EmphasizedText(c, m3.LabelLarge, strings.ToUpper(label)).LetterSpacing(1.2).TextColor(sc.Primary)
+				m3.EmphasizedText(c, m3.LabelMedium, strings.ToUpper(label)).LetterSpacing(1.4).TextColor(sc.OnSurface.Alpha(0.72))
 			}
 			m3.EmphasizedText(c, titleRole, d.title).MaxLines(2).TextColor(sc.OnSurface)
 			if d.subtitle != "" {
-				m3.Text(c, m3.BodyLarge, d.subtitle).MaxLines(2).TextColor(sc.OnSurfaceVariant)
+				m3.Text(c, m3.BodyLarge, d.subtitle).MaxLines(2).TextColor(sc.OnSurface.Alpha(0.82))
+			}
+			if n := len(a.page.playable); n > 0 && (r.target == youtube.TargetAlbum || r.target == youtube.TargetPlaylist) {
+				total := songTotals(a.page.playable)
+				if r.target == youtube.TargetPlaylist && a.pageState().more != "" {
+					total = strconv.Itoa(n) + "+ songs"
+				}
+				m3.Text(c, m3.LabelLarge, total).TextColor(sc.OnSurface.Alpha(0.82)).FontFeatures("tnum")
 			}
 			if d.description != "" {
-				m3.Text(c, m3.BodyMedium, d.description).MaxLines(3).MaxWidth(720).TextColor(sc.OnSurfaceVariant)
+				m3.Text(c, m3.BodyMedium, d.description).MaxLines(3).MaxWidth(680).TextColor(sc.OnSurface.Alpha(0.7))
 			}
-			ui.Box(c).Height(10)
+			ui.Box(c).Height(14)
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				none := len(a.page.playable) == 0
 				if r.target != youtube.TargetPodcast && m3.Button(c, m3.ButtonSpec{Label: "Play", Icon: m3.IconPlay, Size: buttons, Disabled: none, Key: "hero-play"}).Clicked() {
@@ -85,6 +99,13 @@ func (a *app) hero(c *ui.Context) {
 			})
 		})
 	})
+	if r.target == youtube.TargetAlbum && len(a.page.playable) > 0 {
+		ui.Row(c).Height(36).Margin(0, pageGutter, 4).Padding(0, 52, 0, 16).Gap(12).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(sc.Hairline()).AccessHidden(true).Children(func() {
+			m3.Text(c, m3.LabelMedium, "#").Width(32).TextAlign(ui.Center).TextColor(sc.OnSurfaceVariant)
+			m3.Text(c, m3.LabelMedium, "Title").Grow(1).TextColor(sc.OnSurfaceVariant)
+			ui.Icon(c, m3.IconSchedule).FontSize(16).TextColor(sc.OnSurfaceVariant)
+		})
+	}
 	if catcher.RightClicked() {
 		x, y, _ := catcher.PointerPosition()
 		a.menu.show("hero", true, x, y)
@@ -105,7 +126,7 @@ func (a *app) heroButtonSize() m3.ButtonSize {
 	if a.narrowHero() {
 		return m3.Small40
 	}
-	return m3.Medium56
+	return m3.Regular48
 }
 
 func (a *app) compactHeader(c *ui.Context, shown float32) {
@@ -124,7 +145,7 @@ func (a *app) compactHeader(c *ui.Context, shown float32) {
 	artIn, titleIn, actionsIn := part(0), part(0.12), part(0.3)
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		if d.art != "" && r.target != youtube.TargetPodcast && r.target != youtube.TargetPlaylist {
-			a.artRect(c, d.art, 96, 34, 34, 0).Opacity(artIn).Translate(0, (1-artIn)*6)
+			a.artRect(c, d.art, 96, 38, 38, m3.Small).Opacity(artIn).Translate(0, (1-artIn)*6)
 		}
 		titleText := m3.EmphasizedText(c, m3.TitleMedium, d.title).SingleLine().Shrink(1).MinWidth(0).TextColor(sc.OnSurface).
 			Opacity(titleIn).Translate(0, (1-titleIn)*6)
@@ -167,7 +188,7 @@ func (a *app) playlistSortField(c *ui.Context) {
 	if a.detailSortOpen {
 		rotation = 180
 	}
-	anchor := m3.Button(c, m3.ButtonSpec{Label: "Sort: " + a.detailSort.label(), Icon: m3.IconExpandMore, IconRotation: rotation, Kind: m3.TextOnly, Size: m3.Medium56, Padding: 8, Key: "playlist-sort"})
+	anchor := m3.Button(c, m3.ButtonSpec{Label: "Sort: " + a.detailSort.label(), Icon: m3.IconExpandMore, IconRotation: rotation, Kind: m3.TextOnly, Size: m3.Small40, Padding: 10, Key: "playlist-sort"})
 	if anchor.Clicked() {
 		a.detailSortOpen = !a.detailSortOpen
 	}

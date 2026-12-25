@@ -50,18 +50,21 @@ var settingsRows = []settingsRow{
 	{key: "h-account", heading: "Account and Sync"},
 	{key: "account", search: "sign in profile account session", card: (*app).accountCard},
 	{key: "lastfm", search: "lastfm last.fm scrobble scrobbling api key secret profile", card: (*app).lastFMCard},
+	{key: "listenbrainz", search: "listenbrainz listen brainz scrobble scrobbling user token", card: (*app).listenBrainzCard},
 	{key: "echo-connect", search: "echo connect lan sync pair code spotify playlists handoff remote phone", card: (*app).echoConnectCard},
 
 	{key: "h-look", heading: "Appearance and sound"},
 	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar codec show codec on player bitrate", card: (*app).appearanceCard},
+	{key: "display", search: "start page home library compact lists density rows recently played time left remaining lyrics size text centred centered reset look", card: (*app).displayCard},
 	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser equalizer bass treble preset presets save saved custom bands volume", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
-	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated", card: (*app).playbackCard},
+	{key: "playback", search: "auto skip disliked songs thumbs down premium account bitrate quality cookies yt-dlp authenticated sponsorblock sponsor intro outro non-music pause muted mute", card: (*app).playbackCard},
 	{key: "audio-quality", search: "audio quality streaming bitrate kbps low medium high lossless opus auto data saver loudness preset quiet normal loud aggressive", card: (*app).audioQualityCard},
 	{key: "extensions", search: "extensions extension add-on addon addons plugin plugins third party lossless flac 320kbps server source bitchord", card: (*app).extensionsCards},
 	{key: "crossfade", search: "crossfade fade transition gap between tracks songs seconds", card: (*app).crossfadeCard},
 	{key: "ai", search: "ai artificial intelligence generated exclude skip filter songs", card: (*app).aiFilterCard},
+	{key: "hidden", search: "hidden songs hide video songs music videos block blocked artist artists unblock", card: (*app).hiddenSongsCard},
 
 	{key: "h-system", heading: "System"},
 	{key: "ai-control", search: "mcp ai control agent claude cursor antigravity server prompt", card: (*app).aiControlCard},
@@ -72,6 +75,7 @@ var settingsRows = []settingsRow{
 	{key: "cache", search: "storage cache playback downloads", card: (*app).playbackCacheCard},
 	{key: "privacy", search: "privacy telemetry analytics ping anonymous crash reports data sentry posthog", card: (*app).privacyCard},
 	{key: "history", search: "privacy history listening plays", card: (*app).historyCard},
+	{key: "backup", search: "backup restore export import playlist m3u csv spotify settings history file", card: (*app).backupCard},
 
 	{key: "h-about", heading: "About and support"},
 	{key: "updates", search: "about updates version", card: (*app).updatesCard},
@@ -213,11 +217,12 @@ type settingsCategory struct {
 var settingsCategories = []settingsCategory{
 	{
 		title:    "Account",
-		subtitle: "Manage your YouTube Music session, connected profile, and Last.fm scrobbling.",
+		subtitle: "Manage your YouTube Music session, connected profile, and Last.fm or ListenBrainz scrobbling.",
 		icon:     m3.IconPerson,
 		render: func(a *app, c *ui.Context) {
 			a.accountCard(c)
 			a.lastFMCard(c)
+			a.listenBrainzCard(c)
 		},
 	},
 	{
@@ -230,15 +235,16 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Appearance",
-		subtitle: "Customize theme mode, dynamic colors, player progress bar, and UI zoom.",
+		subtitle: "Customize theme mode, dynamic colors, player progress bar, UI zoom, lists, and lyrics.",
 		icon:     m3.IconPalette,
 		render: func(a *app, c *ui.Context) {
 			a.appearanceCard(c)
+			a.displayCard(c)
 		},
 	},
 	{
 		title:    "Playback & Sound",
-		subtitle: "Configure audio quality, loudness preset, crossfade, AI track filtering, and the equalizer with saved presets.",
+		subtitle: "Configure audio quality, loudness preset, crossfade, hidden songs, and the equalizer with saved presets.",
 		icon:     m3.IconMusicNote,
 		render: func(a *app, c *ui.Context) {
 			a.playbackCard(c)
@@ -246,6 +252,7 @@ var settingsCategories = []settingsCategory{
 			a.soundCard(c)
 			a.crossfadeCard(c)
 			a.aiFilterCard(c)
+			a.hiddenSongsCard(c)
 		},
 	},
 	{
@@ -275,12 +282,13 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Storage & Privacy",
-		subtitle: "Manage song cache, diagnostics telemetry, and listening history.",
+		subtitle: "Manage song cache, diagnostics telemetry, listening history, backups, and playlist import.",
 		icon:     m3.IconShield,
 		render: func(a *app, c *ui.Context) {
 			a.playbackCacheCard(c)
 			a.privacyCard(c)
 			a.historyCard(c)
+			a.backupCard(c)
 		},
 	},
 	{
@@ -321,8 +329,8 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 		bg := ui.Transparent
 		fg := sc.OnSurfaceVariant
 		if selected {
-			bg = sc.SecondaryContainer
-			fg = sc.OnSecondaryContainer
+			bg = sc.Primary.Alpha(0.16)
+			fg = sc.Primary
 		}
 		btn := ui.ButtonBase(c.Key("settings-tab-" + strconv.Itoa(idx)))
 		if compact {
@@ -355,7 +363,7 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 					}
 				})
 				ui.Column(c).Gap(2).Padding(4, 2).Children(func() {
-					m3.EmphasizedText(c, m3.HeadlineSmall, active.title).TextColor(sc.OnSurface)
+					m3.EmphasizedText(c, m3.HeadlineMedium, active.title).TextColor(sc.OnSurface)
 					m3.Text(c, m3.BodyMedium, active.subtitle).TextColor(sc.OnSurfaceVariant)
 				})
 				ui.Column(c).FillWidth().Gap(14).Children(func() {
@@ -369,7 +377,7 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 	ui.Row(c.Key("settings-split")).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 		// Scroll categories independently and keep the last item clear of the player.
 		ui.Column(c.Key("settings-rail-wrap")).FillHeight().MinHeight(0).Shrink(0).
-			BorderWidth(0, 1, 0, 0).BorderColor(sc.OutlineVariant.Alpha(0.2)).
+			BorderWidth(0, 1, 0, 0).BorderColor(sc.Hairline()).
 			Children(func() {
 				navItems := make([]m3.NavItem, len(settingsCategories))
 				for i, cat := range settingsCategories {
@@ -404,9 +412,9 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 		scrollState := &a.settingsScrolls[a.settingsTab]
 		ui.Scroll(c.Key("settings-content-" + strconv.Itoa(a.settingsTab))).Grow(1).FillHeight().MinHeight(0).TrackScroll(scrollState).Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Start).Padding(16, pageGutter, a.clearance()).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(760).Gap(14).Children(func() {
-					ui.Column(c).Gap(2).Padding(0, 4, 4, 4).Children(func() {
-						m3.EmphasizedText(c, m3.HeadlineSmall, active.title).TextColor(sc.OnSurface)
+				ui.Column(c).FillWidth().MaxWidth(800).Gap(16).Children(func() {
+					ui.Column(c).Gap(4).Padding(0, 0, 4).Children(func() {
+						m3.EmphasizedText(c, m3.HeadlineMedium, active.title).TextColor(sc.OnSurface)
 						m3.Text(c, m3.BodyMedium, active.subtitle).TextColor(sc.OnSurfaceVariant)
 					})
 					active.render(a, c)
@@ -418,15 +426,16 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 
 func (a *app) settingsCard(c *ui.Context, title string, icon *ui.SVG, build func()) {
 	sc := m3.Of(c).Scheme
-	ui.Column(c).Padding(16, 20).Gap(12).Radius(m3.ExtraLarge).
+	ui.Column(c).Padding(20, 24, 22).Gap(16).Radius(m3.LargeIncreased).
 		Background(sc.SurfaceContainerLow).
-		Border(1, sc.OutlineVariant.Alpha(0.24)).
+		Border(1, sc.Hairline()).
 		Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon).FontSize(20).TextColor(sc.Primary)
-				m3.EmphasizedText(c, m3.TitleMedium, title).TextColor(sc.OnSurface)
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(34, 34).Radius(10).Background(sc.Primary.Alpha(0.14)).Center().Shrink(0).Children(func() {
+					ui.Icon(c, icon).FontSize(19).TextColor(sc.Primary)
+				})
+				m3.EmphasizedText(c, m3.TitleMedium, title).FontSize(17).TextColor(sc.OnSurface)
 			})
-			ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.1))
 			build()
 		})
 }
@@ -554,7 +563,7 @@ func (a *app) playbackCacheCard(c *ui.Context) {
 			settingLabel(c, "Keep recent songs", "Enter any non-negative whole number and press Enter to apply. Set 0 to turn the cache off. Older songs are removed first; each is kept in the format YouTube serves it, in a private Echo Music cache folder.")
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				input := ui.TextInputBase(c.Key("audio-cache-limit"), &a.cacheSongsText).
-					Width(128).Height(48).Shrink(0).Padding(12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).
+					Width(128).Height(48).Shrink(0).Padding(12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).Border(1, sc.Hairline()).
 					TextColor(sc.OnSurface).FontSize(16).Label("Songs to cache").Placeholder("10")
 				m3.Text(c, m3.BodyMedium, "songs").Width(48).Shrink(0).TextColor(sc.OnSurfaceVariant)
 				if input.Submitted() {
@@ -698,7 +707,7 @@ func (a *app) eqSavedPresets(c *ui.Context, disabled bool) {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			input := ui.TextInputBase(c.Key("eq-preset-name"), &a.eqPreset.name).
 				MinWidth(0).Grow(1).MaxWidth(320).Height(40).Padding(8, 12).Radius(m3.Medium).
-				Background(sc.SurfaceContainerHigh).TextColor(sc.OnSurface).FontSize(14).
+				Background(sc.SurfaceContainerHigh).Border(1, sc.Hairline()).TextColor(sc.OnSurface).FontSize(14).
 				Label("Preset name").Placeholder("Preset name").OnSubmit(func() { a.saveEQPreset() })
 			if input.Changed() {
 				a.eqPreset.err = ""
@@ -807,6 +816,23 @@ func (a *app) playbackCard(c *ui.Context) {
 				a.saveSettings()
 			}
 		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Skip parts without music", "Jump over sponsor messages, intros, outros and talking that listeners marked on SponsorBlock. It is asked with a short code that does not name the song.").Grow(1)
+			on := a.settings.SkipSegments
+			if m3.Switch(c, &on, "Skip parts without music").Changed() {
+				a.settings.SkipSegments = on
+				a.saveSettings()
+				a.loadSegments()
+			}
+		})
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			settingLabel(c, "Pause when muted", "Pause when the volume reaches zero, and play on when you turn it up again.").Grow(1)
+			on := a.settings.PauseOnMute
+			if m3.Switch(c, &on, "Pause when muted").Changed() {
+				a.settings.PauseOnMute = on
+				a.saveSettings()
+			}
+		})
 	})
 }
 
@@ -877,7 +903,7 @@ func (a *app) swatch(c *ui.Context, name, hex string) bool {
 	} else if b.Hovered() {
 		border = sc.OnSurface.Alpha(0.25)
 	}
-	b.Border(2.5, border)
+	b.Border(2, border)
 	if selected {
 		m3.Elevation(c, b, 1)
 	}
@@ -908,7 +934,7 @@ func (a *app) styleTile(c *ui.Context, style m3.Style) bool {
 	preview := a.stylePreview(th.Seed, th.Dark, style)
 	selected := th.Style == style
 	b := ui.ButtonBase(c.Key("style-" + style.String()))
-	b.Column().AlignItems(ui.Stretch).Width(132).MinHeight(105).Padding(12).Gap(8).Radius(m3.Large - 2).Cursor(ui.CursorPointer).
+	b.Column().AlignItems(ui.Stretch).Width(138).Height(112).Padding(12).Gap(8).Radius(m3.Large).Cursor(ui.CursorPointer).
 		Label(style.String())
 	if style == m3.Gradient {
 		vibrant := a.stylePreview(th.Seed, th.Dark, m3.Vibrant)
@@ -916,13 +942,13 @@ func (a *app) styleTile(c *ui.Context, style m3.Style) bool {
 	} else {
 		b.Background(preview.PrimaryContainer)
 	}
-	border := sc.OutlineVariant.Alpha(0.18)
+	border := sc.Hairline()
 	if selected {
 		border = sc.Primary
 	} else if b.Hovered() {
 		border = sc.OnSurface.Alpha(0.25)
 	}
-	b.Border(2.5, border)
+	b.Border(2, border)
 	b.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			for _, dot := range []ui.Color{preview.Primary, preview.Secondary, preview.Tertiary} {
@@ -953,7 +979,7 @@ func (a *app) accountCard(c *ui.Context) {
 						m3.Text(c, m3.BodyMedium, current.details.Email).SingleLine().TextColor(sc.OnSurfaceVariant)
 					}
 				})
-				if m3.Button(c, m3.ButtonSpec{Label: "Sign out", Icon: m3.IconLogout, Kind: m3.Tonal, Size: m3.Small40, Key: "sign-out"}).Clicked() {
+				if m3.Button(c, m3.ButtonSpec{Label: "Sign out", Icon: m3.IconLogout, Kind: m3.Outlined, Size: m3.Small40, Key: "sign-out"}).Clicked() {
 					a.signOut()
 				}
 				return

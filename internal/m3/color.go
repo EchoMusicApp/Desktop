@@ -122,9 +122,15 @@ const (
 	Neutral
 	Monochrome
 	Gradient
+	Premium
 )
 
-func Styles() []Style { return []Style{TonalSpot, Vibrant, Expressive, Gradient, Neutral, Monochrome} }
+func Styles() []Style {
+	return []Style{TonalSpot, Vibrant, Expressive, Gradient, Premium, Neutral, Monochrome}
+}
+
+// Glows reports whether pages have the moving light behind them.
+func (s Style) Glows() bool { return s == Gradient || s == Premium }
 
 func (s Style) String() string {
 	switch s {
@@ -138,6 +144,8 @@ func (s Style) String() string {
 		return "Monochrome"
 	case Gradient:
 		return "Gradient"
+	case Premium:
+		return "Premium"
 	}
 	return "Tonal spot"
 }
@@ -154,6 +162,8 @@ func (s Style) Blurb() string {
 		return "No colour at all"
 	case Gradient:
 		return "Animated ambient glow"
+	case Premium:
+		return "Cover colour on near-black"
 	}
 	return "Calm and balanced"
 }
@@ -173,6 +183,8 @@ func (s Style) recipe() recipe {
 		return recipe{primary: 0.15, secondaryTurn: 40, secondary: 0.08, tertiaryTurn: 120, tertiary: 0.13, neutral: 0.014, neutralVariant: 0.028}
 	case Neutral:
 		return recipe{primary: 0.028, secondaryTurn: 0, secondary: 0.018, tertiaryTurn: 40, tertiary: 0.03, neutral: 0.006, neutralVariant: 0.012}
+	case Premium:
+		return recipe{primary: 0.135, secondaryTurn: 10, secondary: 0.05, tertiaryTurn: 320, tertiary: 0.1, neutral: 0.009, neutralVariant: 0.016}
 	case Monochrome, Gradient:
 		return recipe{}
 	}
@@ -181,6 +193,8 @@ func (s Style) recipe() recipe {
 
 type Palettes struct {
 	Primary, Secondary, Tertiary, Neutral, NeutralVariant, Error Palette
+
+	premium bool
 }
 
 func NewPalettes(seed ui.Color, style Style) Palettes {
@@ -193,6 +207,7 @@ func NewPalettes(seed ui.Color, style Style) Palettes {
 		Neutral:        Palette{hue, r.neutral},
 		NeutralVariant: Palette{hue, r.neutralVariant},
 		Error:          Palette{29, 0.19},
+		premium:        style == Premium,
 	}
 }
 
@@ -260,7 +275,32 @@ func NewScheme(p Palettes, dark bool) Scheme {
 	s.InversePrimary = p.Primary.Tone(pick(80, 40))
 	s.Scrim = ui.RGB(0, 0, 0)
 	s.Shadow = ui.RGB(0, 0, 0)
+	if p.premium {
+		s.PrimaryContainer = p.Primary.Tone(pick(90, 28))
+		s.SecondaryContainer = p.Secondary.Tone(pick(90, 25))
+		s.OutlineVariant = p.NeutralVariant.Tone(pick(80, 28))
+		s.Surface = p.Neutral.Tone(pick(98.5, 5))
+		s.OnSurface = p.Neutral.Tone(pick(10, 94))
+		s.OnSurfaceVariant = p.NeutralVariant.Tone(pick(35, 74))
+		s.SurfaceDim = p.Neutral.Tone(pick(87, 5))
+		s.SurfaceContainerLowest = p.Neutral.Tone(pick(100, 3))
+		s.SurfaceContainerLow = p.Neutral.Tone(pick(96, 8))
+		s.SurfaceContainer = p.Neutral.Tone(pick(94, 11))
+		s.SurfaceContainerHigh = p.Neutral.Tone(pick(92, 15))
+		s.SurfaceContainerHighest = p.Neutral.Tone(pick(90, 20))
+	}
 	return s
+}
+
+// Hairline is the faint edge that lifts cards, covers and menus off the page.
+func (s Scheme) Hairline() ui.Color { return s.OnSurface.Alpha(0.08) }
+
+// Raised is the fill of anything that floats: near-black pages lift by going lighter, light pages by going white.
+func (s Scheme) Raised() ui.Color {
+	if s.Dark {
+		return s.SurfaceContainerHigh
+	}
+	return s.SurfaceContainerLowest
 }
 
 func Layer(base, over ui.Color, opacity float32) ui.Color {

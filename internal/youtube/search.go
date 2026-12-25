@@ -13,11 +13,11 @@ type SearchFilter struct {
 }
 
 const (
-	SearchSongsParams     = "EgWKAQIIAWoSEAUQAxAJ"
-	SearchVideosParams    = "EgWKAQIQAWoSEAUQAxAJ"
-	SearchAlbumsParams    = "EgWKAQIYAWoSEAUQAxAJ"
-	SearchPlaylistsParams = "EgWKAQIoAWoSEAUQAxAJ"
-	SearchArtistsParams   = "EgWKAQIgAWoSEAUQAxAJ"
+	SearchSongsParams     = "EgWKAQIIAWoGEAUQAxAJ"
+	SearchVideosParams    = "EgWKAQIQAWoGEAUQAxAJ"
+	SearchAlbumsParams    = "EgWKAQIYAWoGEAUQAxAJ"
+	SearchPlaylistsParams = "EgWKAQIoAWoGEAUQAxAJ"
+	SearchArtistsParams   = "EgWKAQIgAWoGEAUQAxAJ"
 	SearchPodcastsParams  = "EgWKAQJQAWoSEBEQEBAFEAMQBBAKEBUQCRAO"
 	SearchEpisodesParams  = "EgWKAQJIAWoSEBEQEBAFEAMQBBAKEBUQCRAO"
 )

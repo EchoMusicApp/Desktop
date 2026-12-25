@@ -60,7 +60,13 @@
 - **10-Band Equalizer & Audio Controls**: Real-time 10-band EQ (`31 Hz – 16 kHz`) with built-in and saved custom presets, playback details from the clickable codec chip, loudness normalization, configurable track crossfade, playback speed, and audio output switching.
 - **Material You & Dynamic Themes**: Monochrome, Tonal Spot, Vibrant, Expressive, and Gradient Aurora palettes with album artwork color extraction and Matugen support.
 - **Offline Cache, Downloads & Listening Stats**: Automatic song caching, offline track downloads, on-device listening history & stats, Discord Rich Presence, and local MCP AI control.
-- **Last.fm Scrobbling**: Scrobble your listening to Last.fm, with an offline outbox so plays are never lost when you disconnect.
+- **Last.fm & ListenBrainz Scrobbling**: Send your listening to Last.fm, ListenBrainz, or both, with an offline outbox so plays are never lost when you disconnect.
+- **Sleep Timer**: Stop after 5 to 120 minutes with a soft fade, or at the end of the song, from the player menu.
+- **Moods, Genres & Charts**: Open YouTube Music's moods, genres and charts from Explore.
+- **Year in Review**: Your top songs and artists, busiest day, longest streak and plays per month, counted on your device.
+- **Skip & Hide**: Skip parts without music with [SponsorBlock](https://sponsor.ajay.app/), block artists, and hide video songs. All are off until you turn them on.
+- **About This Song**: Read about a song and its artist from Wikipedia.
+- **Backup & Playlist Import**: Save and restore your settings and history, and import M3U or CSV playlists, such as Spotify exports.
 - **Extensions & Lossless Audio Add-ons**: Connect the same 320 kbps and lossless audio extension servers as Echo Music on Android.
 - **Echo Connect (LAN Continuity & Sync)**: Pair with Echo Music Android via a 6-digit code to hand off playback at the exact millisecond, remote-control either device, auto-login your Google account, and sync local playlists, Spotify playlists, and podcast progress every 5 minutes.
 - **Release Update Notifications**: Checks `EchoMusicApp/Desktop` release tags and opens [`desktop.echomusic.fun/update`](https://desktop.echomusic.fun/update) when a newer version is available.
@@ -142,6 +148,14 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 | Refresh view | `⌘R` |
 | Close player panel / Full screen | `Esc` |
 | Zoom in / out / reset | `⌘=` / `⌘-` / `⌘0` |
+| Downloads / Podcasts / Listening stats | `⌘4` / `⌘5` / `⌘6` |
+| Back / forward 10 seconds | `⌘[` / `⌘]` |
+| Play slower / faster | `⌘⇧,` / `⌘⇧.` |
+| Like the song / copy its link | `⌘L` / `⌘⇧C` |
+| Player / Up next / Lyrics | `⌘P` / `⌘U` / `⌘Y` |
+| Full screen player | `F11` / `⌘⇧F` |
+| Go back / side menu | `Alt+←` / `⌘B` |
+| Show every shortcut | `⌘/` or `F1` |
 
 
 ---

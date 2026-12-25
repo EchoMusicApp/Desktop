@@ -16,6 +16,9 @@ go_library(
 
 go_test(
     name = "settings_test",
-    srcs = ["settings_test.go"],
+    srcs = [
+        "portable_test.go",
+        "settings_test.go",
+    ],
     embed = [":settings"],
 )
