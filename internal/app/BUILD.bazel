@@ -144,6 +144,7 @@ go_test(
         "refresh_test.go",
         "routes_test.go",
         "scrobble_test.go",
+        "settingspage_test.go",
         "settingswatch_test.go",
         "shortcuts_test.go",
         "states_test.go",

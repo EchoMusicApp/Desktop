@@ -367,7 +367,7 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 	}
 
 	ui.Row(c.Key("settings-split")).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-		// Left category rail reusing m3.Rail so icons, sizing, collapse/expand, and spacing match main rail
+		// Scroll categories independently and keep the last item clear of the player.
 		ui.Column(c.Key("settings-rail-wrap")).FillHeight().MinHeight(0).Shrink(0).
 			BorderWidth(0, 1, 0, 0).BorderColor(sc.OutlineVariant.Alpha(0.2)).
 			Children(func() {
@@ -381,10 +381,12 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 					}
 				}
 				ev := m3.Rail(c, m3.RailSpec{
-					Items:      navItems,
-					Selected:   strconv.Itoa(a.settingsTab),
-					Expanded:   true,
-					HideToggle: true,
+					Items:       navItems,
+					Selected:    strconv.Itoa(a.settingsTab),
+					Expanded:    true,
+					HideToggle:  true,
+					Scrollable:  true,
+					BottomInset: a.clearance(),
 				})
 				if ev.Item != "" {
 					if idx, err := strconv.Atoi(ev.Item); err == nil && idx >= 0 && idx < len(settingsCategories) {
