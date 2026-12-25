@@ -81,6 +81,7 @@ func (a *app) view(c *ui.Context) {
 	a.crashDialog(c)
 	m3.Snackbars(c, 0)
 	a.shortcuts(c)
+	a.videoFrameDone()
 }
 
 func (a *app) syncWindowButtons(dark bool) {
