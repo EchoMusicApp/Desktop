@@ -213,9 +213,9 @@ func (a *app) searchSuggestions(c *ui.Context, bar, field ui.Element) {
 	n := len(queries) + len(items)
 	ui.PopoverBase(c, bar, &s.suggestOpen, func(panel ui.Element) {
 		sc := m3.Of(c).Scheme
-		panel.Key("search-suggestions").Width(width).Padding(8).Gap(2).Radius(m3.Large).Margin(8, 0, 0, 0).
-			Background(sc.SurfaceContainerHigh).TextColor(sc.OnSurface).Role(ui.RoleListBox).Label("Search suggestions")
-		m3.Elevation(c, panel, 3)
+		panel.Key("search-suggestions").Width(width).Padding(6).Gap(2).Radius(m3.LargeIncreased).Margin(8, 0, 0, 0).
+			Border(1, sc.Hairline()).Background(sc.Raised()).TextColor(sc.OnSurface).Role(ui.RoleListBox).Label("Search suggestions")
+		m3.Elevation(c, panel, 4)
 		panel.Children(func() {
 			for i, query := range queries {
 				row, chosen := a.suggestionRow(c, query, i+1, n, s.highlight == i+1)
@@ -227,7 +227,7 @@ func (a *app) searchSuggestions(c *ui.Context, bar, field ui.Element) {
 				}
 			}
 			if len(queries) > 0 && len(items) > 0 {
-				ui.Box(c).Height(1).FillWidth().Margin(8, 8).Background(sc.OutlineVariant).AccessHidden(true)
+				ui.Box(c).Height(1).FillWidth().Margin(6, 8).Background(sc.Hairline()).AccessHidden(true)
 			}
 			for i, item := range items {
 				slot := len(queries) + i + 1
@@ -316,7 +316,7 @@ func (a *app) searchFilters(c *ui.Context) {
 	if len(a.search.filters) == 0 {
 		return
 	}
-	ui.Row(c).Gap(8).Wrap().Shrink(0).Padding(4, pageGutter, 12).Children(func() {
+	ui.Row(c).Gap(8).Wrap().Shrink(0).Padding(8, pageGutter, 16).Children(func() {
 		for _, filter := range a.search.filters {
 			key := "filter-" + filter.Label + filter.Params
 			if filter.Params == "" {
@@ -346,7 +346,7 @@ func (a *app) searchLanding(c *ui.Context) {
 		return
 	}
 	ui.Scroll(c).Grow(1).Padding(8, 0, a.clearance()).Children(func() {
-		m3.EmphasizedText(c, m3.TitleMedium, "Recent searches").Padding(8, pageGutter, 8).TextColor(sc.OnSurfaceVariant)
+		m3.EmphasizedText(c, m3.HeadlineSmall, "Recent searches").Padding(8, pageGutter, 12).TextColor(sc.OnSurface)
 		for _, query := range a.settings.Recent {
 			row := ui.ButtonBase(c.Key("recent-" + query))
 			row.Height(56).Margin(0, pageGutter-8).Padding(0, 4, 0, 16).Gap(16).AlignItems(ui.Center).Radius(m3.Large).
@@ -354,7 +354,7 @@ func (a *app) searchLanding(c *ui.Context) {
 				Background(m3.StateFill(ui.Transparent, sc.OnSurface, row.Hovered(), row.Pressed(), row.FocusVisible()))
 			removed := false
 			row.Children(func() {
-				ui.Icon(c, m3.IconHistory).FontSize(24).TextColor(sc.OnSurfaceVariant)
+				ui.Icon(c, m3.IconHistory).FontSize(20).TextColor(sc.OnSurfaceVariant)
 				m3.Text(c, m3.BodyLarge, query).Grow(1).SingleLine().TextColor(sc.OnSurface)
 				if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconClose, Label: "Remove " + query, Size: m3.ExtraSmall32, Key: "forget-" + query}).Clicked() {
 					removed = true
@@ -376,16 +376,16 @@ func (a *app) topResult(c *ui.Context, item youtube.MusicItem) {
 	target := item.Target()
 	key := "top-result"
 	card := ui.ButtonBase(c.Key(key))
-	card.Padding(8).Margin(0, pageGutter-8).Gap(20).Radius(m3.ExtraLarge).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(item.Title).
-		Background(m3.StateFill(ui.Transparent, sc.OnSurface, card.Hovered(), card.Pressed(), card.FocusVisible()))
+	card.Padding(16).Margin(4, pageGutter, 8).Gap(24).Radius(m3.LargeIncreased).Border(1, sc.Hairline()).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(item.Title).
+		Background(m3.StateFill(sc.SurfaceContainerLow, sc.OnSurface, card.Hovered(), card.Pressed(), card.FocusVisible()))
 	played, shuffled, menuClicked := false, false, false
 	hovered := card.Hovered()
 	var menuButton, menuAnchor ui.Element
 	hasMenu, hasAnchor := false, false
 	card.Children(func() {
-		art := a.art(c, item.Thumbnail, 256, 132, artRadius(item, m3.LargeIncreased), func() {
+		art := a.art(c, item.Thumbnail, 256, 132, artRadius(item, m3.Medium), func() {
 			if a.isOpening(key) {
-				ui.Box(c).Size(132, 132).Radius(artRadius(item, m3.LargeIncreased)).Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
+				ui.Box(c).Size(132, 132).Radius(artRadius(item, m3.Medium)).Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
 					Center().Background(sc.Scrim.Alpha(0.45)).Children(func() {
 					m3.LoadingIndicatorIn(c, 28, ui.RGB(255, 255, 255))
 				})
@@ -406,7 +406,7 @@ func (a *app) topResult(c *ui.Context, item youtube.MusicItem) {
 			art.Transition(ui.ElementTransition{Animation: &ui.Snappy, Match: coverMatch{card: key}})
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-			m3.EmphasizedText(c, m3.HeadlineSmall, item.Title).MaxLines(2).TextColor(sc.OnSurface)
+			m3.EmphasizedText(c, m3.HeadlineMedium, item.Title).MaxLines(2).TextColor(sc.OnSurface)
 			if item.Subtitle != "" {
 				m3.Text(c, m3.BodyMedium, item.Subtitle).SingleLine().TextColor(sc.OnSurfaceVariant)
 			}

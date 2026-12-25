@@ -77,7 +77,7 @@ func (a *app) fullScreenArtSeed(fallback ui.Color) ui.Color {
 func (a *app) fullScreenView(c *ui.Context) {
 	base := a.resolveTheme(c)
 	seed := a.fullScreenArtSeed(base.Seed)
-	fsTheme := m3.New(m3.Config{Seed: seed, Mode: m3.Dark, Style: m3.Vibrant, Font: base.Font}, true)
+	fsTheme := m3.New(m3.Config{Seed: seed, Mode: m3.Dark, Style: m3.Gradient, Font: base.Font}, true)
 	m3.Provide(c, fsTheme)
 	sc := fsTheme.Scheme
 
@@ -92,8 +92,7 @@ func (a *app) fullScreenView(c *ui.Context) {
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
-		p.AnimationFrameRate(30)
-		t := float64(p.Now().UnixNano()) / 1e9
+		t := glowClock(p)
 		p.FillRadialGradient(r, ui.RadialGradient{
 			Center: ui.Point{
 				X: float32(0.28 + 0.16*math.Sin(t*0.26)),
@@ -156,6 +155,7 @@ func (a *app) fullScreenView(c *ui.Context) {
 			}
 		})
 
+		defer a.fullScreenControls(c)
 		if a.fullScreen.lyricsMode {
 			a.fullScreenLyrics(c)
 			return
@@ -188,7 +188,7 @@ func (a *app) fullScreenView(c *ui.Context) {
 			sx := m3.Animate(artBox, "fs-shine-x", shineX, m3.SpatialFast)
 			sy := m3.Animate(artBox, "fs-shine-y", shineY, m3.SpatialFast)
 			artBox.Perspective(900).TransformOrigin(0.5, 0.5).RotateX(rx).RotateY(ry).Scale(scale, scale)
-			m3.Elevation(c, artBox, 4)
+			m3.Elevation(c, artBox, 5)
 
 			artBox.Children(func() {
 				if a.current.IsWide() {
@@ -200,7 +200,7 @@ func (a *app) fullScreenView(c *ui.Context) {
 					}
 					a.playerArtworkRect(&a.fullScreen.cover, c, a.current.Thumbnail, 1024, wideW, wideH, artRadius)
 				} else {
-					artSize := min(min(w*0.42, h*0.54), 460)
+					artSize := min(min(w*0.42, h*0.52), 560)
 					artSize = max(artSize, 200)
 					a.playerArtwork(&a.fullScreen.cover, c, a.current.Thumbnail, 1024, artSize, artRadius)
 				}
@@ -232,9 +232,18 @@ func (a *app) fullScreenView(c *ui.Context) {
 			})
 
 			ui.Column(c).AlignItems(ui.Center).Gap(4).MaxWidth(640).Children(func() {
-				m3.EmphasizedText(c, m3.HeadlineSmall, a.current.Title).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).MaxLines(2)
-				m3.Text(c, m3.BodyLarge, shownArtist(a.current)).TextColor(ui.RGB(255, 255, 255).Alpha(0.72)).TextAlign(ui.Center).SingleLine()
+				m3.EmphasizedText(c, m3.HeadlineLarge, a.current.Title).TextColor(ui.RGB(255, 255, 255)).TextAlign(ui.Center).MaxLines(2)
+				m3.Text(c, m3.TitleMedium, shownArtist(a.current)).TextColor(ui.RGB(255, 255, 255).Alpha(0.72)).TextAlign(ui.Center).SingleLine()
 			})
+		})
+	})
+}
+
+func (a *app) fullScreenControls(c *ui.Context) {
+	ui.Column(c.Key("fs-controls")).FillWidth().AlignItems(ui.Center).Shrink(0).Padding(8, pageGutter, 28).Children(func() {
+		ui.Column(c).FillWidth().MaxWidth(640).AlignItems(ui.Center).Gap(10).Children(func() {
+			a.scrubber(c)
+			a.transport(c, 56, 16)
 		})
 	})
 }

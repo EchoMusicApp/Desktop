@@ -78,7 +78,7 @@ func (a *app) barScrubber(c *ui.Context) {
 		var disabledPosition float64
 		total, position = 1, &disabledPosition
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
+	ui.Row(c).Gap(4).AlignItems(ui.Center).FillWidth().Children(func() {
 		m3.Text(c, m3.LabelSmall, clock(time.Duration(*position*float64(time.Second)))).
 			MinWidth(34).NoWrap().TextAlign(ui.End).Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
 		slider := m3.Slider(c, position, 0, total, m3.SliderSpec{
@@ -148,7 +148,7 @@ func (a *app) muteButton(c *ui.Context) ui.Element {
 
 func (a *app) volumeSlider(c *ui.Context, vertical bool) ui.Element {
 	a.nowPlaying.volumeDraft = a.volume
-	slider := m3.Slider(c, &a.nowPlaying.volumeDraft, 0, 100, m3.SliderSpec{Label: "Volume", Key: "volume", Vertical: vertical})
+	slider := m3.Slider(c, &a.nowPlaying.volumeDraft, 0, 100, m3.SliderSpec{Label: "Volume", Key: "volume", Vertical: vertical, Thickness: 3})
 	if slider.Changed() {
 		a.setVolume(a.nowPlaying.volumeDraft)
 	}
@@ -190,8 +190,8 @@ func (a *app) compactVolumeControl(c *ui.Context) {
 		open := anchor.Hovered() || anchor.FocusVisible() || a.nowPlaying.volumePopup
 		var slider ui.Element
 		panel := ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
-			panel.Key("volume-popup").Width(64).Padding(8).Radius(m3.Large).Margin(0).Background(sc.SurfaceContainerHigh)
-			m3.Elevation(c, panel, 3)
+			panel.Key("volume-popup").Width(64).Padding(8).Radius(m3.Large).Margin(0).Background(sc.Raised()).Border(1, sc.Hairline())
+			m3.Elevation(c, panel, 4)
 			a.hinted(c, func() {
 				ui.Column(c).Width(48).Height(128).Center().Children(func() {
 					slider = a.volumeSlider(c, true)
@@ -360,22 +360,23 @@ func (a *app) playerBar(c *ui.Context) {
 	wide := w > 1180
 	roomy := w > 820
 	compact := w < 720
-	bar := ui.Row(c.Key("player")).Absolute().Left(0).Right(0).Bottom(0).
-		Height(playerHeight).Padding(12, 20, 8, 20).Gap(14).AlignItems(ui.Center).
-		Radius(0, 0, m3.ExtraLarge, m3.ExtraLarge).Background(sc.SurfaceContainerHighest).
-		BorderWidth(1, 0, 0, 0).BorderColor(sc.OutlineVariant.Alpha(0.25))
+	bar := ui.Row(c.Key("player")).Absolute().Left(playerMargin).Right(playerMargin).Bottom(playerMargin).
+		Height(playerHeight).Padding(8, 16, 8, 10).Gap(16).AlignItems(ui.Center).
+		Radius(m3.LargeIncreased).Background(sc.Raised().Mix(sc.Primary, 0.07)).
+		Border(1, sc.Hairline())
+	m3.Elevation(c, bar, 4)
 	slide := m3.SpatialDefault.Motion()
-	slide.Enter = &ui.Motion{Y: 48}
+	slide.Enter = &ui.Motion{Y: 40}
 	slide.Position = true
 	bar.Transition(slide)
 	bar.Children(func() {
 		info := ui.ButtonBase(c.Key("player-info"))
-		info.Grow(1).Basis(0).MinWidth(0).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).Padding(4, 8, 4, 4).
+		info.Grow(1).Basis(0).MinWidth(0).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).Padding(4, 10, 4, 4).
 			Cursor(ui.CursorPointer).Label("Open the player").
 			Background(m3.StateFill(ui.Transparent, sc.OnSurface, info.Hovered(), info.Pressed(), info.FocusVisible()))
 		info.Children(func() {
-			artSize := float32(44)
-			a.playerArtwork(&a.playerCover, c, a.current.Thumbnail, playerArt, artSize, 8, func() {
+			artSize := float32(54)
+			a.playerArtwork(&a.playerCover, c, a.current.Thumbnail, playerArt, artSize, 10, func() {
 				if a.current.IsVideo() {
 					m3.VideoBadge(c, artSize)
 				}
@@ -391,7 +392,7 @@ func (a *app) playerBar(c *ui.Context) {
 			}
 		}
 
-		mid := ui.Column(c.Key("bar-mid")).AlignItems(ui.Center).Justify(ui.Center).Gap(2)
+		mid := ui.Column(c.Key("bar-mid")).AlignItems(ui.Center).Justify(ui.Center)
 		if compact {
 			mid.Grow(1.2).Basis(0).MinWidth(180)
 		} else {
@@ -399,13 +400,13 @@ func (a *app) playerBar(c *ui.Context) {
 			if !roomy {
 				midGrow = 1.4
 			}
-			mid.Grow(midGrow).Basis(0).MinWidth(220).MaxWidth(600)
+			mid.Grow(midGrow).Basis(0).MinWidth(220).MaxWidth(640)
 		}
 		mid.Children(func() {
 			ui.Row(c.Key("bar-transport")).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-				a.transport(c, 36, 4)
+				a.transport(c, 38, 8)
 			})
-			ui.Row(c.Key("bar-scrubber-row")).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("bar-scrubber-row")).Margin(-4, 0, -6).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 				a.barScrubber(c)
 			})
 		})

@@ -96,7 +96,7 @@ func (a *app) statsPage(c *ui.Context) {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {
 			ui.Column(c).FillWidth().MaxWidth(840).Gap(20).Children(func() {
 				ui.Row(c).Gap(16).AlignItems(ui.Center).Wrap().Children(func() {
-					settingLabel(c, "Listening stats", "From plays on this device.").Grow(1)
+					settingLabel(c, "Overview", "From plays on this device.").Grow(1)
 					labels := []string{"7 days", "14 days", "30 days"}
 					picked := 1
 					for i, days := range statsRanges {
@@ -149,15 +149,15 @@ func (a *app) statsTotals(c *ui.Context, summary history.Summary) {
 	}
 	ui.Row(c).FillWidth().Gap(14).Children(func() {
 		for _, card := range cards {
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(18, 20).Gap(10).Radius(m3.ExtraLarge).
-				Background(sc.SurfaceContainerLow).Border(1, sc.OutlineVariant.Alpha(0.25)).Children(func() {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(18, 20).Gap(10).Radius(m3.LargeIncreased).
+				Background(sc.SurfaceContainerLow).Border(1, sc.Hairline()).Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(28, 28).Radius(m3.Small).Background(sc.PrimaryContainer.Alpha(0.55)).Center().Children(func() {
-						ui.Icon(c, card.icon).FontSize(16).TextColor(sc.OnPrimaryContainer)
+					ui.Box(c).Size(32, 32).Radius(10).Background(sc.Primary.Alpha(0.14)).Center().Children(func() {
+						ui.Icon(c, card.icon).FontSize(18).TextColor(sc.Primary)
 					})
 					m3.Text(c, m3.LabelMedium, card.label).TextColor(sc.OnSurfaceVariant).SingleLine()
 				})
-				m3.EmphasizedText(c, m3.DisplaySmall, card.value).TextColor(sc.OnSurface)
+				m3.EmphasizedText(c, m3.DisplaySmall, card.value).TextColor(sc.OnSurface).FontFeatures("tnum")
 			})
 		}
 	})
@@ -180,11 +180,11 @@ func (a *app) playsChart(c *ui.Context, summary history.Summary) {
 				span := x.Band(i)
 				height := y.Span(0, float64(d.Plays))
 				bar := chart.Rect(c, span, height)
-				fill := sc.Primary
-				if d.Plays == 0 {
-					fill = sc.SurfaceContainerHighest.Alpha(0.55)
+				if d.Plays > 0 {
+					bar.Gradient(sc.Primary, sc.Primary.Mix(sc.Tertiary, 0.6), 180).Radius(6, 6, 2, 2)
+					continue
 				}
-				bar.Background(fill).Radius(m3.Small)
+				bar.Background(sc.SurfaceContainerHighest.Alpha(0.55)).Radius(m3.Small)
 			}
 		}).Label("Plays per day").Gap(8)
 	})
@@ -203,7 +203,7 @@ func (a *app) topList(c *ui.Context, title string, counts []history.Count, showA
 		ui.Column(c).Gap(2).Children(func() {
 			for i, tc := range counts {
 				if i > 0 {
-					ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.12))
+					ui.Box(c).Height(1).FillWidth().Background(sc.Hairline())
 				}
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(10, 4).Children(func() {
 					rankBg, rankFg := sc.SurfaceContainerHigh, sc.OnSurfaceVariant

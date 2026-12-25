@@ -24,7 +24,7 @@ const (
 const (
 	navRowHeight             = 64
 	collapsedIndicatorHeight = 32
-	expandedIndicatorHeight  = 56
+	expandedIndicatorHeight  = 48
 )
 
 var railSpring = Spring{260, 1}
@@ -126,7 +126,9 @@ func navItem(c *ui.Context, item NavItem, selected, expanded bool, fade, railWid
 	}
 	iconColor, labelColor := sc.OnSurfaceVariant, sc.OnSurfaceVariant
 	if selected {
-		iconColor, labelColor = sc.OnSecondaryContainer, sc.OnSecondaryContainer
+		iconColor, labelColor = sc.Primary, sc.OnSurface
+	} else if b.Hovered() {
+		iconColor, labelColor = sc.OnSurface, sc.OnSurface
 	}
 
 	b.Column().Width(railWidth).Height(navRowHeight).Justify(ui.Start).AlignItems(ui.Start).Cursor(ui.CursorPointer).Label(item.Label)
@@ -141,7 +143,7 @@ func navItem(c *ui.Context, item NavItem, selected, expanded bool, fade, railWid
 		marginTop := 22 + 6*open - height/2
 		fill := ui.Transparent
 		if selected {
-			fill = sc.SecondaryContainer.Alpha(sel)
+			fill = sc.Primary.Alpha(0.16 * sel)
 		}
 		pill.Width(railWidth - 2*railInset)
 		pill.Height(height).Margin(marginTop, railInset, 0, railInset).Shrink(0).ClipX().
@@ -156,7 +158,7 @@ func navItem(c *ui.Context, item NavItem, selected, expanded bool, fade, railWid
 			label := ui.Box(c.Key(item.Label)).Absolute().Top(18).Left(expandedLabelLeft).
 				Width(railWidth - expandedLabelLeft).Height(LabelLarge.Line).Opacity(fade)
 			label.Children(func() {
-				LabelLarge.Style(ui.Text(c, item.Label), false).TextColor(labelColor).SingleLine()
+				LabelLarge.Style(ui.Text(c, item.Label), selected).TextColor(labelColor).SingleLine()
 			})
 		} else {
 			label := ui.Box(c.Key(item.Label)).Absolute().Top(42).Left(0).

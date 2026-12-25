@@ -115,7 +115,7 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 	playingQueueRow := o.list == queueList && o.position == a.queue.index
 	radius := c.Theme().Radius
 	height, artSize, padding, gap, iconSize := float32(rowHeight), float32(48), float32(8), float32(12), float32(24)
-	titleRole, subtitleRole := m3.BodyLarge, m3.BodyMedium
+	titleRole, subtitleRole := m3.TitleMedium, m3.BodyMedium
 	artPixels := 128
 	described := o.inset && item.Description != ""
 	switch {
@@ -132,7 +132,7 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 	}
 	container := ui.Transparent
 	if playing {
-		container = sc.SecondaryContainer
+		container = sc.Primary.Alpha(0.14)
 	}
 	var main, menuButton, menuAnchor, queueButton, playNextButton, actions ui.Element
 	hasAnchor := false
@@ -154,7 +154,7 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 		main.Children(func() {
 			titleColour, subColour := sc.OnSurface, sc.OnSurfaceVariant
 			if playing {
-				titleColour, subColour = sc.OnSecondaryContainer, sc.OnSecondaryContainer.Alpha(0.8)
+				titleColour = sc.Primary
 			} else if selected {
 				titleColour, subColour = sc.OnPrimary, sc.OnPrimary.Alpha(0.8)
 			}
@@ -168,7 +168,7 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 					case hovered && isSong:
 						ui.Icon(c, m3.IconPlay).FontSize(iconSize).TextColor(sc.OnSurface)
 					default:
-						m3.Text(c, m3.BodyLarge, strconv.Itoa(o.number)).TextColor(sc.OnSurfaceVariant)
+						m3.Text(c, m3.BodyMedium, strconv.Itoa(o.number)).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
 					}
 				})
 			} else {
@@ -176,9 +176,9 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 				if item.IsWide() {
 					artWidth = float32(int(artSize * 16 / 9))
 				}
-				a.artRect(c, item.Thumbnail, artPixels, artWidth, artSize, artRadius(item, m3.Medium), func() {
+				a.artRect(c, item.Thumbnail, artPixels, artWidth, artSize, artRadius(item, m3.Small), func() {
 					if isSong && (playing || hovered) {
-						ui.Box(c).Fill().Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).Radius(artRadius(item, m3.Medium)).Center().Background(sc.Scrim.Alpha(0.45)).Children(func() {
+						ui.Box(c).Fill().Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).Radius(artRadius(item, m3.Small)).Center().Background(sc.Scrim.Alpha(0.5)).Children(func() {
 							switch {
 							case playing && a.loading():
 								m3.LoadingIndicatorIn(c, iconSize, ui.RGB(255, 255, 255))
@@ -208,7 +208,7 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 			})
 			showsDownloadMark := isSong && o.list != queueList && a.isDownloaded(item.VideoID)
 			if showsDownloadMark {
-				ui.Icon(c, m3.IconDownloadDone).FontSize(18).TextColor(subColour).Label("Downloaded")
+				ui.Icon(c, m3.IconDownloadDone).FontSize(18).TextColor(sc.Primary).Label("Downloaded")
 			}
 			buttons := isSong && !o.compact && !playingQueueRow
 			switch {
@@ -236,7 +236,7 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 					}
 				})
 			case !isSong:
-				ui.Icon(c, m3.IconChevronRight).FontSize(24).TextColor(sc.OnSurfaceVariant)
+				ui.Icon(c, m3.IconChevronRight).FontSize(20).TextColor(sc.OnSurfaceVariant)
 			}
 			menuAnchor, hasAnchor = a.menu.pointerAnchor(c, key)
 		})

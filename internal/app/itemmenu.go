@@ -91,7 +91,7 @@ func (a *app) cardMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 		}
 		if (target.Kind == youtube.TargetAlbum || target.Kind == youtube.TargetPlaylist) && a.downloads.dir != "" {
 			if _, _, saved, _ := a.collectionDownload(target.ID); saved {
-				if m3.MenuItem(c, "Remove download", m3.IconDelete).Clicked() {
+				if m3.DangerMenuItem(c, "Remove download", m3.IconDelete).Clicked() {
 					a.removeCollectionDownload(target.ID)
 					close()
 				}
@@ -105,7 +105,7 @@ func (a *app) cardMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 			c.Toast("Link copied")
 			close()
 		}
-		if target.Kind == youtube.TargetPlaylist && m3.MenuItem(c, "Delete playlist", m3.IconDelete).Clicked() {
+		if target.Kind == youtube.TargetPlaylist && m3.DangerMenuItem(c, "Delete playlist", m3.IconDelete).Clicked() {
 			a.askDeletePlaylist(target.ID, item.Title)
 			close()
 		}
@@ -279,7 +279,7 @@ func (a *app) heroMenu(c *ui.Context, anchor ui.Element) {
 			c.Toast("Link copied")
 			close()
 		}
-		if r.id == routePlaylist && m3.MenuItem(c, "Delete playlist", m3.IconDelete).Clicked() {
+		if r.id == routePlaylist && m3.DangerMenuItem(c, "Delete playlist", m3.IconDelete).Clicked() {
 			a.askDeletePlaylist(id, a.page.detail.title)
 			close()
 		}

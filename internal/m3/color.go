@@ -153,7 +153,7 @@ func (s Style) Blurb() string {
 	case Monochrome:
 		return "No colour at all"
 	case Gradient:
-		return "Animated ambient glow"
+		return "Cover colour and a soft glow"
 	}
 	return "Calm and balanced"
 }
@@ -173,7 +173,9 @@ func (s Style) recipe() recipe {
 		return recipe{primary: 0.15, secondaryTurn: 40, secondary: 0.08, tertiaryTurn: 120, tertiary: 0.13, neutral: 0.014, neutralVariant: 0.028}
 	case Neutral:
 		return recipe{primary: 0.028, secondaryTurn: 0, secondary: 0.018, tertiaryTurn: 40, tertiary: 0.03, neutral: 0.006, neutralVariant: 0.012}
-	case Monochrome, Gradient:
+	case Gradient:
+		return recipe{primary: 0.135, secondaryTurn: 10, secondary: 0.05, tertiaryTurn: 320, tertiary: 0.1, neutral: 0.009, neutralVariant: 0.016}
+	case Monochrome:
 		return recipe{}
 	}
 	return recipe{primary: 0.125, secondaryTurn: 0, secondary: 0.042, tertiaryTurn: 60, tertiary: 0.07, neutral: 0.008, neutralVariant: 0.017}
@@ -224,12 +226,12 @@ func NewScheme(p Palettes, dark bool) Scheme {
 
 	s.Primary = p.Primary.Tone(pick(40, 80))
 	s.OnPrimary = p.Primary.Tone(pick(100, 20))
-	s.PrimaryContainer = p.Primary.Tone(pick(90, 30))
+	s.PrimaryContainer = p.Primary.Tone(pick(90, 28))
 	s.OnPrimaryContainer = p.Primary.Tone(pick(10, 90))
 
 	s.Secondary = p.Secondary.Tone(pick(40, 80))
 	s.OnSecondary = p.Secondary.Tone(pick(100, 20))
-	s.SecondaryContainer = p.Secondary.Tone(pick(90, 30))
+	s.SecondaryContainer = p.Secondary.Tone(pick(90, 25))
 	s.OnSecondaryContainer = p.Secondary.Tone(pick(10, 90))
 
 	s.Tertiary = p.Tertiary.Tone(pick(40, 80))
@@ -242,25 +244,36 @@ func NewScheme(p Palettes, dark bool) Scheme {
 	s.ErrorContainer = p.Error.Tone(pick(90, 30))
 	s.OnErrorContainer = p.Error.Tone(pick(10, 90))
 
-	s.Surface = p.Neutral.Tone(pick(98, 6))
-	s.OnSurface = p.Neutral.Tone(pick(10, 90))
-	s.OnSurfaceVariant = p.NeutralVariant.Tone(pick(30, 80))
-	s.SurfaceDim = p.Neutral.Tone(pick(87, 6))
+	s.Surface = p.Neutral.Tone(pick(98.5, 5))
+	s.OnSurface = p.Neutral.Tone(pick(10, 94))
+	s.OnSurfaceVariant = p.NeutralVariant.Tone(pick(35, 74))
+	s.SurfaceDim = p.Neutral.Tone(pick(87, 5))
 	s.SurfaceBright = p.Neutral.Tone(pick(98, 24))
-	s.SurfaceContainerLowest = p.Neutral.Tone(pick(100, 4))
-	s.SurfaceContainerLow = p.Neutral.Tone(pick(96, 10))
-	s.SurfaceContainer = p.Neutral.Tone(pick(94, 12))
-	s.SurfaceContainerHigh = p.Neutral.Tone(pick(92, 17))
-	s.SurfaceContainerHighest = p.Neutral.Tone(pick(90, 22))
+	s.SurfaceContainerLowest = p.Neutral.Tone(pick(100, 3))
+	s.SurfaceContainerLow = p.Neutral.Tone(pick(96, 8))
+	s.SurfaceContainer = p.Neutral.Tone(pick(94, 11))
+	s.SurfaceContainerHigh = p.Neutral.Tone(pick(92, 15))
+	s.SurfaceContainerHighest = p.Neutral.Tone(pick(90, 20))
 
 	s.Outline = p.NeutralVariant.Tone(pick(50, 60))
-	s.OutlineVariant = p.NeutralVariant.Tone(pick(80, 30))
+	s.OutlineVariant = p.NeutralVariant.Tone(pick(80, 28))
 	s.InverseSurface = p.Neutral.Tone(pick(20, 90))
 	s.InverseOnSurface = p.Neutral.Tone(pick(95, 20))
 	s.InversePrimary = p.Primary.Tone(pick(80, 40))
 	s.Scrim = ui.RGB(0, 0, 0)
 	s.Shadow = ui.RGB(0, 0, 0)
 	return s
+}
+
+// Hairline is the faint edge that lifts cards, covers and menus off the page.
+func (s Scheme) Hairline() ui.Color { return s.OnSurface.Alpha(0.08) }
+
+// Raised is the fill of anything that floats: near-black pages lift by going lighter, light pages by going white.
+func (s Scheme) Raised() ui.Color {
+	if s.Dark {
+		return s.SurfaceContainerHigh
+	}
+	return s.SurfaceContainerLowest
 }
 
 func Layer(base, over ui.Color, opacity float32) ui.Color {

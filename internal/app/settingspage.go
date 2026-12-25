@@ -321,8 +321,8 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 		bg := ui.Transparent
 		fg := sc.OnSurfaceVariant
 		if selected {
-			bg = sc.SecondaryContainer
-			fg = sc.OnSecondaryContainer
+			bg = sc.Primary.Alpha(0.16)
+			fg = sc.Primary
 		}
 		btn := ui.ButtonBase(c.Key("settings-tab-" + strconv.Itoa(idx)))
 		if compact {
@@ -355,7 +355,7 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 					}
 				})
 				ui.Column(c).Gap(2).Padding(4, 2).Children(func() {
-					m3.EmphasizedText(c, m3.HeadlineSmall, active.title).TextColor(sc.OnSurface)
+					m3.EmphasizedText(c, m3.HeadlineMedium, active.title).TextColor(sc.OnSurface)
 					m3.Text(c, m3.BodyMedium, active.subtitle).TextColor(sc.OnSurfaceVariant)
 				})
 				ui.Column(c).FillWidth().Gap(14).Children(func() {
@@ -369,7 +369,7 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 	ui.Row(c.Key("settings-split")).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 		// Scroll categories independently and keep the last item clear of the player.
 		ui.Column(c.Key("settings-rail-wrap")).FillHeight().MinHeight(0).Shrink(0).
-			BorderWidth(0, 1, 0, 0).BorderColor(sc.OutlineVariant.Alpha(0.2)).
+			BorderWidth(0, 1, 0, 0).BorderColor(sc.Hairline()).
 			Children(func() {
 				navItems := make([]m3.NavItem, len(settingsCategories))
 				for i, cat := range settingsCategories {
@@ -404,9 +404,9 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 		scrollState := &a.settingsScrolls[a.settingsTab]
 		ui.Scroll(c.Key("settings-content-" + strconv.Itoa(a.settingsTab))).Grow(1).FillHeight().MinHeight(0).TrackScroll(scrollState).Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Start).Padding(16, pageGutter, a.clearance()).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(760).Gap(14).Children(func() {
-					ui.Column(c).Gap(2).Padding(0, 4, 4, 4).Children(func() {
-						m3.EmphasizedText(c, m3.HeadlineSmall, active.title).TextColor(sc.OnSurface)
+				ui.Column(c).FillWidth().MaxWidth(800).Gap(16).Children(func() {
+					ui.Column(c).Gap(4).Padding(0, 0, 4).Children(func() {
+						m3.EmphasizedText(c, m3.HeadlineMedium, active.title).TextColor(sc.OnSurface)
 						m3.Text(c, m3.BodyMedium, active.subtitle).TextColor(sc.OnSurfaceVariant)
 					})
 					active.render(a, c)
@@ -418,15 +418,16 @@ func (a *app) settingsCategorizedPage(c *ui.Context, sc m3.Scheme, width float32
 
 func (a *app) settingsCard(c *ui.Context, title string, icon *ui.SVG, build func()) {
 	sc := m3.Of(c).Scheme
-	ui.Column(c).Padding(16, 20).Gap(12).Radius(m3.ExtraLarge).
+	ui.Column(c).Padding(20, 24, 22).Gap(16).Radius(m3.LargeIncreased).
 		Background(sc.SurfaceContainerLow).
-		Border(1, sc.OutlineVariant.Alpha(0.24)).
+		Border(1, sc.Hairline()).
 		Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon).FontSize(20).TextColor(sc.Primary)
-				m3.EmphasizedText(c, m3.TitleMedium, title).TextColor(sc.OnSurface)
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(34, 34).Radius(10).Background(sc.Primary.Alpha(0.14)).Center().Shrink(0).Children(func() {
+					ui.Icon(c, icon).FontSize(19).TextColor(sc.Primary)
+				})
+				m3.EmphasizedText(c, m3.TitleMedium, title).FontSize(17).TextColor(sc.OnSurface)
 			})
-			ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.1))
 			build()
 		})
 }
@@ -554,7 +555,7 @@ func (a *app) playbackCacheCard(c *ui.Context) {
 			settingLabel(c, "Keep recent songs", "Enter any non-negative whole number and press Enter to apply. Set 0 to turn the cache off. Older songs are removed first; each is kept in the format YouTube serves it, in a private Echo Music cache folder.")
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				input := ui.TextInputBase(c.Key("audio-cache-limit"), &a.cacheSongsText).
-					Width(128).Height(48).Shrink(0).Padding(12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).
+					Width(128).Height(48).Shrink(0).Padding(12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).Border(1, sc.Hairline()).
 					TextColor(sc.OnSurface).FontSize(16).Label("Songs to cache").Placeholder("10")
 				m3.Text(c, m3.BodyMedium, "songs").Width(48).Shrink(0).TextColor(sc.OnSurfaceVariant)
 				if input.Submitted() {
@@ -698,7 +699,7 @@ func (a *app) eqSavedPresets(c *ui.Context, disabled bool) {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			input := ui.TextInputBase(c.Key("eq-preset-name"), &a.eqPreset.name).
 				MinWidth(0).Grow(1).MaxWidth(320).Height(40).Padding(8, 12).Radius(m3.Medium).
-				Background(sc.SurfaceContainerHigh).TextColor(sc.OnSurface).FontSize(14).
+				Background(sc.SurfaceContainerHigh).Border(1, sc.Hairline()).TextColor(sc.OnSurface).FontSize(14).
 				Label("Preset name").Placeholder("Preset name").OnSubmit(func() { a.saveEQPreset() })
 			if input.Changed() {
 				a.eqPreset.err = ""
@@ -877,7 +878,7 @@ func (a *app) swatch(c *ui.Context, name, hex string) bool {
 	} else if b.Hovered() {
 		border = sc.OnSurface.Alpha(0.25)
 	}
-	b.Border(2.5, border)
+	b.Border(2, border)
 	if selected {
 		m3.Elevation(c, b, 1)
 	}
@@ -908,7 +909,7 @@ func (a *app) styleTile(c *ui.Context, style m3.Style) bool {
 	preview := a.stylePreview(th.Seed, th.Dark, style)
 	selected := th.Style == style
 	b := ui.ButtonBase(c.Key("style-" + style.String()))
-	b.Column().AlignItems(ui.Stretch).Width(132).MinHeight(105).Padding(12).Gap(8).Radius(m3.Large - 2).Cursor(ui.CursorPointer).
+	b.Column().AlignItems(ui.Stretch).Width(138).Height(112).Padding(12).Gap(8).Radius(m3.Large).Cursor(ui.CursorPointer).
 		Label(style.String())
 	if style == m3.Gradient {
 		vibrant := a.stylePreview(th.Seed, th.Dark, m3.Vibrant)
@@ -916,13 +917,13 @@ func (a *app) styleTile(c *ui.Context, style m3.Style) bool {
 	} else {
 		b.Background(preview.PrimaryContainer)
 	}
-	border := sc.OutlineVariant.Alpha(0.18)
+	border := sc.Hairline()
 	if selected {
 		border = sc.Primary
 	} else if b.Hovered() {
 		border = sc.OnSurface.Alpha(0.25)
 	}
-	b.Border(2.5, border)
+	b.Border(2, border)
 	b.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			for _, dot := range []ui.Color{preview.Primary, preview.Secondary, preview.Tertiary} {
@@ -953,7 +954,7 @@ func (a *app) accountCard(c *ui.Context) {
 						m3.Text(c, m3.BodyMedium, current.details.Email).SingleLine().TextColor(sc.OnSurfaceVariant)
 					}
 				})
-				if m3.Button(c, m3.ButtonSpec{Label: "Sign out", Icon: m3.IconLogout, Kind: m3.Tonal, Size: m3.Small40, Key: "sign-out"}).Clicked() {
+				if m3.Button(c, m3.ButtonSpec{Label: "Sign out", Icon: m3.IconLogout, Kind: m3.Outlined, Size: m3.Small40, Key: "sign-out"}).Clicked() {
 					a.signOut()
 				}
 				return

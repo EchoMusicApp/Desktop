@@ -15,6 +15,7 @@ import (
 
 const (
 	playerHeight      = 80
+	playerMargin      = 12
 	playerGutter      = 16
 	sheetInset        = 8
 	pageGutter        = 24
@@ -56,7 +57,7 @@ func (a *app) view(c *ui.Context) {
 	shell := ui.Row(c).Fill().AlignItems(ui.Stretch)
 	shell.Children(func() {
 		a.rail(c, bar)
-		ui.Box(c).Width(1).FillHeight().Background(sc.OutlineVariant.Alpha(0.35)).Shrink(0)
+		ui.Box(c).Width(1).FillHeight().Background(sc.Hairline()).Shrink(0)
 		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 			a.sheet(c, bar)
 		})
@@ -194,6 +195,10 @@ func (a *app) sheetContents(c *ui.Context) {
 		a.pullIndicator(c)
 	})
 	if a.current.VideoID != "" {
+		surface := m3.Of(c).Scheme.Surface
+		ui.Box(c).Absolute().Left(0).Right(0).Bottom(playerHeight/2).Height(playerHeight).PassThrough().
+			Gradient(surface.Alpha(0), surface, 180)
+		ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(playerHeight / 2).PassThrough().Background(surface)
 		a.playerBar(c)
 	}
 }
@@ -206,7 +211,7 @@ func (a *app) attachAurora(c *ui.Context, el ui.Element, full bool) {
 	fade := float32(1)
 	if !full {
 		r, _ := a.route()
-		if r.id == routeSettings {
+		if r.id == routeSettings || r.isDetail() {
 			return
 		}
 		if a.page != nil && a.page.scroll != nil && a.page.scroll.Y > 0 {
@@ -217,14 +222,13 @@ func (a *app) attachAurora(c *ui.Context, el ui.Element, full bool) {
 		}
 	}
 	sc := th.Scheme
-	aurora := m3.NewScheme(m3.NewPalettes(th.Seed, m3.Vibrant), sc.Dark)
+	aurora := sc
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
-		p.AnimationFrameRate(30)
-		t := float64(p.Now().UnixNano()) / 1e9
-		a1, a2, a3 := float32(0.24)*fade, float32(0.18)*fade, float32(0.16)*fade
+		t := glowClock(p)
+		a1, a2, a3 := float32(0.26)*fade, float32(0.18)*fade, float32(0.16)*fade
 		if !sc.Dark {
 			a1, a2, a3 = 0.14*fade, 0.11*fade, 0.09*fade
 		}
@@ -283,11 +287,20 @@ func (a *app) attachAurora(c *ui.Context, el ui.Element, full bool) {
 	})
 }
 
+// glowClock drives the ambient glows, and holds them still under Reduce Motion.
+func glowClock(p *ui.Painter) float64 {
+	if p.Preferences().ReduceMotion {
+		return 0
+	}
+	p.AnimationFrameRate(30)
+	return float64(p.Now().UnixNano()) / 1e9
+}
+
 func (a *app) clearance() float32 {
 	if a.current.VideoID == "" {
 		return 24
 	}
-	return playerHeight + 16
+	return playerHeight + playerMargin + 20
 }
 
 func (a *app) topBar(c *ui.Context) {
@@ -312,7 +325,9 @@ func (a *app) topBar(c *ui.Context) {
 	} else if r.id == routeSettings {
 		topbar.Background(sc.Surface)
 	}
-	topbar.BorderWidth(0, 0, 1, 0).BorderColor(sc.OutlineVariant.Alpha(0.25))
+	if !back && a.page != nil && a.page.scroll != nil && a.page.scroll.Y > 0 {
+		topbar.BorderWidth(0, 0, 1, 0).BorderColor(sc.Hairline())
+	}
 	compactTarget := float32(0)
 	if a.detailCompact {
 		compactTarget = 1
@@ -389,14 +404,14 @@ func (a *app) routerView(c *ui.Context) {
 func (a *app) message(c *ui.Context, icon *ui.SVG, title, body, action string, run func()) {
 	sc := m3.Of(c).Scheme
 	ui.Column(c).FillWidth().Center().Gap(12).Padding(72, 32).Children(func() {
-		ui.Box(c).Size(80, 80).Radius(m3.Full).Background(sc.PrimaryContainer.Alpha(0.35)).
-			Border(1, sc.Primary.Alpha(0.18)).Center().Children(func() {
-			ui.Icon(c, icon).FontSize(34).TextColor(sc.Primary)
+		ui.Box(c).Size(88, 88).Radius(m3.Full).Background(sc.Primary.Alpha(0.12)).
+			Border(1, sc.Primary.Alpha(0.2)).Shadow(0, 0, 48, 0, sc.Primary.Alpha(0.18)).Center().Children(func() {
+			ui.Icon(c, icon).FontSize(36).TextColor(sc.Primary)
 		})
 		ui.Box(c).Height(4)
 		m3.EmphasizedText(c, m3.HeadlineSmall, title).TextAlign(ui.Center).TextColor(sc.OnSurface)
 		if body != "" {
-			m3.Text(c, m3.BodyMedium, body).TextColor(sc.OnSurfaceVariant).MaxLines(3).MaxWidth(380).TextAlign(ui.Center)
+			m3.Text(c, m3.BodyMedium, body).TextColor(sc.OnSurfaceVariant).MaxLines(3).MaxWidth(400).TextAlign(ui.Center)
 		}
 		if action != "" && run != nil {
 			ui.Box(c).Height(6)
