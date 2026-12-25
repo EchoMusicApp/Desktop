@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -73,6 +74,13 @@ func (a *app) hero(c *ui.Context) {
 			if d.subtitle != "" {
 				m3.Text(c, m3.BodyLarge, d.subtitle).MaxLines(2).TextColor(sc.OnSurface.Alpha(0.82))
 			}
+			if n := len(a.page.playable); n > 0 && (r.target == youtube.TargetAlbum || r.target == youtube.TargetPlaylist) {
+				total := songTotals(a.page.playable)
+				if r.target == youtube.TargetPlaylist && a.pageState().more != "" {
+					total = strconv.Itoa(n) + "+ songs"
+				}
+				m3.Text(c, m3.LabelLarge, total).TextColor(sc.OnSurface.Alpha(0.82)).FontFeatures("tnum")
+			}
 			if d.description != "" {
 				m3.Text(c, m3.BodyMedium, d.description).MaxLines(3).MaxWidth(680).TextColor(sc.OnSurface.Alpha(0.7))
 			}
@@ -91,6 +99,13 @@ func (a *app) hero(c *ui.Context) {
 			})
 		})
 	})
+	if r.target == youtube.TargetAlbum && len(a.page.playable) > 0 {
+		ui.Row(c).Height(36).Margin(0, pageGutter, 4).Padding(0, 52, 0, 16).Gap(12).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(sc.Hairline()).AccessHidden(true).Children(func() {
+			m3.Text(c, m3.LabelMedium, "#").Width(32).TextAlign(ui.Center).TextColor(sc.OnSurfaceVariant)
+			m3.Text(c, m3.LabelMedium, "Title").Grow(1).TextColor(sc.OnSurfaceVariant)
+			ui.Icon(c, m3.IconSchedule).FontSize(16).TextColor(sc.OnSurfaceVariant)
+		})
+	}
 	if catcher.RightClicked() {
 		x, y, _ := catcher.PointerPosition()
 		a.menu.show("hero", true, x, y)

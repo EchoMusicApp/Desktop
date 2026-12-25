@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
@@ -21,6 +22,7 @@ type songOptions struct {
 	track       int
 	inset       bool
 	directQueue bool
+	playedAt    string // shown in place of the length
 	source      string
 	compact     bool
 	calls       rowCalls
@@ -122,6 +124,9 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 	case o.compact:
 		height, artSize, padding, gap, iconSize, artPixels = 44, 32, 4, 8, 20, 96
 		titleRole, subtitleRole = m3.TitleSmall, m3.BodySmall
+	case a.settings.CompactRows && !described && o.list != queueList:
+		height, artSize, padding, gap, artPixels = 50, 38, 6, 12, 96
+		titleRole, subtitleRole = m3.TitleSmall, m3.BodySmall
 	case described:
 		height, artSize, gap, artPixels = 120, 96, 16, 256
 	}
@@ -133,6 +138,15 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 	container := ui.Transparent
 	if playing {
 		container = sc.Primary.Alpha(0.14)
+		if a.total > 0 {
+			done := float32(min(a.scrub/a.total.Seconds(), 1))
+			row.DrawOver(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W * done, H: 2}, sc.Primary, 1)
+			})
+		}
+	}
+	if o.list == queueList && o.position < a.queue.index {
+		row.Opacity(0.55)
 	}
 	var main, menuButton, menuAnchor, queueButton, playNextButton, actions ui.Element
 	hasAnchor := false
@@ -199,6 +213,9 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 				if playing {
 					title.FontWeight(600)
 				}
+				if full := longTitle(item.Title, 44); full != "" {
+					title.Tooltip(full)
+				}
 				if described {
 					m3.Text(c, m3.BodyMedium, item.Description).MaxLines(2).TextColor(subColour).Padding(2, 0)
 				}
@@ -206,13 +223,20 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 					m3.Text(c, subtitleRole, item.Subtitle).SingleLine().TextColor(subColour)
 				}
 			})
+			if isSong && item.Like == youtube.Liked {
+				ui.Icon(c, m3.IconFavorite).FontSize(16).TextColor(sc.Primary).Label("Liked")
+			}
+			if isSong && o.list != queueList && a.downloading(item.VideoID) {
+				m3.LoadingIndicatorIn(c, 18, sc.Primary).Label("Downloading")
+			}
 			showsDownloadMark := isSong && o.list != queueList && a.isDownloaded(item.VideoID)
 			if showsDownloadMark {
 				ui.Icon(c, m3.IconDownloadDone).FontSize(18).TextColor(sc.Primary).Label("Downloaded")
 			}
 			buttons := isSong && !o.compact && !playingQueueRow
+			trailing := cmp.Or(o.playedAt, item.Duration)
 			switch {
-			case item.Duration != "" || buttons:
+			case trailing != "" || buttons:
 				ui.Row(c).Shrink(0).Gap(rowActionGap).AlignItems(ui.Center).Children(func() {
 					if buttons {
 						actions = ui.Row(c).Shrink(0).Gap(-5).Children(func() {
@@ -230,8 +254,8 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 							})
 						})
 					}
-					if item.Duration != "" {
-						m3.Text(c, m3.BodyMedium, item.Duration).SingleLine().
+					if trailing != "" {
+						m3.Text(c, m3.BodyMedium, trailing).SingleLine().
 							TextColor(subColour).Shrink(0).FontFeatures("tnum")
 					}
 				})

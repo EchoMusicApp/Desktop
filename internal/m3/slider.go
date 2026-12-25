@@ -47,6 +47,22 @@ type SliderSpec struct {
 	Hue          bool
 	Vertical     bool
 	Disabled     bool
+	// Preview names the value under the pointer, in a bubble over the bar.
+	Preview func(value float64) string
+	// Marks are parts of the range to colour, each from its start to its end.
+	Marks [][2]float64
+}
+
+const sliderBubbleWidth = 64
+
+func sliderBubble(c *ui.Context, text string, x float32) {
+	sc := Of(c).Scheme
+	ui.Row(c.Key("bubble")).Absolute().Left(x - sliderBubbleWidth/2).Top(-18).Width(sliderBubbleWidth).Justify(ui.Center).PassThrough().Children(func() {
+		bubble := ui.Box(c).Height(24).PaddingX(9).Radius(Full).Center().Background(sc.InverseSurface)
+		bubble.Children(func() {
+			Text(c, LabelMedium, text).TextColor(sc.InverseOnSurface).NoWrap().FontFeatures("tnum")
+		})
+	})
 }
 
 func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.Element {
@@ -101,6 +117,12 @@ func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.E
 		thick += 1.5 * hover
 	}
 	still := c.Preferences().ReduceMotion
+	if x, _, over := s.PointerPosition(); spec.Preview != nil && !spec.Vertical && !spec.Disabled && (over || pressed) {
+		if w := s.Bounds().W - 2*pad; w > 0 {
+			at := min(max((x-pad)/w, 0), 1)
+			s.Children(func() { sliderBubble(c, spec.Preview(lo+float64(at)*(hi-lo)), pad+at*w) })
+		}
+	}
 
 	s.Draw(func(p *ui.Painter, r ui.Rect) {
 		x0, x1 := r.X+pad, r.X+r.W-pad
@@ -189,6 +211,12 @@ func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.E
 				}
 				p.StrokePath(&path, thick, active)
 				p.Fill(ui.Rect{X: x0 - radius, Y: cy - radius, W: thick, H: thick}, active, radius)
+			}
+		}
+		if hi > lo {
+			for _, mark := range spec.Marks {
+				from, to := float32(min(max((mark[0]-lo)/(hi-lo), 0), 1)), float32(min(max((mark[1]-lo)/(hi-lo), 0), 1))
+				p.Fill(ui.Rect{X: x0 + (x1-x0)*from, Y: cy - thick/2, W: max((x1-x0)*(to-from), 2), H: thick}, sc.Tertiary, radius)
 			}
 		}
 		p.Fill(handleBox(p, hx, cy, handleW, handleH), handle, handleW/2)

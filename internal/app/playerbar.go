@@ -2,7 +2,6 @@ package app
 
 import (
 	"strconv"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/EchoMusicApp/Echo-Music/internal/keymap"
@@ -19,14 +18,22 @@ func (a *app) transport(c *ui.Context, size float32, gap float32) {
 		spec := small
 		spec.Icon, spec.Label, spec.Toggle, spec.Selected, spec.Key = m3.IconShuffle, "Shuffle", true, a.shuffle, "shuffle"
 		a.hinted(c, func() {
-			if m3.IconButton(c, spec).Clicked() {
+			tip := "Shuffle is off"
+			if a.shuffle {
+				tip = "Shuffle is on"
+			}
+			if m3.IconButton(c, spec).Tooltip(tip).Clicked() {
 				a.setShuffle(!a.shuffle)
 			}
 		}, keymap.Shuffle)
 		spec = small
 		spec.Icon, spec.Label, spec.Key = m3.IconPrevious, "Previous", "previous"
 		a.hinted(c, func() {
-			if m3.IconButton(c, spec).Clicked() {
+			tip := "Previous"
+			if q := &a.queue; q.index > 0 && q.index < q.len() && a.scrub <= 3 {
+				tip = "Previous: " + q.at(q.index-1).Title
+			}
+			if m3.IconButton(c, spec).Tooltip(tip).Clicked() {
 				a.previous()
 			}
 		}, keymap.Previous)
@@ -49,7 +56,11 @@ func (a *app) transport(c *ui.Context, size float32, gap float32) {
 		spec = small
 		spec.Icon, spec.Label, spec.Key = m3.IconNext, "Next", "next"
 		a.hinted(c, func() {
-			if m3.IconButton(c, spec).Clicked() {
+			tip := "Next"
+			if _, next, ok := a.following(); ok && next.Title != "" {
+				tip = "Next: " + next.Title
+			}
+			if m3.IconButton(c, spec).Tooltip(tip).Clicked() {
 				a.advance()
 			}
 		}, keymap.Next)
@@ -60,72 +71,16 @@ func (a *app) transport(c *ui.Context, size float32, gap float32) {
 		}
 		spec.Icon, spec.Label, spec.Toggle, spec.Selected, spec.Key = repeatIcon, "Repeat", true, a.repeat != repeatOff, "repeat"
 		a.hinted(c, func() {
-			if m3.IconButton(c, spec).Clicked() {
+			if m3.IconButton(c, spec).Tooltip(a.repeatLabel()).Clicked() {
 				a.cycleRepeat()
 			}
 		}, keymap.Repeat)
 	})
 }
 
-func (a *app) barScrubber(c *ui.Context) {
-	sc := m3.Of(c).Scheme
-	known := a.total > 0
-	total := a.total.Seconds()
-	position := &a.scrub
-	if known {
-		a.scrub = min(a.scrub, total)
-	} else {
-		var disabledPosition float64
-		total, position = 1, &disabledPosition
-	}
-	ui.Row(c).Gap(4).AlignItems(ui.Center).FillWidth().Children(func() {
-		m3.Text(c, m3.LabelSmall, clock(time.Duration(*position*float64(time.Second)))).
-			MinWidth(34).NoWrap().TextAlign(ui.End).Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
-		slider := m3.Slider(c, position, 0, total, m3.SliderSpec{
-			Label: "Position", Key: "scrubber", Thickness: 3, Wavy: a.settings.WavyProgress, Waving: a.effectivePlaying(), Disabled: !known,
-		})
-		if slider.Pressed() {
-			a.scrubbing = true
-		}
-		if a.scrubbing && !slider.Pressed() {
-			a.scrubbing = false
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		} else if slider.Changed() && !slider.Pressed() {
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		}
-		m3.Text(c, m3.LabelSmall, clock(a.total)).MinWidth(34).NoWrap().Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
-	})
-}
+func (a *app) barScrubber(c *ui.Context) { a.scrubberWith(c, m3.LabelSmall, 4, 34, 3) }
 
-func (a *app) scrubber(c *ui.Context) {
-	sc := m3.Of(c).Scheme
-	known := a.total > 0
-	total := a.total.Seconds()
-	position := &a.scrub
-	if known {
-		a.scrub = min(a.scrub, total)
-	} else {
-		var disabledPosition float64
-		total, position = 1, &disabledPosition
-	}
-	ui.Row(c).Gap(10).AlignItems(ui.Center).FillWidth().Children(func() {
-		m3.Text(c, m3.LabelMedium, clock(time.Duration(*position*float64(time.Second)))).
-			MinWidth(40).NoWrap().TextAlign(ui.End).Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
-		slider := m3.Slider(c, position, 0, total, m3.SliderSpec{
-			Label: "Position", Key: "scrubber", Wavy: a.settings.WavyProgress, Waving: a.effectivePlaying(), Disabled: !known,
-		})
-		if slider.Pressed() {
-			a.scrubbing = true
-		}
-		if a.scrubbing && !slider.Pressed() {
-			a.scrubbing = false
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		} else if slider.Changed() && !slider.Pressed() {
-			a.seek(time.Duration(a.scrub * float64(time.Second)))
-		}
-		m3.Text(c, m3.LabelMedium, clock(a.total)).MinWidth(40).NoWrap().Shrink(0).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
-	})
-}
+func (a *app) scrubber(c *ui.Context) { a.scrubberWith(c, m3.LabelMedium, 10, 40, 0) }
 
 func (a *app) volumeIcon() *ui.SVG {
 	icon := m3.IconVolumeUp
@@ -146,9 +101,25 @@ func (a *app) muteButton(c *ui.Context) ui.Element {
 	return button
 }
 
+const wheelVolumeStep = 3
+
 func (a *app) volumeSlider(c *ui.Context, vertical bool) ui.Element {
 	a.nowPlaying.volumeDraft = a.volume
-	slider := m3.Slider(c, &a.nowPlaying.volumeDraft, 0, 100, m3.SliderSpec{Label: "Volume", Key: "volume", Vertical: vertical, Thickness: 3})
+	slider := m3.Slider(c, &a.nowPlaying.volumeDraft, 0, 100, m3.SliderSpec{Label: "Volume", Key: "volume", Vertical: vertical, Thickness: 3,
+		Preview: func(v float64) string { return strconv.Itoa(int(v+0.5)) + "%" }})
+	slider.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind != ui.InputScroll || ev.DY == 0 {
+			return false
+		}
+		step := float64(wheelVolumeStep)
+		if ev.DY > 0 {
+			step = -step
+		}
+		a.setVolume(a.volume + step)
+		a.saveSettings()
+		c.Invalidate()
+		return true
+	})
 	if slider.Changed() {
 		a.setVolume(a.nowPlaying.volumeDraft)
 	}
@@ -248,6 +219,14 @@ func (a *app) speedMenuRow(c *ui.Context, key string, speed float64) {
 	if a.playerMenuRow(c, key+"-sleep", "Sleep timer", a.sleepTimer.label(c.Now())) {
 		a.nowPlaying.sleepChoices = true
 	}
+	if a.playerMenuRow(c, key+"-copy", "Copy song link", "") {
+		a.copyCurrentLink(c)
+		a.nowPlaying.speedMenu = ""
+	}
+	if a.desktop != nil && a.desktop.openMini != nil && a.playerMenuRow(c, key+"-mini", "Open the mini player", "") {
+		a.desktop.openMini()
+		a.nowPlaying.speedMenu = ""
+	}
 	if a.playerMenuRow(c, key+"-about", "About this song", "") {
 		a.openAboutSong(a.current)
 		a.nowPlaying.speedMenu = ""
@@ -340,6 +319,10 @@ func (a *app) trackLine(c *ui.Context, title, subtitle m3.Role, links bool) ui.E
 		if a.playErr != "" {
 			line, colour = firstLine(a.playErr), sc.Error
 		}
+		if next, soon := a.comingUp(); soon && a.playErr == "" {
+			m3.Text(c, subtitle, "Next: "+next.Title).SingleLine().TextColor(sc.Primary)
+			return
+		}
 		if links && a.playErr == "" {
 			parts := a.playerByline()
 			subtitle.Style(ui.RichText(c.Key(a.current.VideoID)), false).MaxLines(2).TextColor(colour).Children(func() {
@@ -391,6 +374,9 @@ func (a *app) playerBar(c *ui.Context) {
 	slide.Position = true
 	bar.Transition(slide)
 	bar.Children(func() {
+		const barMenu = "bar-song-menu"
+		var menuAnchor ui.Element
+		hasAnchor := false
 		info := ui.ButtonBase(c.Key("player-info"))
 		info.Grow(1).Basis(0).MinWidth(0).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).Padding(4, 10, 4, 4).
 			Cursor(ui.CursorPointer).Label("Open the player").
@@ -401,9 +387,32 @@ func (a *app) playerBar(c *ui.Context) {
 				if a.current.IsVideo() {
 					m3.VideoBadge(c, artSize)
 				}
+				if info.Hovered() {
+					ui.Box(c).Fill().Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).Center().Background(sc.Scrim.Alpha(0.5)).Children(func() {
+						ui.Icon(c, m3.IconExpandLess).FontSize(28).TextColor(ui.RGB(255, 255, 255))
+					})
+				}
 			})
 			a.trackLine(c, m3.TitleSmall, m3.BodySmall, true).Grow(1)
+			menuAnchor, hasAnchor = a.menu.pointerAnchor(c, barMenu)
 		})
+		if info.RightClicked() {
+			x, y, _ := info.PointerPosition()
+			a.menu.show(barMenu, true, x, y)
+		}
+		if info.Shortcut(ui.Shift, ui.KeyF10) {
+			a.menu.show(barMenu, false, 0, 0)
+		}
+		if a.menu.owns(barMenu) {
+			a.songMenu(c, a.menu.anchor(info, menuAnchor, hasAnchor), barMenu, a.current, songOptions{})
+		}
+		if a.playErr != "" {
+			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconRefresh, Label: "Try this song again", Kind: m3.TonalIcon, Size: m3.Small40, Key: "bar-retry"}).Clicked() {
+				a.retryCurrent()
+			}
+		} else if roomy {
+			a.likeButton(c)
+		}
 		if info.Clicked() {
 			if a.nowPlaying.open {
 				a.nowPlaying.closing = true
@@ -439,6 +448,9 @@ func (a *app) playerBar(c *ui.Context) {
 			end.Shrink(0)
 		}
 		end.Children(func() {
+			if roomy {
+				a.playerPills(c, "bar")
+			}
 			if wide {
 				a.volumeControl(c, 92)
 			} else {
@@ -469,7 +481,16 @@ func (a *app) playerBar(c *ui.Context) {
 					}
 				}
 			}
-			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconQueue, Label: "Up next", Key: "bar-queue"}).Clicked() {
+			if roomy && !a.current.IsEpisode() {
+				if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconLyrics, Label: "Show the lyrics", Key: "bar-lyrics"}).Clicked() {
+					a.openPlayer(tabLyrics, true)
+				}
+			}
+			upNext := m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconQueue, Label: "Up next", Key: "bar-queue"})
+			if n := a.queue.remaining(); n > 0 {
+				upNext.Tooltip("Up next: " + pluralSongs(n))
+			}
+			if upNext.Clicked() {
 				a.openPlayer(tabQueue, true)
 			}
 			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconFullscreen, Label: "Full screen", Key: "bar-fullscreen"}).Clicked() {

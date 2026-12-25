@@ -298,9 +298,9 @@ func (a *app) enqueue(item youtube.MusicItem, playNext bool) int {
 	a.rememberQueued(item.VideoID)
 	a.learnCredits(item)
 	if playNext {
-		a.notice = item.Title + " will play next"
+		a.say(item.Title+" will play next", "Show queue", func() { a.openPlayer(tabQueue, true) })
 	} else {
-		a.notice = "Added " + item.Title + " to the queue"
+		a.say("Added "+item.Title+" to the queue", "Show queue", func() { a.openPlayer(tabQueue, true) })
 	}
 	a.syncPreload()
 	a.syncSystemMedia()
@@ -317,11 +317,11 @@ func (a *app) removeFromQueue(index int) {
 	if index < 0 || index >= a.queue.len() {
 		return
 	}
-	title := a.queue.at(index).Title
+	title, before := a.queue.at(index).Title, a.queue.snapshot()
 	if !a.queue.remove(index) {
 		return
 	}
-	a.notice = "Removed " + title + " from the queue"
+	a.say("Removed "+title+" from the queue", "Undo", a.undoQueue(before))
 	a.queueChanged()
 }
 
@@ -344,10 +344,11 @@ func (a *app) removeSelectedFromQueue() {
 	if len(indices) == 0 {
 		return
 	}
+	before := a.queue.snapshot()
 	for _, index := range indices {
 		a.queue.remove(index)
 	}
-	a.notice = fmt.Sprintf("Removed %d tracks from the queue", len(indices))
+	a.say(fmt.Sprintf("Removed %d tracks from the queue", len(indices)), "Undo", a.undoQueue(before))
 	a.queueChanged()
 }
 
@@ -366,8 +367,9 @@ func (a *app) playNextInQueue(index int) {
 
 func (a *app) clearUpcoming() {
 	a.queueRest.stop()
+	before := a.queue.snapshot()
 	if a.queue.clearUpcoming() {
-		a.notice = "Cleared the queue"
+		a.say("Cleared the queue", "Undo", a.undoQueue(before))
 		a.queueChanged()
 	}
 }

@@ -55,6 +55,7 @@ var settingsRows = []settingsRow{
 
 	{key: "h-look", heading: "Appearance and sound"},
 	{key: "appearance", search: "theme appearance system light dark colour color colours colors violet indigo blue sky teal green lime amber orange red rose orchid hue palette tonal spot vibrant expressive neutral monochrome artwork dynamic matugen source wavy progress wave flat bar codec show codec on player bitrate", card: (*app).appearanceCard},
+	{key: "display", search: "start page home library compact lists density rows recently played time left remaining lyrics size text centred centered reset look", card: (*app).displayCard},
 	{key: "sound", search: "sound audio normalize loudness logarithmic equaliser equalizer bass treble preset presets save saved custom bands volume", card: (*app).soundCard},
 
 	{key: "h-playback", heading: "Playback"},
@@ -234,10 +235,11 @@ var settingsCategories = []settingsCategory{
 	},
 	{
 		title:    "Appearance",
-		subtitle: "Customize theme mode, dynamic colors, player progress bar, and UI zoom.",
+		subtitle: "Customize theme mode, dynamic colors, player progress bar, UI zoom, lists, and lyrics.",
 		icon:     m3.IconPalette,
 		render: func(a *app, c *ui.Context) {
 			a.appearanceCard(c)
+			a.displayCard(c)
 		},
 	},
 	{

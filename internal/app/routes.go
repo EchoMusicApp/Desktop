@@ -33,6 +33,7 @@ const (
 	routeMood
 	routeCharts
 	routeYear
+	routeHistory
 )
 
 type loader func(ctx context.Context, client *youtube.Client, id string, partial func(*youtube.BrowseResult)) (*youtube.BrowseResult, error)
@@ -128,6 +129,10 @@ func appRoutes() []route {
 		{
 			id: routeYear, pattern: "/year", title: "Year in review", heading: heading("Year in review"), nav: routeSettings, appOwned: true, sub: true,
 			view: (*app).yearPage, open: (*app).loadHistory,
+		},
+		{
+			id: routeHistory, pattern: "/history", title: "Recently played", heading: heading("Recently played"), nav: routeHome, appOwned: true, sub: true,
+			view: (*app).historyPage, open: (*app).loadHistory,
 		},
 		{
 			id: routeMoods, pattern: "/moods", title: "Moods & genres", heading: heading("Moods & genres"), nav: routeExplore, sub: true,
@@ -244,6 +249,21 @@ func targetPath(target youtube.Target) (string, bool) {
 		return "", false
 	}
 	return r.path(target.ID), true
+}
+
+// startPages are the pages the app can open on, by the name kept in the settings.
+var startPages = []struct {
+	name, label string
+	id          routeID
+}{{"", "Home", routeHome}, {"explore", "Explore", routeExplore}, {"library", "Library", routeLibrary}, {"downloads", "Downloads", routeDownloads}}
+
+func (a *app) startPath() string {
+	for _, page := range startPages {
+		if page.name == a.settings.StartPage {
+			return navID(page.id)
+		}
+	}
+	return navID(routeHome)
 }
 
 func greeting(now time.Time) string {

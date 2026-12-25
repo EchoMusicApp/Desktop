@@ -9,6 +9,7 @@ type NavItem struct {
 	Label          string
 	Icon, Selected *ui.SVG
 	Hint           []KeyPart
+	Badge          string
 }
 
 const (
@@ -166,6 +167,17 @@ func navItem(c *ui.Context, item NavItem, selected, expanded bool, fade, railWid
 			label.Children(func() {
 				LabelMedium.Style(ui.Text(c, item.Label), selected).TextColor(labelColor).
 					TextAlign(ui.Center).SingleLine()
+			})
+		}
+		if item.Badge != "" && len(item.Hint) == 0 {
+			at := ui.Box(c).Absolute().Height(18).MinWidth(18).PaddingX(5).Radius(Full).Center().Background(sc.Primary).PassThrough()
+			if expanded {
+				at.Top(20).Right(railInset + 14)
+			} else {
+				at.Top(4).Left(RailCollapsed/2 + 6)
+			}
+			at.Children(func() {
+				Text(c, LabelSmall, item.Badge).TextColor(sc.OnPrimary).FontFeatures("tnum").NoWrap()
 			})
 		}
 		if len(item.Hint) > 0 {

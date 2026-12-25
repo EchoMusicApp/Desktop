@@ -122,6 +122,7 @@ type Day struct {
 }
 
 type Count struct {
+	VideoID string
 	Title  string
 	Artist string
 	Plays  int
@@ -131,6 +132,11 @@ type Summary struct {
 	Plays      int
 	Artists    int
 	ByDay      []Day
+	Songs      int
+	Days       int
+	Before     int // plays in the same number of days before
+	Busiest    Day
+	Hours      [24]int
 	TopTracks  []Count
 	TopArtists []Count
 }
@@ -145,8 +151,12 @@ func Summarize(entries []Entry, now time.Time, days int) Summary {
 		summary.ByDay[d].Day = cutoff.AddDate(0, 0, d)
 	}
 	firstDay := CalendarDay(cutoff)
+	before := cutoff.AddDate(0, 0, -days)
 	for _, e := range entries {
 		if e.PlayedAt.Before(cutoff) {
+			if !e.PlayedAt.Before(before) {
+				summary.Before++
+			}
 			continue
 		}
 		summary.Plays++
@@ -156,7 +166,7 @@ func Summarize(entries []Entry, now time.Time, days int) Summary {
 		}
 		tc := tracks[key]
 		if tc == nil {
-			tc = &Count{Title: e.Title, Artist: e.Artist}
+			tc = &Count{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist}
 			tracks[key] = tc
 		}
 		tc.Plays++
@@ -171,8 +181,17 @@ func Summarize(entries []Entry, now time.Time, days int) Summary {
 		if i := CalendarDay(e.PlayedAt) - firstDay; i >= 0 && i < days {
 			summary.ByDay[i].Plays++
 		}
+		summary.Hours[e.PlayedAt.In(now.Location()).Hour()]++
 	}
-	summary.Artists = len(artists)
+	for _, day := range summary.ByDay {
+		if day.Plays > 0 {
+			summary.Days++
+		}
+		if day.Plays > summary.Busiest.Plays {
+			summary.Busiest = day
+		}
+	}
+	summary.Artists, summary.Songs = len(artists), len(tracks)
 	summary.TopTracks = top(tracks, 5)
 	summary.TopArtists = top(artists, 5)
 	return summary

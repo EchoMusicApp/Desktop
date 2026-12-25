@@ -56,6 +56,7 @@ func (a *app) pageList(c *ui.Context) {
 	list := ui.List(c, a.list, len(rows), func(i int) {
 		a.rowView(c, rows, i)
 	}).Grow(1).Padding(0, 0, a.clearance()).TrackScroll(a.page.scroll).HandleInput(a.pullScroll)
+	a.topButton(c)
 	r, _ := a.route()
 	a.listWidthLastFrame = list.Bounds().W
 	first, _ := a.list.Visible()
@@ -94,6 +95,10 @@ func (a *app) rowView(c *ui.Context, rows []row, i int) {
 		}
 	case rowLinks:
 		a.exploreLinks(c)
+	case rowRecent:
+		a.recentRow(c, r.items)
+	case rowTools:
+		a.toolsRow(c)
 	case rowCards:
 		a.cardShelf(c, r)
 	case rowColumns:
@@ -158,11 +163,20 @@ func (a *app) sectionHeading(c *ui.Context, r row, paged, first bool) {
 		top = 8
 	}
 	ui.Row(c).Padding(top, pageGutter, 12, pageGutter).Gap(8).AlignItems(ui.Center).Children(func() {
-		m3.EmphasizedText(c, m3.HeadlineSmall, r.title).SingleLine().Grow(1).MinWidth(0).TextColor(sc.OnSurface)
+		m3.EmphasizedText(c, m3.HeadlineSmall, r.title).SingleLine().Shrink(1).MinWidth(0).TextColor(sc.OnSurface)
+		if r.body != "" {
+			m3.Text(c, m3.TitleMedium, r.body).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
+		}
+		ui.Spacer(c)
 		if !paged {
 			return
 		}
 		if r.playAll && len(r.queue) > 0 {
+			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconShuffle, Label: "Shuffle " + r.title, Size: m3.ExtraSmall32, Key: r.shelf + "-shuffle"}).Clicked() {
+				_, tracks := drawFirst(r.queue)
+				a.shuffle = true
+				a.playFrom(tracks[0], tracks, 0, youtube.UpNextOptions{}, r.title)
+			}
 			if m3.Button(c, m3.ButtonSpec{Label: "Play all", Icon: m3.IconPlay, Kind: m3.Tonal, Size: m3.ExtraSmall32, Key: r.shelf + "-play-all"}).Clicked() {
 				a.playShelf(r)
 			}
@@ -223,6 +237,7 @@ func (a *app) cardShelf(c *ui.Context, r row) {
 			}
 			shelfSpacer(c, float32(len(r.items)-last)*(cWidth+gap)-gap)
 		}).HandleInput(a.shelfScroll(c))
+		shelfFades(c, st)
 	})
 	if again {
 		c.Invalidate()
@@ -291,6 +306,7 @@ func (a *app) columnShelf(c *ui.Context, r row) {
 			}
 			shelfSpacer(c, float32(groups-last)*(width+gap)-gap)
 		}).HandleInput(a.shelfScroll(c))
+		shelfFades(c, st)
 	})
 	if again {
 		c.Invalidate()
@@ -518,13 +534,19 @@ func (a *app) card(c *ui.Context, item youtube.MusicItem, view cardView, queue [
 		art := a.artRect(c, item.Thumbnail, 512, curArtWidth, curArtHeight, radius, func() {
 			if isNewPlaylist(item) {
 				ui.Box(c).Size(curArtWidth, curArtHeight).Radius(radius).Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
-					Background(sc.Primary.Alpha(0.12)).Center().Children(func() {
-					ui.Icon(c, m3.IconAdd).FontSize(max(curArtHeight*0.28, 18)).TextColor(sc.Primary)
+					Background(sc.PrimaryContainer).Center().Children(func() {
+					ui.Icon(c, m3.IconAdd).FontSize(max(curArtHeight*0.28, 18)).TextColor(sc.OnPrimaryContainer)
 				})
 				return
 			}
 			if item.IsVideo() {
 				m3.VideoBadge(c, curArtHeight)
+			}
+			if a.playingFrom(item) {
+				ui.Box(c).Size(36, 36).Radius(m3.Full).Center().Background(sc.PrimaryContainer).
+					Attach(ui.AnchorBottomLeft, ui.AnchorBottomLeft).Left(10).Bottom(10).Label("Playing").Children(func() {
+					m3.Equalizer(c, 16, a.player.Playing(), sc.OnPrimaryContainer)
+				})
 			}
 			if opening {
 				ui.Box(c).Size(40, 40).Radius(m3.Full).Center().Background(sc.PrimaryContainer).
@@ -562,7 +584,14 @@ func (a *app) card(c *ui.Context, item youtube.MusicItem, view cardView, queue [
 			art.Transition(ui.ElementTransition{Animation: &ui.Snappy, Match: coverMatch{card: key}})
 		}
 		ui.Column(c).Width(curCardWidth).Shrink(0).Gap(2).Children(func() {
-			m3.EmphasizedText(c, m3.TitleSmall, item.Title).Width(curCardWidth).SingleLine().TextColor(sc.OnSurface)
+			ink := sc.OnSurface
+			if a.playingFrom(item) {
+				ink = sc.Primary
+			}
+			title := m3.EmphasizedText(c, m3.TitleSmall, item.Title).Width(curCardWidth).SingleLine().TextColor(ink)
+			if full := longTitle(item.Title, int(curCardWidth/8)); full != "" {
+				title.Tooltip(full)
+			}
 			if item.Subtitle != "" {
 				m3.Text(c, m3.BodySmall, item.Subtitle).Width(curCardWidth).SingleLine().TextColor(sc.OnSurfaceVariant)
 			}

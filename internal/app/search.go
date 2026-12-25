@@ -74,6 +74,10 @@ func (a *app) runSearchFrom(query string) {
 	if strings.TrimSpace(query) == "" {
 		return
 	}
+	if target, ok := sharedLink(query); ok {
+		a.openLink(target)
+		return
+	}
 	if a.nowPlaying.open {
 		a.nowPlaying.closing = true
 	}
@@ -243,16 +247,43 @@ func (a *app) searchSuggestions(c *ui.Context, bar, field ui.Element) {
 	})
 }
 
+// splitTyped parts a suggestion after what was typed, so the new words stand out.
+func splitTyped(suggestion, typed string) (same, rest string) {
+	runes, n := []rune(suggestion), len([]rune(strings.TrimSpace(typed)))
+	if n == 0 || n > len(runes) || !strings.EqualFold(string(runes[:n]), strings.TrimSpace(typed)) {
+		return "", suggestion
+	}
+	return string(runes[:n]), string(runes[n:])
+}
+
 func (a *app) suggestionRow(c *ui.Context, query string, slot, total int, highlighted bool) (ui.Element, bool) {
 	sc := m3.Of(c).Scheme
+	filled := false
 	row := ui.ButtonBase(c.Key("suggestion-" + query))
 	row.Height(m3.MinTarget).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(m3.Medium).
 		Cursor(ui.CursorPointer).Label(query).Role(ui.RoleOption).AccessSelected(highlighted).PositionInSet(slot, total).
 		Background(m3.StateFill(ui.Transparent, sc.OnSurface, row.Hovered(), row.Pressed(), highlighted || row.FocusVisible()))
 	row.Children(func() {
 		ui.Icon(c, m3.IconSearch).FontSize(20).TextColor(sc.OnSurfaceVariant)
-		m3.Text(c, m3.BodyLarge, query).Grow(1).MinWidth(0).SingleLine().TextColor(sc.OnSurface)
+		typed, rest := splitTyped(query, a.search.query)
+		m3.BodyLarge.Style(ui.RichText(c), false).Grow(1).MinWidth(0).SingleLine().TextColor(sc.OnSurface).Children(func() {
+			if typed != "" {
+				ui.Text(c, typed).TextColor(sc.OnSurfaceVariant)
+			}
+			if rest != "" {
+				ui.Text(c, rest).FontWeight(600)
+			}
+		})
+		if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconArrowUp, Label: "Put “" + query + "” in the search box", Size: m3.ExtraSmall32, Key: "fill-" + query}).Clicked() {
+			filled = true
+		}
 	})
+	if filled {
+		a.search.query = query + " "
+		a.suggestSearches(a.search.query)
+		a.searchField.Focus()
+		return row, false
+	}
 	return row, row.Clicked()
 }
 
@@ -341,12 +372,25 @@ func (a *app) searchLanding(c *ui.Context) {
 	if len(a.settings.Recent) == 0 {
 		ui.Column(c).Grow(1).Center().Children(func() {
 			a.message(c, m3.IconSearch, "Find your next favourite",
-				"Search for songs, albums, artists and playlists, then press Enter.", "", nil)
+				"Search for songs, albums, artists and playlists, or paste a YouTube link.", "", nil)
+			ui.Row(c).Justify(ui.Center).Children(func() { a.exploreLinks(c) })
 		})
 		return
 	}
 	ui.Scroll(c).Grow(1).Padding(8, 0, a.clearance()).Children(func() {
-		m3.EmphasizedText(c, m3.HeadlineSmall, "Recent searches").Padding(8, pageGutter, 12).TextColor(sc.OnSurface)
+		a.exploreLinks(c)
+		ui.Row(c).Padding(16, pageGutter, 12).AlignItems(ui.Center).Children(func() {
+			m3.EmphasizedText(c, m3.HeadlineSmall, "Recent searches").Grow(1).TextColor(sc.OnSurface)
+			if m3.Button(c, m3.ButtonSpec{Label: "Clear all", Kind: m3.TextOnly, Size: m3.ExtraSmall32, Key: "forget-all"}).Clicked() {
+				kept := a.settings.Recent
+				a.settings.Recent = nil
+				a.saveSettings()
+				a.say("Cleared the recent searches", "Undo", func() {
+					a.settings.Recent = kept
+					a.saveSettings()
+				})
+			}
+		})
 		for _, query := range a.settings.Recent {
 			row := ui.ButtonBase(c.Key("recent-" + query))
 			row.Height(56).Margin(0, pageGutter-8).Padding(0, 4, 0, 16).Gap(16).AlignItems(ui.Center).Radius(m3.Large).

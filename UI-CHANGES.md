@@ -266,3 +266,179 @@ Every change is counted once, and shared parts (such as a button) count once eve
 224. Wider text on empty pages
 225. Playlist name box has an edge
 226. Delete button in the playlist dialog is red
+
+# Second pass: how the app works
+
+## Player bar
+
+227. Hovering the timeline shows the time under the pointer
+228. Parts that get skipped are coloured on the timeline
+229. Click the right time to see the time left instead of the length
+230. Volume slider shows its percentage
+231. Turn the mouse wheel over the volume to change it
+232. Next button names the next song
+233. Previous button names the song before
+234. Shuffle and repeat buttons say what state they are in
+235. Like button on the player bar
+236. Lyrics button on the player bar
+237. Speed label when a song is not at normal speed; a click resets it
+238. Sleep timer label with the minutes left; a click turns it off
+239. Try again button when a song fails to play
+240. Right-click the player bar for the song's menu
+241. The cover shows an expand mark on hover
+242. "Next: song" shows in the last 20 seconds
+243. Queue button tells how many songs are up next
+244. Copy the song's link from the player menu
+245. Open the mini player from the player menu
+
+## Feedback and messages
+
+246. Volume and mute show on screen when changed with the keyboard
+247. Shuffle and repeat changes show on screen
+248. Skipping back or forward shows on screen
+249. Speed changes show on screen
+250. Liking a song with the keyboard shows on screen
+251. Messages have a tick icon
+252. Failed actions have a red error icon
+253. Messages can carry a button, such as Undo
+254. Messages stay above the player bar and no longer cover its buttons
+
+## Queue and related
+
+255. Total length of the songs up next
+256. Time the queue will end
+257. Undo after removing a song
+258. Undo after clearing the queue
+259. Undo after removing several songs
+260. "Show queue" button after adding a song
+261. Button that jumps to the song playing now
+262. Mix only the songs still to come
+263. Songs already played are dimmed
+264. Up next tab shows how many songs are left
+265. An empty queue explains how to fill it
+266. Related songs show their count and length
+267. Play all related songs
+268. Try again button when related songs do not load
+
+## Now playing
+
+269. "From" line tells where the music plays from
+270. Speed, sleep timer and song menu on the now playing screen
+271. Next song card on tall narrow windows
+
+## Lyrics
+
+272. Lyrics stop following while you scroll through them
+273. "Follow the song" button to return to the current line
+274. Larger and smaller lyrics
+275. Centred lyrics
+276. Copy all lyrics
+277. A note when lyrics have no timing
+278. Try again button when lyrics do not load
+
+## Full screen
+
+279. Clock at the top
+280. Controls fade away while music plays and the mouse rests
+281. Left and right arrows skip through the song
+282. Up and down arrows change the volume
+283. Like and dislike buttons
+284. Next song card
+285. Volume control
+286. Speed and sleep timer labels
+287. Lyrics size and position apply here too
+288. The cover is no longer cut off in small windows
+
+## Keyboard
+
+289. Skip back and forward 10 seconds
+290. Play slower and faster
+291. Like the song
+292. Copy the song's link
+293. Open the player, queue and lyrics
+294. Open full screen
+295. Go to Downloads, Podcasts and Stats
+296. Go back a page
+297. Widen or narrow the side menu
+298. List of every shortcut (Ctrl+/ or F1)
+299. Shortcut settings are grouped under headings
+300. A shortcut you choose wins over the default of another action
+
+## Home and shelves
+
+301. Recently played songs at the top of Home
+302. Recently played page with every play, grouped by day
+303. Each play shows the time you heard it
+304. Your stats button on Home
+305. Play all on every shelf of songs
+306. Shuffle on every shelf of songs
+307. Rows of cards fade at the edge when there are more
+308. Cards show moving bars while their song, album or playlist plays
+309. The title of the playing card is coloured
+310. Long card titles show in full on hover
+311. Back to the top button on long pages
+312. Reload button in the top bar
+
+## Library and downloads
+
+313. Show only playlists, albums, artists, songs or podcasts
+314. Sort the library A to Z
+315. Search inside the library
+316. A clear message when nothing matches
+317. Number of items beside each heading
+318. Downloads show their number of songs and total length
+319. Play all downloads
+320. Shuffle downloads
+321. See which song is downloading and how many wait
+322. Stop the downloads
+323. Number of songs still downloading on the side menu
+
+## Albums, playlists and song rows
+
+324. Number of songs and total length on albums and playlists
+325. Column names above an album's songs
+326. Compact lists with smaller rows
+327. The playing row shows how far the song is
+328. Liked songs have a heart
+329. Songs being downloaded have a moving icon
+330. Long song titles show in full on hover
+
+## Search
+
+331. Clear all recent searches, with Undo
+332. Moods and charts buttons on the search page
+333. Suggestions make the words you have not typed stand out
+334. Arrow that puts a suggestion in the search box
+335. Paste a YouTube or YouTube Music link to open it
+
+## Menus
+
+336. Song and card menus show the cover and name on top
+337. Play an album or playlist from its menu
+338. Play a whole album or playlist next
+339. Add a whole album or playlist to the queue
+340. Go to album from a song's menu
+341. Open a song in YouTube Music
+342. Lines part the groups in menus
+343. Long menus scroll in small windows
+
+## Stats
+
+344. Click a top song to play it
+345. Click a top artist to search for them
+346. Covers beside top songs
+347. Play these songs button
+348. Chart of the hours you listen
+349. Number of different songs
+350. Busiest day
+351. Change compared with the days before
+352. 90 day range
+353. All plays button
+
+## Settings
+
+354. Choose the page the app opens on
+355. Turn Recently played on Home on or off
+356. Lyrics size slider
+357. Reset the look, with Undo
+358. The New playlist tile shows a clean plus sign, without a music note behind it

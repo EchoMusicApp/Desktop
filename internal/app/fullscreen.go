@@ -2,9 +2,11 @@ package app
 
 import (
 	"math"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EchoMusicApp/Echo-Music/internal/keymap"
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
 )
@@ -19,7 +21,12 @@ type fullScreenState struct {
 	artColor     ui.Color
 	artColorFor  string
 	artColorOK   bool
+	// movedAt is when the pointer last moved: the controls fade out when it rests.
+	movedAt    time.Time
+	atX, atY   float32
 }
+
+const fullScreenRest = 4 * time.Second
 
 // loadFullScreenLyrics keeps the full-screen lyrics view on the track that
 // is playing. loadPanel only covers the side panel, mini player and notch,
@@ -37,7 +44,7 @@ func (a *app) loadFullScreenLyrics(changed bool) {
 }
 
 func (a *app) openFullScreen() {
-	a.fullScreen.open = true
+	a.fullScreen.open, a.fullScreen.movedAt = true, time.Time{}
 	a.fullScreen.followed = -1
 	a.fullScreen.center = true
 	a.loadLyrics()
@@ -74,6 +81,9 @@ func (a *app) fullScreenArtSeed(fallback ui.Color) ui.Color {
 	return fallback
 }
 
+// fullScreenAround is the height the full screen player needs besides the cover.
+const fullScreenAround = 400
+
 func (a *app) fullScreenView(c *ui.Context) {
 	base := a.resolveTheme(c)
 	seed := a.fullScreenArtSeed(base.Seed)
@@ -88,6 +98,8 @@ func (a *app) fullScreenView(c *ui.Context) {
 
 	root := ui.Column(c.Key("fullscreen-player")).Absolute().Fill().
 		Background(ui.RGB(10, 10, 14)).Label("Full screen player")
+	chrome := a.fullScreenChrome(c, root)
+	a.fullScreenKeys(c)
 	root.Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {
 			return
@@ -134,28 +146,35 @@ func (a *app) fullScreenView(c *ui.Context) {
 	})
 
 	root.Children(func() {
-		ui.Row(c.Key("fs-topbar")).FillWidth().Padding(20, 28, 8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if m3.IconButton(c, m3.IconButtonSpec{
-				Icon: m3.IconFullscreenExit, Label: "Exit full screen", Kind: m3.TonalIcon, Size: m3.Small40, Key: "fs-exit",
-				Container: ui.RGB(255, 255, 255).Alpha(0.10),
-			}).Clicked() {
-				a.closeFullScreen()
-			}
+		ui.Row(c.Key("fs-topbar")).FillWidth().Padding(20, 28, 8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Shrink(0).Opacity(chrome).Children(func() {
+			// Both sides are as wide, so the clock sits in the middle.
+			const side = 190
+			ui.Row(c).Width(side).Shrink(0).Children(func() {
+				if m3.IconButton(c, m3.IconButtonSpec{
+					Icon: m3.IconFullscreenExit, Label: "Exit full screen", Kind: m3.TonalIcon, Size: m3.Small40, Key: "fs-exit",
+					Container: ui.RGB(255, 255, 255).Alpha(0.10),
+				}).Clicked() {
+					a.closeFullScreen()
+				}
+			})
+			m3.EmphasizedText(c, m3.TitleMedium, c.Now().Format("15:04")).TextColor(ui.RGB(255, 255, 255).Alpha(0.8)).FontFeatures("tnum")
 			picked := 0
 			if a.fullScreen.lyricsMode {
 				picked = 1
 			}
-			if m3.ButtonGroup(c, "fs-mode", &picked, []string{"Music art", "Lyrics"}, nil) {
-				a.fullScreen.lyricsMode = picked == 1
-				if a.fullScreen.lyricsMode {
-					a.fullScreen.followed = -1
-					a.fullScreen.center = true
-					a.loadLyrics()
+			ui.Row(c).Width(side).Shrink(0).Justify(ui.End).Children(func() {
+				if m3.ButtonGroup(c, "fs-mode", &picked, []string{"Music art", "Lyrics"}, nil) {
+					a.fullScreen.lyricsMode = picked == 1
+					if a.fullScreen.lyricsMode {
+						a.fullScreen.followed = -1
+						a.fullScreen.center = true
+						a.loadLyrics()
+					}
 				}
-			}
+			})
 		})
 
-		defer a.fullScreenControls(c)
+		defer a.fullScreenControls(c, chrome)
 		if a.fullScreen.lyricsMode {
 			a.fullScreenLyrics(c)
 			return
@@ -194,14 +213,13 @@ func (a *app) fullScreenView(c *ui.Context) {
 				if a.current.IsWide() {
 					wideW := min(max(w*0.52, 320), 720)
 					wideH := wideW * 9 / 16
-					if wideH > h*0.58 {
-						wideH = max(h*0.58, 180)
+					if room := min(h*0.58, h-fullScreenAround); wideH > room {
+						wideH = max(room, 160)
 						wideW = wideH * 16 / 9
 					}
 					a.playerArtworkRect(&a.fullScreen.cover, c, a.current.Thumbnail, 1024, wideW, wideH, artRadius)
 				} else {
-					artSize := min(min(w*0.42, h*0.52), 560)
-					artSize = max(artSize, 200)
+					artSize := max(min(w*0.42, h*0.52, h-fullScreenAround, 560), 160)
 					a.playerArtwork(&a.fullScreen.cover, c, a.current.Thumbnail, 1024, artSize, artRadius)
 				}
 				if shine > 0.01 {
@@ -239,11 +257,54 @@ func (a *app) fullScreenView(c *ui.Context) {
 	})
 }
 
-func (a *app) fullScreenControls(c *ui.Context) {
-	ui.Column(c.Key("fs-controls")).FillWidth().AlignItems(ui.Center).Shrink(0).Padding(8, pageGutter, 28).Children(func() {
+// fullScreenChrome fades the controls while music plays and the pointer rests.
+func (a *app) fullScreenChrome(c *ui.Context, root ui.Element) float32 {
+	fs, now := &a.fullScreen, c.Now()
+	x, y, _ := root.PointerPosition()
+	root.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputKeyDown {
+			fs.movedAt = c.Now()
+		}
+		return false
+	})
+	if fs.movedAt.IsZero() || x != fs.atX || y != fs.atY || !a.effectivePlaying() {
+		fs.movedAt, fs.atX, fs.atY = now, x, y
+	}
+	target := float32(0)
+	if left := fullScreenRest - now.Sub(fs.movedAt); left > 0 {
+		target = 1
+		c.After(left)
+	}
+	return min(max(m3.Animate(root, "chrome", target, m3.EffectsSlow), 0), 1)
+}
+
+// fullScreenKeys lets the arrow keys seek and change the volume, as in a video player.
+func (a *app) fullScreenKeys(c *ui.Context) {
+	for _, k := range []struct {
+		key    ui.Key
+		action keymap.Action
+	}{{ui.KeyLeft, keymap.SeekBack}, {ui.KeyRight, keymap.SeekForward}, {ui.KeyUp, keymap.VolumeUp}, {ui.KeyDown, keymap.VolumeDown}} {
+		if c.Shortcut(0, k.key) {
+			a.fullScreen.movedAt = c.Now()
+			a.perform(k.action)
+		}
+	}
+}
+
+func (a *app) fullScreenControls(c *ui.Context, chrome float32) {
+	ui.Column(c.Key("fs-controls")).Opacity(chrome).FillWidth().AlignItems(ui.Center).Shrink(0).Padding(8, pageGutter, 28).Children(func() {
 		ui.Column(c).FillWidth().MaxWidth(640).AlignItems(ui.Center).Gap(10).Children(func() {
 			a.scrubber(c)
-			a.transport(c, 56, 16)
+			ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(16).Children(func() {
+				a.likeButton(c)
+				a.transport(c, 56, 16)
+				a.dislikeButton(c)
+			})
+			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
+				ui.Row(c).Grow(1).MinWidth(0).Children(func() { a.nextUp(c, "fs-next-up", ui.RGB(255, 255, 255)) })
+				a.playerPills(c, "fs")
+				a.volumeControl(c, 110)
+			})
 		})
 	})
 }
@@ -276,6 +337,7 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 		view := ui.Scroll(c.Key("fs-lyrics")).TrackScroll(scroll).Grow(1).FillWidth()
 		viewport = view.LayoutBounds()
 		pad := max(viewport.H/2-48, 80)
+		align, origin := a.lyricSide()
 		view.Padding(pad, 64, pad).Children(func() {
 			ui.Column(c).FillWidth().MaxWidth(920).AlignSelf(ui.Center).Gap(12).Children(func() {
 				for i, line := range l.synced {
@@ -293,7 +355,7 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 						targetGlow = 1
 					}
 					row := ui.ButtonBase(c.Key(i)).FillWidth().Padding(10, 16).Radius(m3.Large).
-						Justify(ui.Start).Cursor(ui.CursorPointer).Label(text)
+						Justify(align).Cursor(ui.CursorPointer).Label(text)
 					row.Background(m3.StateFill(ui.Transparent, white, row.Hovered(), row.Pressed(), row.FocusVisible()))
 					glow := float32(0)
 					if distance <= 3 {
@@ -301,13 +363,13 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 						scale = m3.Animate(row, "fs-lyric-scale", scale, lyricLineSpring)
 						glow = m3.Animate(row, "fs-lyric-glow", targetGlow, lyricFadeSpring)
 					}
-					row.Opacity(opacity).TransformOrigin(0, 0.5).Scale(scale, scale).Children(func() {
+					row.Opacity(opacity).TransformOrigin(origin, 0.5).Scale(scale, scale).Children(func() {
 						if len(line.Words) > 0 {
 							m3.EmphasizedRichText(c, m3.DisplayMedium, lyricWords(line, at, white, white.Alpha(0.6*glow))...).
-								FontSize(44).FontWeight(800).LineHeight(1.24).TextAlign(ui.Start)
+								FontSize(44*a.lyricScale()).FontWeight(800).LineHeight(1.24).TextAlign(align)
 						} else {
 							txt := m3.EmphasizedText(c, m3.DisplayMedium, text).
-								FontSize(44).FontWeight(800).LineHeight(1.24).TextAlign(ui.Start).TextColor(white)
+								FontSize(44*a.lyricScale()).FontWeight(800).LineHeight(1.24).TextAlign(align).TextColor(white)
 							if glow > 0.02 {
 								txt.TextShadow(0, 0, 20*glow, white.Alpha(0.45*glow))
 							}
@@ -335,8 +397,9 @@ func (a *app) fullScreenLyrics(c *ui.Context) {
 		ui.Scroll(c.Key("fs-lyrics-plain")).TrackScroll(&fs.lyricsScroll).Grow(1).FillWidth().
 			Padding(40, 64, 40).Children(func() {
 			ui.Column(c).FillWidth().MaxWidth(920).AlignSelf(ui.Center).Children(func() {
+				align, _ := a.lyricSide()
 				m3.EmphasizedText(c, m3.HeadlineLarge, l.text).
-					FontSize(32).FontWeight(700).TextColor(white.Alpha(0.92)).LineHeight(1.42).TextAlign(ui.Start)
+					FontSize(32*a.lyricScale()).FontWeight(700).TextColor(white.Alpha(0.92)).LineHeight(1.42).TextAlign(align)
 			})
 		})
 		return

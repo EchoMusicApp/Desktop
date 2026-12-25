@@ -148,6 +148,14 @@ Prebuilt installers and packages are published directly on [GitHub Releases](htt
 | Refresh view | `⌘R` |
 | Close player panel / Full screen | `Esc` |
 | Zoom in / out / reset | `⌘=` / `⌘-` / `⌘0` |
+| Downloads / Podcasts / Listening stats | `⌘4` / `⌘5` / `⌘6` |
+| Back / forward 10 seconds | `⌘[` / `⌘]` |
+| Play slower / faster | `⌘⇧,` / `⌘⇧.` |
+| Like the song / copy its link | `⌘L` / `⌘⇧C` |
+| Player / Up next / Lyrics | `⌘P` / `⌘U` / `⌘Y` |
+| Full screen player | `F11` / `⌘⇧F` |
+| Go back / side menu | `Alt+←` / `⌘B` |
+| Show every shortcut | `⌘/` or `F1` |
 
 
 ---

@@ -91,6 +91,12 @@ type Settings struct {
 	PauseOnMute        bool              `json:"pauseOnMute,omitempty"`
 	BlockedArtists     []BlockedArtist   `json:"blockedArtists,omitempty"`
 	ListenBrainzUser   string            `json:"listenBrainzUser,omitempty"`
+	ShowRemaining      bool              `json:"showRemaining,omitempty"`
+	LyricsSize         int               `json:"lyricsSize,omitempty"`
+	LyricsCentered     bool              `json:"lyricsCentered,omitempty"`
+	CompactRows        bool              `json:"compactRows,omitempty"`
+	StartPage          string            `json:"startPage,omitempty"`
+	HideRecent         bool              `json:"hideRecentlyPlayed,omitempty"`
 }
 
 // BlockedArtist is an artist whose songs are hidden and never played.
@@ -288,6 +294,12 @@ func (s *Settings) Remember(query string) {
 
 const maxRecent = 8
 
+// The steps of the lyrics text size around the normal one.
+const (
+	MinLyricsSize = -2
+	MaxLyricsSize = 4
+)
+
 func (s *Settings) Forget(query string) {
 	s.Recent = slices.DeleteFunc(s.Recent, func(q string) bool { return q == query })
 }
@@ -324,6 +336,7 @@ func Parse(data []byte) (Settings, error) {
 		read.Volume = defaults.Volume
 	}
 	read.CacheSongs = audio.ValidLimit(read.CacheSongs)
+	read.LyricsSize = min(max(read.LyricsSize, MinLyricsSize), MaxLyricsSize)
 	if _, ok := ParseSeed(read.Seed); !ok {
 		read.Seed = defaults.Seed
 	}

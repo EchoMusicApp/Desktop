@@ -89,7 +89,7 @@ func (a *app) statsSummary(now time.Time, days int) history.Summary {
 	return memo.summary
 }
 
-var statsRanges = []int{7, 14, 30}
+var statsRanges = []int{7, 14, 30, 90}
 
 func (a *app) statsPage(c *ui.Context) {
 	summary := a.statsSummary(c.Now(), a.statsRangeDays)
@@ -98,7 +98,7 @@ func (a *app) statsPage(c *ui.Context) {
 			ui.Column(c).FillWidth().MaxWidth(840).Gap(20).Children(func() {
 				ui.Row(c).Gap(16).AlignItems(ui.Center).Wrap().Children(func() {
 					settingLabel(c, "Overview", "From plays on this device.").Grow(1)
-					labels := []string{"7 days", "14 days", "30 days"}
+					labels := []string{"7 days", "14 days", "30 days", "90 days"}
 					picked := 1
 					for i, days := range statsRanges {
 						if a.statsRangeDays == days {
@@ -107,6 +107,9 @@ func (a *app) statsPage(c *ui.Context) {
 					}
 					if m3.ButtonGroup(c, "stats-range", &picked, labels, nil) {
 						a.statsRangeDays = statsRanges[picked]
+					}
+					if m3.Button(c, m3.ButtonSpec{Label: "All plays", Icon: m3.IconHistory, Kind: m3.Tonal, Size: m3.Small40, Key: "open-history"}).Clicked() {
+						a.navigate(routeHistory)
 					}
 					if m3.Button(c, m3.ButtonSpec{Label: "Year in review", Icon: m3.IconAutoAwesome, Kind: m3.Tonal, Size: m3.Small40, Key: "open-year"}).Clicked() {
 						a.navigate(routeYear)
@@ -118,6 +121,7 @@ func (a *app) statsPage(c *ui.Context) {
 				}
 				a.statsTotals(c, summary)
 				a.playsChart(c, summary)
+				a.hoursChart(c, summary)
 				w, _ := c.Size()
 				if w >= 780 && len(summary.TopTracks) > 0 && len(summary.TopArtists) > 0 {
 					ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Stretch).Children(func() {
@@ -152,6 +156,59 @@ func (a *app) statsTotals(c *ui.Context, summary history.Summary) {
 		{strconv.Itoa(summary.Artists), "Unique artists", m3.IconPerson},
 		{strconv.Itoa(avgPerDay), "Avg per day", m3.IconTrending},
 	})
+	a.statTiles(c, []statTile{
+		{strconv.Itoa(summary.Songs), "Different songs", m3.IconMusicNote},
+		{busiestDay(summary, a.statsRangeDays), "Busiest day", m3.IconAutoAwesome},
+		{change(summary.Plays, summary.Before), "vs " + strconv.Itoa(a.statsRangeDays) + " days before", m3.IconHistory},
+	})
+}
+
+func busiestDay(summary history.Summary, days int) string {
+	if summary.Busiest.Plays == 0 {
+		return "–"
+	}
+	if days <= 7 {
+		return summary.Busiest.Day.Format("Monday")
+	}
+	return summary.Busiest.Day.Format("2 Jan")
+}
+
+// change compares two counts, as +25%.
+func change(now, before int) string {
+	if before == 0 {
+		return "New"
+	}
+	percent := (now - before) * 100 / before
+	if percent > 0 {
+		return "+" + strconv.Itoa(percent) + "%"
+	}
+	return strconv.Itoa(percent) + "%"
+}
+
+func (a *app) hoursChart(c *ui.Context, summary history.Summary) {
+	labels, plays := make([]string, 0, 12), make([]int, 0, 12)
+	for hour := 0; hour < 24; hour += 2 {
+		labels = append(labels, strconv.Itoa(hour)+":00")
+		plays = append(plays, summary.Hours[hour]+summary.Hours[hour+1])
+	}
+	a.barChart(c, "When you listen", labels, plays)
+}
+
+func (a *app) playCounts(counts []history.Count, first int, source string) {
+	songs := make([]youtube.MusicItem, 0, len(counts))
+	start := 0
+	for i, count := range counts {
+		if count.VideoID == "" {
+			continue
+		}
+		if i == first {
+			start = len(songs)
+		}
+		songs = append(songs, historyItem(history.Entry{VideoID: count.VideoID, Title: count.Title, Artist: count.Artist}))
+	}
+	if len(songs) > 0 {
+		a.playFrom(songs[start], songs, start, youtube.UpNextOptions{}, source)
+	}
 }
 
 func (a *app) statTiles(c *ui.Context, cards []statTile) {
@@ -212,12 +269,30 @@ func (a *app) topList(c *ui.Context, title string, counts []history.Count, showA
 		icon = m3.IconPerson
 	}
 	a.settingsCard(c, title, icon, func() {
+		if showArtist {
+			ui.Row(c).Children(func() {
+				if m3.Button(c, m3.ButtonSpec{Label: "Play these songs", Icon: m3.IconPlay, Kind: m3.Tonal, Size: m3.ExtraSmall32, Key: "play-top-songs"}).Clicked() {
+					a.playCounts(counts, 0, title)
+				}
+			})
+		}
 		ui.Column(c).Gap(2).Children(func() {
 			for i, tc := range counts {
-				if i > 0 {
-					ui.Box(c).Height(1).FillWidth().Background(sc.Hairline())
+				row := ui.ButtonBase(c.Key("top-" + strconv.Itoa(i))).Row()
+				label := "Search for " + tc.Title
+				if showArtist {
+					label = "Play " + tc.Title
 				}
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(10, 4).Children(func() {
+				row.Label(label).Cursor(ui.CursorPointer).Radius(m3.Medium).
+					Background(m3.StateFill(ui.Transparent, sc.OnSurface, row.Hovered(), row.Pressed(), row.FocusVisible()))
+				if row.Clicked() {
+					if showArtist {
+						a.playCounts(counts, i, title)
+					} else {
+						a.runSearchFrom(tc.Title)
+					}
+				}
+				row.Gap(12).AlignItems(ui.Center).Padding(8, 6).Children(func() {
 					rankBg, rankFg := sc.SurfaceContainerHigh, sc.OnSurfaceVariant
 					if i < 3 {
 						rankBg, rankFg = sc.PrimaryContainer.Alpha(0.75), sc.OnPrimaryContainer
@@ -225,6 +300,9 @@ func (a *app) topList(c *ui.Context, title string, counts []history.Count, showA
 					ui.Box(c).Size(26, 26).Radius(m3.Full).Background(rankBg).Center().Shrink(0).Children(func() {
 						m3.Text(c, m3.LabelMedium, strconv.Itoa(i+1)).TextColor(rankFg).FontWeight(600)
 					})
+					if showArtist {
+						a.art(c, historyItem(history.Entry{VideoID: tc.VideoID}).Thumbnail, 96, 38, m3.Small)
+					}
 					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 						name := tc.Title
 						if name == "" {

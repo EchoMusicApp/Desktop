@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,7 @@ type keyboardState struct {
 	hints     bool
 	heldSince time.Time
 	hintDelay time.Duration
+	help      bool
 }
 
 const hintDelay = 500 * time.Millisecond
@@ -69,6 +71,10 @@ func (a *app) shortcuts(c *ui.Context) {
 		}
 		for _, b := range keys.Bindings(info.Action) {
 			if c.Shortcut(b.Modifiers(), b.Key) {
+				if info.Action == keymap.CopyLink {
+					a.copyCurrentLink(c)
+					continue
+				}
 				a.perform(info.Action)
 			}
 		}
@@ -105,16 +111,74 @@ func (a *app) perform(action keymap.Action) {
 	case keymap.VolumeUp:
 		a.setVolume(a.volume + volumeStep)
 		a.saveSettings()
+		a.flashVolume()
 	case keymap.VolumeDown:
 		a.setVolume(a.volume - volumeStep)
 		a.saveSettings()
+		a.flashVolume()
 	case keymap.Mute:
 		a.toggleMute()
 		a.saveSettings()
+		a.flashVolume()
 	case keymap.Shuffle:
 		a.setShuffle(!a.shuffle)
+		a.flashShuffle()
 	case keymap.Repeat:
 		a.cycleRepeat()
+		icon := m3.IconRepeat
+		if a.repeat == repeatTrack {
+			icon = m3.IconRepeatOne
+		}
+		a.flashText(icon, a.repeatLabel())
+	case keymap.SeekBack:
+		a.seekBy(-seekStep)
+	case keymap.SeekForward:
+		a.seekBy(seekStep)
+	case keymap.Slower:
+		a.stepSpeed(-1)
+	case keymap.Faster:
+		a.stepSpeed(1)
+	case keymap.Like:
+		if a.canLike(a.current) {
+			label, icon := likeLabel(a.current)
+			a.toggleLike(a.current)
+			a.flashText(icon, label+"d")
+		}
+	case keymap.NowPlaying:
+		switch {
+		case a.nowPlaying.open:
+			a.nowPlaying.closing = true
+		case a.current.VideoID != "":
+			a.openPlayer(a.nowPlaying.tab, false)
+		}
+	case keymap.Queue:
+		a.showPanel(tabQueue)
+	case keymap.Lyrics:
+		a.showPanel(tabLyrics)
+	case keymap.FullScreen:
+		switch {
+		case a.fullScreen.open:
+			a.closeFullScreen()
+		case a.current.VideoID != "":
+			a.openFullScreen()
+		}
+	case keymap.Downloads:
+		a.navigate(routeDownloads)
+	case keymap.Podcasts:
+		a.navigate(routePodcasts)
+	case keymap.Stats:
+		a.navigate(routeStats)
+	case keymap.GoBack:
+		if a.nowPlaying.open {
+			a.nowPlaying.closing = true
+		} else {
+			a.router.Back()
+		}
+	case keymap.Sidebar:
+		a.settings.RailExpanded = !a.settings.RailExpanded
+		a.saveSettings()
+	case keymap.Shortcuts:
+		a.keyboard.help = !a.keyboard.help
 	case keymap.Search:
 		if a.nowPlaying.open {
 			a.nowPlayingSearchField.Focus()
@@ -143,6 +207,67 @@ func (a *app) perform(action keymap.Action) {
 	case keymap.ResetZoom:
 		a.resetZoom()
 	}
+}
+
+// showPanel opens the player on one tab, or closes it when that tab already shows.
+func (a *app) showPanel(tab panelTab) {
+	switch {
+	case a.current.VideoID == "":
+	case a.nowPlaying.open && a.nowPlaying.tab == tab:
+		a.nowPlaying.closing = true
+	default:
+		a.openPlayer(tab, true)
+	}
+}
+
+func (a *app) shortcutsDialog(c *ui.Context) {
+	if !a.keyboard.help {
+		return
+	}
+	sc := m3.Of(c).Scheme
+	keys := a.keyMap()
+	m3.Dialog(c, &a.keyboard.help, 760, func() {
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+			m3.EmphasizedText(c, m3.HeadlineSmall, "Keyboard shortcuts").Grow(1).TextColor(sc.OnSurface)
+			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconClose, Label: "Close the shortcuts", Key: "shortcuts-close"}).Clicked() {
+				a.keyboard.help = false
+			}
+		})
+		ui.Row(c).Gap(24).Wrap().AlignItems(ui.Start).Children(func() {
+			// The first group is as long as the others together.
+			for i, groups := range [][]string{keymap.Groups[:1], keymap.Groups[1:]} {
+				ui.Column(c.Key(i)).Width(330).Gap(2).Children(func() {
+					for _, group := range groups {
+						m3.EmphasizedText(c, m3.LabelLarge, group).TextColor(sc.Primary).Padding(8, 0, 4)
+						for _, info := range keymap.Actions {
+							if info.Group != group {
+								continue
+							}
+							ui.Row(c.Key(info.Action)).MinHeight(32).Gap(12).AlignItems(ui.Center).Children(func() {
+								m3.Text(c, m3.BodyMedium, info.Title).Grow(1).MinWidth(0).TextColor(sc.OnSurface)
+								ui.Box(c).Height(24).PaddingX(8).Radius(m3.Small).Center().Shrink(0).
+									Background(sc.SurfaceContainerHighest).Border(1, sc.Hairline()).Children(func() {
+									m3.Text(c, m3.LabelMedium, keys.Label(info.Action, keymap.OS())).TextColor(sc.OnSurfaceVariant).NoWrap()
+								})
+							})
+						}
+					}
+				})
+			}
+		})
+		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			if m3.Button(c, m3.ButtonSpec{Label: "Change shortcuts", Icon: m3.IconKeyboard, Kind: m3.Tonal, Size: m3.Small40, Key: "shortcuts-change"}).Clicked() {
+				a.keyboard.help = false
+				a.openSettingsTab("Desktop & Shortcuts")
+			}
+		})
+	})
+}
+
+func (a *app) openSettingsTab(title string) {
+	a.settingsTab = max(slices.IndexFunc(settingsCategories, func(cat settingsCategory) bool { return cat.title == title }), 0)
+	a.nowPlaying.closing = a.nowPlaying.open
+	a.navigate(routeSettings)
 }
 
 func (a *app) startRecording(action keymap.Action) {
@@ -180,6 +305,9 @@ func (a *app) keyboardCard(c *ui.Context) {
 	a.settingsCard(c, "Keyboard", m3.IconKeyboard, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			settingLabel(c, "Shortcuts", "Choose a shortcut to change it. Hold "+keymap.CmdLabel(keymap.OS())+" anywhere to see the key over each button.").Grow(1)
+			if m3.Button(c, m3.ButtonSpec{Label: "See all", Kind: m3.Tonal, Size: m3.Small40, Key: "shortcuts-help"}).Clicked() {
+				a.keyboard.help = true
+			}
 			if m3.Button(c, m3.ButtonSpec{Label: "Reset all", Kind: m3.Outlined, Size: m3.Small40, Key: "shortcuts-reset"}).Clicked() {
 				a.keyboard.recording = ""
 				a.resetShortcuts()
@@ -188,7 +316,12 @@ func (a *app) keyboardCard(c *ui.Context) {
 		if a.keyboard.problem != "" {
 			m3.Text(c, m3.BodyMedium, a.keyboard.problem).TextColor(sc.Error)
 		}
+		group := ""
 		for _, info := range keymap.Actions {
+			if info.Group != group {
+				group = info.Group
+				m3.EmphasizedText(c, m3.LabelLarge, group).TextColor(sc.Primary).Padding(8, 0, 0)
+			}
 			ui.Row(c.Key(info.Action)).Gap(16).AlignItems(ui.Center).Children(func() {
 				m3.Text(c, m3.BodyLarge, info.Title).TextColor(sc.OnSurface).Grow(1)
 				recording := a.keyboard.recording == info.Action

@@ -55,7 +55,7 @@ func InYear(entries []Entry, year int, zone *time.Location) Year {
 		if key == "" {
 			key = e.Title
 		}
-		count(tracks, key, Count{Title: e.Title, Artist: e.Artist})
+		count(tracks, key, Count{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist})
 		if e.Artist != "" {
 			count(artists, e.Artist, Count{Title: e.Artist})
 		}

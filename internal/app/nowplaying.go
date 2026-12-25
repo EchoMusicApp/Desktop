@@ -62,6 +62,7 @@ type nowPlayingState struct {
 	sleepChoices         bool
 	devicesMenu          bool
 	barDevicesMenu       bool
+	lyricsMenu           bool
 }
 
 type relatedState struct {
@@ -204,7 +205,12 @@ func (a *app) nowPlayingView(c *ui.Context) {
 						a.nowPlaying.closing = true
 					}
 				}, keymap.ClosePlayer)
-				m3.EmphasizedText(c, m3.TitleMedium, "Now playing").TextColor(sc.OnSurface).SingleLine()
+				ui.Column(c).MinWidth(0).Shrink(1).Children(func() {
+					m3.EmphasizedText(c, m3.TitleMedium, "Now playing").TextColor(sc.OnSurface).SingleLine()
+					if a.queue.source != "" {
+						m3.Text(c, m3.BodySmall, "From "+a.queue.source).TextColor(sc.OnSurfaceVariant).SingleLine()
+					}
+				})
 			})
 			var bar, field ui.Element
 			searchWrap := a.hinted(c, func() { bar, field = a.searchBarWith(c, "np-search", 40, &a.nowPlayingSearchField) }, keymap.Search).MinWidth(0)
@@ -319,8 +325,10 @@ func (a *app) nowPlayingMain(c *ui.Context, windowWidth, windowHeight float32) {
 				a.transport(c, transportSize, transportGap)
 				a.dislikeButton(c)
 			})
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 				a.devicesButton(c, "np-devices")
+				a.playerPills(c, "np")
+				a.speedButton(c, "np-speed")
 				ui.Row(c).Height(32).Padding(0, 12, 0, 4).Radius(m3.Full).
 					Background(sc.OnSurface.Alpha(0.08)).
 					Border(1, sc.Hairline()).
@@ -328,6 +336,9 @@ func (a *app) nowPlayingMain(c *ui.Context, windowWidth, windowHeight float32) {
 					a.volumeControl(c, 76)
 				})
 			})
+			if !wide && windowHeight >= 720 {
+				ui.Row(c).FillWidth().Justify(ui.Center).Children(func() { a.nextUp(c, "np-next-up", sc.OnSurface) })
+			}
 		})
 	})
 }
@@ -668,6 +679,10 @@ func (a *app) nowPlayingTabs(c *ui.Context, compact bool) {
 			if t.tab == tabLyrics && a.current.IsEpisode() {
 				label = "Details"
 			}
+			shown := label
+			if n := a.queue.remaining(); t.tab == tabQueue && n > 0 && !compact {
+				shown += " · " + strconv.Itoa(n)
+			}
 			button.Grow(1).Basis(0).MinWidth(0).Height(38).Center().Radius(m3.Full).
 				Cursor(ui.CursorPointer).Label(label).Tooltip(label).
 				Background(m3.StateFill(container, content, button.Hovered(), button.Pressed(), button.FocusVisible()))
@@ -676,7 +691,7 @@ func (a *app) nowPlayingTabs(c *ui.Context, compact bool) {
 				if compact {
 					role = m3.LabelSmall
 				}
-				text := m3.Text(c, role, label).SingleLine().TextAlign(ui.Center).TextColor(content)
+				text := m3.Text(c, role, shown).SingleLine().TextAlign(ui.Center).TextColor(content)
 				if selected {
 					text.FontWeight(600)
 				}
@@ -773,7 +788,24 @@ func (a *app) queueView(c *ui.Context, compact bool) {
 			m3.Text(c, m3.BodySmall, "Recommendations aren't available right now.").TextColor(sc.Error).Shrink(0)
 		}
 		ui.Row(c).Margin(-pull, 0).Padding(0, 0, pad).AlignItems(ui.Center).Children(func() {
-			m3.Text(c, m3.BodySmall, strconv.Itoa(q.remaining())+" up next").Grow(1).TextColor(sc.OnSurfaceVariant)
+			line := strconv.Itoa(q.remaining()) + " up next"
+			if q.remaining() > 0 && !compact {
+				if length := longTime(playTime(q.items[q.index+1:])); length != "" {
+					line += " · " + length
+				}
+				if ends := a.queueEnds(c.Now()); ends != "" {
+					line += " · " + ends
+				}
+			}
+			m3.Text(c, m3.BodySmall, line).Grow(1).MinWidth(0).SingleLine().TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
+			if !compact {
+				if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconMusicNote, Label: "Go to the song that plays", Size: m3.ExtraSmall32, Disabled: q.len() == 0, Key: "queue-current"}).Clicked() {
+					a.nowPlaying.queueFollow = ""
+				}
+				if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconShuffle, Label: "Mix the songs still to come", Size: m3.ExtraSmall32, Disabled: q.limit(false)-q.index <= 2, Key: "queue-mix"}).Clicked() {
+					a.shuffleRest()
+				}
+			}
 			clear := func() {
 				m3.Button(c, m3.ButtonSpec{Label: "Clear queue", Kind: m3.TextOnly, Size: m3.ExtraSmall32, Disabled: q.remaining() < 1, Key: "queue-clear"}).OnClick(a.clearUpcoming)
 			}
@@ -785,7 +817,7 @@ func (a *app) queueView(c *ui.Context, compact bool) {
 		})
 	})
 	if q.len() == 0 {
-		a.message(c, m3.IconQueue, "The queue is empty", "", "", nil)
+		a.message(c, m3.IconQueue, "The queue is empty", "Play a song, or choose “Add to queue” in its menu.", "", nil)
 		return
 	}
 	list := &a.nowPlaying.queueList
@@ -852,9 +884,20 @@ func (a *app) relatedView(c *ui.Context) {
 	case r.load.busy():
 		ui.Column(c).Grow(1).Center().Children(func() { m3.LoadingIndicator(c, 56, true) })
 	case r.err != "":
-		a.message(c, m3.IconExplore, r.err, "", "", nil)
+		a.message(c, m3.IconExplore, r.err, "", "Try again", func() {
+			r.videoID = ""
+			a.loadRelated()
+		})
 	default:
 		items, tracks := r.items, r.tracks
+		if len(tracks) > 0 {
+			ui.Row(c).Padding(4, 16, 4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				m3.Text(c, m3.BodySmall, songTotals(tracks)).Grow(1).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
+				if m3.Button(c, m3.ButtonSpec{Label: "Play all", Icon: m3.IconPlay, Kind: m3.Tonal, Size: m3.ExtraSmall32, Key: "related-play"}).Clicked() {
+					a.playFrom(tracks[0], tracks, 0, youtube.UpNextOptions{}, "Related")
+				}
+			})
+		}
 		list := &a.nowPlaying.relatedList
 		list.Key = func(i int) any {
 			if i >= len(items) {

@@ -104,6 +104,12 @@ type app struct {
 	notice        string
 	noticeHelp    bool
 	noticePremium bool
+	noticeAction  noticeAction
+	library       libraryView
+	libraryField  ui.Handle
+	linkLoad      task
+	played        historyMemo
+	flash         flash
 
 	theme themeState
 

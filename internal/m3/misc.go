@@ -116,6 +116,8 @@ func Snackbars(c *ui.Context, inset float32) {
 			toast.Root.Children(func() {
 				if t.Type == "error" {
 					ui.Icon(c, IconError).FontSize(20).TextColor(sc.Error)
+				} else {
+					ui.Icon(c, IconCheck).FontSize(20).TextColor(sc.Primary)
 				}
 				BodyMedium.Style(ui.Text(c, t.Title), false).TextColor(sc.OnSurface).Grow(1).MaxLines(2)
 				if t.Action != "" {
@@ -142,11 +144,19 @@ func Menu(c *ui.Context, anchor ui.Element, open *bool, width float32, build fun
 		panel.Key(anchor.ID()).Width(width).Padding(6).Radius(Large).Margin(8, 0, 0, 0).Background(sc.Raised()).
 			Border(1, sc.Hairline()).TextColor(sc.OnSurface)
 		Elevation(c, panel, 4)
-		ui.Column(c).Gap(2).Role(ui.RoleMenu).Modal().FocusGroup(ui.Vertical).Children(build)
+		// A menu taller than the room it has scrolls instead of squeezing its entries.
+		ui.Scroll(c).MinHeight(0).Shrink(1).Children(func() {
+			ui.Column(c).FillWidth().Shrink(0).Gap(2).Role(ui.RoleMenu).Modal().FocusGroup(ui.Vertical).Children(build)
+		})
 	})
 	if wasOpen && !*open {
 		c.AnimationFrame()
 	}
+}
+
+// MenuDivider parts the groups of a menu.
+func MenuDivider(c *ui.Context) {
+	ui.Box(c).Height(1).Margin(4, 8).Shrink(0).Background(Of(c).Scheme.Hairline()).AccessHidden(true)
 }
 
 func MenuItem(c *ui.Context, label string, icon *ui.SVG) ui.Element {
@@ -162,7 +172,7 @@ func DangerMenuItem(c *ui.Context, label string, icon *ui.SVG) ui.Element {
 
 func menuItem(c *ui.Context, label string, icon *ui.SVG, ink, iconInk ui.Color) ui.Element {
 	b := ui.ButtonBase(c.Key("menu-" + label))
-	b.Height(42).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(10).Cursor(ui.CursorPointer).Label(label).Role(ui.RoleMenuItem).
+	b.Height(38).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(10).Cursor(ui.CursorPointer).Label(label).Role(ui.RoleMenuItem).
 		Background(StateFill(ui.Transparent, ink, b.Hovered(), b.Pressed(), b.FocusVisible()))
 	b.Children(func() {
 		if icon != nil {

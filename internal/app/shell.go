@@ -4,6 +4,8 @@ import (
 	"math"
 	"runtime"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -46,10 +48,14 @@ func (a *app) view(c *ui.Context) {
 			}})
 		case a.noticeHelp:
 			c.AddToast(ui.Toast{Title: a.notice, Action: "Learn more", OnAction: a.openToolHelp})
+		case a.noticeAction.run != nil && a.noticeAction.about == a.notice:
+			c.AddToast(ui.Toast{Title: a.notice, Action: a.noticeAction.label, OnAction: a.noticeAction.run, Timeout: 6 * time.Second})
+		case strings.HasPrefix(a.notice, "Could not") || strings.HasPrefix(a.notice, "Couldn't"):
+			c.AddToast(ui.Toast{Title: a.notice, Type: "error"})
 		default:
 			c.Toast(a.notice)
 		}
-		a.notice, a.noticeHelp, a.noticePremium = "", false, false
+		a.notice, a.noticeHelp, a.noticePremium, a.noticeAction = "", false, false, noticeAction{}
 	}
 	a.syncSignInDialog()
 
@@ -82,7 +88,14 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.updateDialog(c)
 	a.crashDialog(c)
-	m3.Snackbars(c, 0)
+	a.shortcutsDialog(c)
+	a.flashView(c)
+	// Messages stay above the player bar, so they never cover its buttons.
+	inset := float32(0)
+	if a.current.VideoID != "" && !a.nowPlaying.open && !a.fullScreen.open {
+		inset = a.clearance() - 20
+	}
+	m3.Snackbars(c, inset)
 	a.shortcuts(c)
 }
 
@@ -110,6 +123,9 @@ func (a *app) rail(c *ui.Context, bar ui.TitleBar) {
 			continue
 		}
 		item := m3.NavItem{ID: navID(r.id), Label: r.rail.label, Icon: r.rail.icon, Selected: r.rail.filled}
+		if n := a.downloadJobs(); r.id == routeDownloads && n > 0 {
+			item.Badge = strconv.Itoa(min(n, 99))
+		}
 		if r.rail.action != "" && a.keyboard.hints {
 			item.Hint = a.hintParts(r.rail.action)
 		}
@@ -386,6 +402,14 @@ func (a *app) topBar(c *ui.Context) {
 		var bar, field ui.Element
 		a.hinted(c, func() { bar, field = a.searchBar(c) }, keymap.Search).Width(520).Shrink(1).MinWidth(0)
 		a.searchSuggestions(c, bar, field)
+		if r.refreshable() {
+			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconRefresh, Label: "Reload this page", Loading: a.pageState().loading, Key: "refresh"}).Clicked() {
+				a.reloadPage()
+			}
+		} else {
+			// The search bar must not move between pages.
+			ui.Box(c).Width(32).Shrink(0)
+		}
 		a.accountButton(c)
 	})
 }
