@@ -90,7 +90,7 @@ func (a *app) ensureUpNext() {
 		}
 		a.clearQueueSelection()
 		a.queue.appendGenerated(a.visibleItems(result.Items))
-		a.warmNext()
+		a.warmUpcoming()
 		if !u.waiting {
 			return
 		}

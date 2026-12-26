@@ -47,6 +47,9 @@ func Sources() []Source {
 	if helium, ok := heliumSource(); ok {
 		sources = append(sources, helium)
 	}
+	if search, ok := searchSource(); ok {
+		sources = append(sources, search)
+	}
 	return sources
 }
 

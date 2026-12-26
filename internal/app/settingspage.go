@@ -1028,6 +1028,7 @@ func (a *app) chooseAudioCacheDirectory() {
 			a.settings.CacheDirectory = ""
 		}
 		a.cacheDirectoryText, a.cacheDirError = c.root, ""
+		a.warmUpcoming()
 		a.saveSettings()
 	})
 }

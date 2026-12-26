@@ -117,6 +117,36 @@ func (q *queue) nextEligible(autoPlay bool, repeat repeatMode, skipDisliked bool
 	return 0, false
 }
 
+// upcoming returns up to n items that will play next from the queue, in
+// order, following Play Next, repeat and the disliked filter. A song is
+// listed once, so a one-song repeat queue does not repeat the same song.
+func (q queue) upcoming(n int, autoPlay bool, repeat repeatMode, skipDisliked bool) []youtube.MusicItem {
+	if n <= 0 {
+		return nil
+	}
+	next := q
+	out := make([]youtube.MusicItem, 0, n)
+	seen := make(map[string]struct{}, n)
+	// A repeat cycle can revisit a song; list each one once and stop after
+	// one pass through the queue plus the requested songs.
+	for steps, limit := 0, len(q.items)+n; len(out) < n && steps < limit; steps++ {
+		index, ok := next.nextEligible(autoPlay, repeat, skipDisliked)
+		if !ok {
+			break
+		}
+		item := next.moveTo(index)
+		if item.VideoID == "" {
+			break
+		}
+		if _, duplicate := seen[item.VideoID]; duplicate {
+			continue
+		}
+		seen[item.VideoID] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
 func (q *queue) moveTo(index int) youtube.MusicItem {
 	q.index = index
 	q.recStart = q.firstGeneratedFrom(q.index + 1)

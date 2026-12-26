@@ -35,6 +35,7 @@ func (a *app) systemMediaControls() systemmedia.Controls {
 		SetLoop: func(loop systemmedia.Loop) {
 			a.update(func() {
 				a.repeat = repeatFromLoop(loop)
+				a.warmUpcoming()
 				a.syncSystemMedia()
 			})
 		},

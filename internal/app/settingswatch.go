@@ -15,8 +15,8 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 )
 
 const settingsDebounce = 100 * time.Millisecond
@@ -221,6 +221,7 @@ func (a *app) applyReloadedSettings(previous settings.Settings) {
 		if cache := a.currentAudioCache(); cache != nil {
 			a.run(func() { cache.SetLimit(s.CacheSongs) })
 		}
+		a.warmUpcoming()
 	}
 	if s.ExcludeAIGenerated != previous.ExcludeAIGenerated {
 		a.applyAIFilterChange()

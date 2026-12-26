@@ -3,11 +3,14 @@ package app
 import (
 	"context"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/EchoMusicApp/Echo-Music/internal/addonstream"
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
 	"github.com/EchoMusicApp/Echo-Music/internal/extensions"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
@@ -100,6 +103,7 @@ type resolveStep struct {
 
 type resolvedAudio struct {
 	url          string
+	playURL      string // local buffered address the player reads; empty means url
 	codec        string // shown on the player when "Show codec on player" is on
 	addon        string // add-on that served the stream, for the playback details
 	addonFormat  string
@@ -112,6 +116,14 @@ type resolvedAudio struct {
 	playErr      error
 	loudness     youtube.Loudness
 	loudnessOK   bool
+}
+
+// playbackURL is the address the player reads for this stream.
+func (r resolvedAudio) playbackURL() string {
+	if r.playURL != "" {
+		return r.playURL
+	}
+	return r.url
 }
 
 func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed bool) {
@@ -130,9 +142,12 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 		if err := a.player.SetSpeed(ctx, speed); err != nil {
 			return resolvedAudio{}, err
 		}
+		_, cached := cache.Get(item.VideoID)
 		var fresh youtube.Loudness
 		var freshOK bool
-		if loudnessClient != nil {
+		// A cached song plays without the network, so do not hold its start
+		// up waiting for loudness data that cannot arrive while offline.
+		if local == "" && !cached && loudnessClient != nil {
 			wait, cancel := context.WithTimeout(ctx, loudnessWait)
 			value, err := loudnessClient.Loudness(wait, item.VideoID)
 			cancel()
@@ -152,7 +167,8 @@ func (a *app) streamAudio(item youtube.MusicItem, startAt time.Duration, changed
 		if accountProgress && item.IsEpisode() {
 			startAt = max(startAt, episodeProgressPosition(item, found.total))
 		}
-		found.playErr = a.player.PlayAtContext(ctx, found.url, startAt, false)
+		found.playURL = bufferedPlaybackURL(item, found)
+		found.playErr = a.player.PlayAtContext(ctx, found.playbackURL(), startAt, false)
 		return found, nil
 	}, func(found resolvedAudio, err error) {
 		if found.loudnessOK {
@@ -193,9 +209,9 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 	}
 	a.recordPlayingSource(item, found)
 	if !found.fromCache {
-		cache.Add(item.VideoID, cacheSource(found.url))
+		cache.Add(item.VideoID, cacheSource(found.playbackURL()))
 	}
-	a.warmNext()
+	a.warmUpcoming()
 }
 
 // recordPlayingSource keeps the stream the player is actually on, with the
@@ -204,7 +220,7 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 // naming the broken one.
 func (a *app) recordPlayingSource(item youtube.MusicItem, found resolvedAudio) {
 	a.playing = playingAudio{
-		videoID: item.VideoID, url: found.url, file: found.fromCache, codec: found.codec,
+		videoID: item.VideoID, url: found.url, playURL: found.playbackURL(), file: found.fromCache, codec: found.codec,
 		addon: found.addon, addonFormat: found.addonFormat, addonQuality: found.addonQuality,
 		origin: found.origin, stages: found.stages, resolvedIn: found.resolvedIn,
 	}
@@ -232,7 +248,7 @@ func (a *app) following() (int, youtube.MusicItem, bool) {
 
 func (a *app) syncPreload() {
 	_, next, ok := a.following()
-	if ok && a.settings.ExcludeAIGenerated && isMusicTrack(next) && a.aiDisclosure(next) != youtube.AINone {
+	if ok && a.excludesItem(next) {
 		ok = false
 	}
 	if held := a.player.Preloaded(); held != "" && (!ok || held != next.VideoID) {
@@ -261,7 +277,8 @@ func (a *app) syncPreload() {
 		if err != nil {
 			return preloadedAudio{}, err
 		}
-		return preloadedAudio{next.VideoID, found}, a.player.PreloadContext(ctx, next.VideoID, found.url)
+		found.playURL = bufferedPlaybackURL(next, found)
+		return preloadedAudio{next.VideoID, found}, a.player.PreloadContext(ctx, next.VideoID, found.playbackURL())
 	}, func(found preloadedAudio, err error) {
 		if err != nil {
 			log.Printf("playback: could not preload video_id=%s: %v", next.VideoID, err)
@@ -341,15 +358,19 @@ func (a *app) recoverStream(failure string) bool {
 	log.Printf("playback: stream broke off video_id=%s at=%s attempt=%d/%d: %s", item.VideoID, at.Round(time.Second), attempt, maxRecoveries, failure)
 	a.fetchLoudness(item, &a.loudnessLoad)
 	startTask(a, &a.stream, audio.ResolveTimeout+time.Duration(attempt)*recoveryBackoff, func(ctx context.Context) (resolvedAudio, error) {
-		if err := a.sleep(ctx, time.Duration(attempt)*recoveryBackoff); err != nil {
-			return resolvedAudio{}, err
+		_, cached := cache.Get(item.VideoID)
+		if !cached && local == "" {
+			if err := a.sleep(ctx, time.Duration(attempt)*recoveryBackoff); err != nil {
+				return resolvedAudio{}, err
+			}
+			a.streams.Forget(item.VideoID)
 		}
-		a.streams.Forget(item.VideoID)
 		found, err := findAudio(ctx, a.streams, item, local, cache, addons)
 		if err != nil || ctx.Err() != nil {
 			return found, err
 		}
-		found.playErr = a.player.PlayAtContext(ctx, found.url, at, paused)
+		found.playURL = bufferedPlaybackURL(item, found)
+		found.playErr = a.player.PlayAtContext(ctx, found.playbackURL(), at, paused)
 		return found, nil
 	}, func(found resolvedAudio, err error) {
 		if a.current.VideoID != item.VideoID {
@@ -472,41 +493,236 @@ func addonQualityLabel(stream extensions.Stream) string {
 	return stream.Quality
 }
 
-func (a *app) warmNext() {
-	_, next, ok := a.following()
-	if !ok {
-		return
+// warmAhead is how many songs after the current one are kept fully cached
+// so the queue keeps playing when the internet drops.
+const warmAhead = 3
+
+// upcomingWindow is the current song followed by the next n songs that
+// will play, in playback order.
+func (a *app) upcomingWindow(extra int) []youtube.MusicItem {
+	window := make([]youtube.MusicItem, 0, extra+1)
+	if a.current.VideoID != "" {
+		window = append(window, a.current)
 	}
-	if a.settings.ExcludeAIGenerated && isMusicTrack(next) && a.aiDisclosure(next) != youtube.AINone {
-		return
+	if extra <= 0 || a.repeat == repeatTrack || a.queue.len() == 0 {
+		return window
 	}
-	if next.VideoID == "" || next.VideoID == a.current.VideoID || a.isDownloaded(next.VideoID) {
-		return
+	candidates := a.queue.upcoming(a.queue.len(), a.settings.AutoPlay, a.repeat, a.settings.AutoSkipDisliked)
+	for _, item := range candidates {
+		if item.VideoID == "" || item.VideoID == a.current.VideoID || a.excludesItem(item) {
+			continue
+		}
+		duplicate := false
+		for _, kept := range window {
+			if kept.VideoID == item.VideoID {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		window = append(window, item)
+		if len(window) >= extra+1 {
+			break
+		}
 	}
+	return window
+}
+
+// warmUpcoming keeps the current song and the next three queue songs cached
+// so playback survives losing the internet. The current song is first in
+// line, then the upcoming songs in order.
+func (a *app) warmUpcoming() {
+	window := a.upcomingWindow(warmAhead)
 	cache := a.currentAudioCache()
-	if addons := a.extensionSource(); addons.usable(next) {
-		// Warm the add-on stream instead of YouTube's: fetching YouTube's
-		// audio into the song cache would compete with the add-on download,
-		// and the next song would then play that copy, not the lossless one.
-		a.run(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), addonBudget)
-			defer cancel()
-			addons.prefetch(ctx, next)
-		})
+	enabled := cache != nil && cache.Enabled()
+	ids := make([]string, len(window))
+	for i, item := range window {
+		ids[i] = item.VideoID
+	}
+	a.warmMu.Lock()
+	gen := a.warmSeq.Add(1)
+	if cache != nil {
+		if enabled {
+			cache.SetKeep(ids)
+		} else {
+			cache.SetKeep(nil)
+		}
+	}
+	a.warmMu.Unlock()
+	if len(window) == 0 {
 		return
 	}
+	if !enabled {
+		if addonStreamsStarted.Load() {
+			if proxy, err := addonStreams(); err == nil {
+				proxy.Warm(nil)
+			}
+		}
+		// With the cache off, still warm the start of the next add-on
+		// stream for a quick start, as before.
+		if len(window) > 1 {
+			if addons := a.extensionSource(); addons.usable(window[1]) {
+				next := window[1]
+				a.run(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), addonBudget)
+					defer cancel()
+					addons.prefetch(ctx, next)
+				})
+			}
+		}
+		return
+	}
+	playingURL := ""
+	if a.playing.videoID == a.current.VideoID {
+		playingURL = a.playing.playURL
+		if playingURL == "" {
+			playingURL = a.playing.url
+		}
+	}
+	currentID := a.current.VideoID
+	items := append([]youtube.MusicItem(nil), window...)
 	a.run(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), audio.ResolveTimeout)
-		defer cancel()
-		url, _, err := a.streams.Get(ctx, next.VideoID)
-		if err != nil {
-			log.Printf("playback: could not resolve next video_id=%s: %v", next.VideoID, err)
+		a.cacheUpcoming(context.Background(), cache, items, currentID, playingURL, gen)
+	})
+}
+
+type warmCandidate struct {
+	item        youtube.MusicItem
+	url         string
+	contentType string
+	addon       string
+}
+
+// cacheUpcoming downloads the window's songs into the cache, in order. A
+// newer window cancels this work through warmSeq. Remote songs go through the
+// local stream buffer, which retries stalled pieces and downloads them one at
+// a time after the song being played, so they neither stall the cache nor
+// compete with playback.
+func (a *app) cacheUpcoming(ctx context.Context, cache *audio.Cache, items []youtube.MusicItem, currentID, playingURL string, gen uint64) {
+	addons := a.extensionSource()
+	if len(items) > 1 && addons.usable(items[1]) && !cache.Has(items[1].VideoID) {
+		prefetchCtx, cancel := context.WithTimeout(ctx, addonBudget)
+		addons.prefetch(prefetchCtx, items[1])
+		cancel()
+	}
+	var candidates []warmCandidate
+	for _, item := range items {
+		if a.warmSeq.Load() != gen {
 			return
 		}
-		if cache.Warmable() {
-			cache.Add(next.VideoID, url)
+		if item.VideoID == "" || a.isDownloaded(item.VideoID) || cache.Has(item.VideoID) {
+			continue
 		}
-	})
+		if item.VideoID == currentID {
+			// Normally the current song is already being cached from the
+			// stream the player reads; use that same address if it is not.
+			if playingURL != "" {
+				a.warmMu.Lock()
+				if a.warmSeq.Load() == gen {
+					cache.Add(item.VideoID, cacheSource(playingURL))
+				}
+				a.warmMu.Unlock()
+			}
+			continue
+		}
+		candidate := warmCandidate{item: item}
+		if addons.usable(item) {
+			// Fetch the add-on's full stream, not a YouTube copy: the song
+			// would otherwise play at the wrong quality.
+			if stream, ok := addons.lookup(ctx, item); ok {
+				candidate.url = stream.URL
+				candidate.contentType = addonContentType(stream.Format)
+				candidate.addon = stream.Addon
+				candidates = append(candidates, candidate)
+				continue
+			}
+		}
+		url, _, err := a.streams.Get(ctx, item.VideoID)
+		if err != nil {
+			log.Printf("playback: could not resolve upcoming video_id=%s: %v", item.VideoID, err)
+			continue
+		}
+		candidate.url = url
+		candidate.contentType = streamContentType(url)
+		candidates = append(candidates, candidate)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	a.warmMu.Lock()
+	defer a.warmMu.Unlock()
+	if a.warmSeq.Load() != gen {
+		return
+	}
+	var locals map[string]string
+	if proxy, err := addonStreams(); err == nil {
+		songs := make([]addonstream.WarmSong, 0, len(candidates))
+		for _, candidate := range candidates {
+			songs = append(songs, addonstream.WarmSong{
+				Key: candidate.item.VideoID, Remote: candidate.url, ContentType: candidate.contentType,
+			})
+		}
+		locals = proxy.Warm(songs)
+	}
+	for _, candidate := range candidates {
+		source := candidate.url
+		if local := locals[candidate.item.VideoID]; local != "" {
+			source = local
+		}
+		if candidate.addon != "" {
+			log.Printf("playback: caching upcoming video_id=%s from add-on %q", candidate.item.VideoID, candidate.addon)
+		}
+		cache.Add(candidate.item.VideoID, cacheSource(source))
+	}
+}
+
+// bufferedPlaybackURL returns the address the player should read for found.
+// Remote streams go through the local loopback buffer so ffmpeg keeps
+// playing from downloaded bytes when the internet drops.
+func bufferedPlaybackURL(item youtube.MusicItem, found resolvedAudio) string {
+	if found.fromCache || found.url == "" {
+		return found.url
+	}
+	parsed, err := url.Parse(found.url)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return found.url
+	}
+	if host := strings.ToLower(parsed.Hostname()); host == "localhost" {
+		return found.url
+	}
+	if ip := net.ParseIP(parsed.Hostname()); ip != nil && ip.IsLoopback() {
+		return found.url
+	}
+	proxy, err := addonStreams()
+	if err != nil {
+		log.Printf("playback: streaming directly video_id=%s: %v", item.VideoID, err)
+		return found.url
+	}
+	local, err := proxy.Open(item.VideoID, found.url, streamContentType(found.url))
+	if err != nil {
+		log.Printf("playback: streaming directly video_id=%s: %v", item.VideoID, err)
+		return found.url
+	}
+	return local
+}
+
+// streamContentType is the audio MIME type for a YouTube stream address.
+func streamContentType(stream string) string {
+	parsed, err := url.Parse(stream)
+	if err != nil {
+		return ""
+	}
+	switch mime := strings.ToLower(parsed.Query().Get("mime")); {
+	case strings.Contains(mime, "webm"):
+		return "audio/webm"
+	case strings.Contains(mime, "mp4"):
+		return "audio/mp4"
+	case strings.Contains(mime, "ogg"):
+		return "audio/ogg"
+	}
+	return ""
 }
 
 func (a *app) offerPremium() {
