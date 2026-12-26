@@ -15,7 +15,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/proc"
 )
 
-var ErrNoBrowser = errors.New("no Chrome, Edge, Brave, Helium, Vivaldi, Chromium, Firefox or Zen browser was found")
+var ErrNoBrowser = errors.New("no Chrome, Edge, Brave, Helium, Vivaldi, Chromium, Firefox, Zen or Search browser was found")
 
 var ErrNeedsHostAccess = errors.New("the Flatpak may not start programs outside its sandbox")
 
@@ -52,6 +52,7 @@ type WindowOptions struct {
 	profileRoot string
 	read        profileReader
 	retry       firefoxRetry
+	searchStore string
 }
 
 func SignInWindow(ctx context.Context, options WindowOptions) (string, error) {
@@ -87,6 +88,9 @@ func SignInWindow(ctx context.Context, options WindowOptions) (string, error) {
 			return "", errFirefoxNeedsYtDlp
 		}
 		read = firefoxProfileCookie
+	}
+	if b.family == searchFamily {
+		return searchWindowSignIn(ctx, options)
 	}
 	profile, err := b.privateProfile()
 	if err != nil {

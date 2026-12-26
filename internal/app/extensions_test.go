@@ -202,7 +202,7 @@ func TestTheNextSongIsWarmedFromTheAddonNotYouTube(t *testing.T) {
 	a.queue.items = []youtube.MusicItem{{VideoID: "now", Title: "Now", Artists: "Someone"}, next}
 	a.queue.index = 0
 	a.current = a.queue.items[0]
-	a.warmNext()
+	a.warmUpcoming()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		addonLookups.Lock()
