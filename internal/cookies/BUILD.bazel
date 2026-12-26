@@ -7,7 +7,6 @@ go_library(
         "chromium.go",
         "devtools.go",
         "discover.go",
-        "search.go",
         "store.go",
         "websocket.go",
         "window.go",
@@ -25,7 +24,6 @@ go_test(
     name = "cookies_test",
     srcs = [
         "cookies_test.go",
-        "search_test.go",
         "window_test.go",
     ],
     embed = [":cookies"],

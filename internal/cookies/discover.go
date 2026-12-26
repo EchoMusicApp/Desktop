@@ -18,7 +18,6 @@ type browserFamily uint8
 const (
 	chromiumFamily browserFamily = iota
 	firefoxFamily
-	searchFamily
 )
 
 type profileReader func(ctx context.Context, profile string) (string, error)
@@ -121,9 +120,6 @@ func preferring(all []candidate, desktopID, kind string) []candidate {
 
 func browserKind(id string) string {
 	id = strings.ToLower(id)
-	if id == searchBundleID {
-		return "search"
-	}
 	for _, kind := range []struct{ kind, mark string }{
 		{"chromium", "chromium"},
 		{"chrome", "chrome"},
@@ -250,15 +246,14 @@ func macHTTPSHandler(prefs []byte) string {
 }
 
 type browserSpec struct {
-	kind        string
-	family      browserFamily
-	commands    []string
-	flatpakID   string
-	snapName    string
-	macApp      string
-	macExec     string
-	macBundleID string
-	winPaths    []string
+	kind      string
+	family    browserFamily
+	commands  []string
+	flatpakID string
+	snapName  string
+	macApp    string
+	macExec   string
+	winPaths  []string
 }
 
 func browserTable() []browserSpec {
@@ -313,12 +308,6 @@ func browserTable() []browserSpec {
 				filepath.Join("imput", "Helium", "Application", "chrome.exe"),
 				filepath.Join("Helium", "Application", "chrome.exe"),
 			},
-		},
-		{
-			kind:        "search",
-			family:      searchFamily,
-			macApp:      "Search",
-			macBundleID: searchBundleID,
 		},
 		{
 			kind:      "firefox",
@@ -450,10 +439,9 @@ func darwinCandidates(table []browserSpec) []candidate {
 		}
 		for _, root := range roots {
 			out = append(out, candidate{
-				kind:      spec.kind,
-				family:    spec.family,
-				path:      filepath.Join(root, spec.macApp+".app", "Contents", "MacOS", binary),
-				desktopID: strings.ToLower(spec.macBundleID),
+				kind:   spec.kind,
+				family: spec.family,
+				path:   filepath.Join(root, spec.macApp+".app", "Contents", "MacOS", binary),
 			})
 		}
 	}
