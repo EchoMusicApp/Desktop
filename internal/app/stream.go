@@ -708,17 +708,24 @@ func bufferedPlaybackURL(item youtube.MusicItem, found resolvedAudio) string {
 	return local
 }
 
-// streamContentType is the audio MIME type for a YouTube stream address.
+// streamContentType is the MIME type for a YouTube stream address.
 func streamContentType(stream string) string {
 	parsed, err := url.Parse(stream)
 	if err != nil {
 		return ""
 	}
-	switch mime := strings.ToLower(parsed.Query().Get("mime")); {
+	mime := strings.ToLower(parsed.Query().Get("mime"))
+	switch {
+	case strings.Contains(mime, "webm") && strings.Contains(mime, "video"):
+		return "video/webm"
 	case strings.Contains(mime, "webm"):
 		return "audio/webm"
+	case strings.Contains(mime, "mp4") && strings.Contains(mime, "video"):
+		return "video/mp4"
 	case strings.Contains(mime, "mp4"):
 		return "audio/mp4"
+	case strings.Contains(mime, "ogg") && strings.Contains(mime, "video"):
+		return "video/ogg"
 	case strings.Contains(mime, "ogg"):
 		return "audio/ogg"
 	}
