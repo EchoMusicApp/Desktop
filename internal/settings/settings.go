@@ -442,6 +442,7 @@ const (
 	QualityMedium   AudioQuality = "medium"
 	QualityHigh     AudioQuality = "high"
 	QualityLossless AudioQuality = "lossless"
+	QualityVideo    AudioQuality = "video"
 	QualityOpus     AudioQuality = "opus"
 )
 
@@ -508,8 +509,12 @@ func (q AudioQuality) YTDLPFormat() string {
 		return "bestaudio[abr<=64]/worstaudio"
 	case QualityMedium:
 		return "bestaudio[abr<=160]/bestaudio"
-	case QualityOpus:
-		return "bestaudio[acodec=opus][abr<=160]/bestaudio[acodec=opus]/bestaudio"
+	case QualityHigh:
+		return "bestvideo[height<=720]+bestaudio[channel_count==2]/bestvideo[height<=720]/worstaudio"
+	case QualityLossless:
+		return "bestaudio[acodec=flac]/bestaudio[ext=flac]/bestaudio"
+	case QualityVideo:
+		return "bestvideo[height<=1080]+bestaudio[channel_count==2]/bestvideo[height<=1080]/worstaudio"
 	}
 	return "bestaudio"
 }

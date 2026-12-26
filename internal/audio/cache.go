@@ -53,11 +53,13 @@ type Cache struct {
 	dir     string
 	limit   int
 	files   map[string]cachedFile
+	keep    map[string]struct{} // hashed keys of songs pinned for the upcoming queue
 	queue   []pendingDownload
 	pending map[string]struct{}
 	running bool
 	closed  bool
 	cancel  context.CancelFunc
+	current string // video ID being downloaded
 	worker  sync.WaitGroup
 	fetch   func(ctx context.Context, streamURL, dir string) (string, error)
 }
@@ -118,13 +120,73 @@ func (c *Cache) SetLimit(limit int) {
 	c.removeFiles(evicted)
 }
 
-func (c *Cache) Warmable() bool {
+// Enabled reports whether the cache is on. A limit of zero turns it off.
+func (c *Cache) Enabled() bool {
 	if c == nil {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return !c.closed && c.limit > 1
+	return !c.closed && c.limit > 0
+}
+
+// Has reports whether videoID is already cached or waiting to be downloaded.
+func (c *Cache) Has(videoID string) bool {
+	if c == nil || videoID == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, cached := c.files[audioCacheKey(videoID)]; cached {
+		return true
+	}
+	_, queued := c.pending[videoID]
+	return queued
+}
+
+// SetKeep pins the songs of the current playback window: they are evicted
+// only after they leave the window, and the cache keeps at least as many
+// songs as there are pinned ones even when the limit is smaller. Queued
+// downloads that are no longer needed are dropped, and one that is running
+// is cancelled.
+func (c *Cache) SetKeep(videoIDs []string) {
+	if c == nil {
+		return
+	}
+	keep := make(map[string]struct{}, len(videoIDs))
+	for _, id := range videoIDs {
+		if id != "" {
+			keep[audioCacheKey(id)] = struct{}{}
+		}
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.keep = keep
+	if len(c.queue) > 0 {
+		queued := c.queue[:0]
+		for _, download := range c.queue {
+			if _, ok := keep[audioCacheKey(download.videoID)]; ok {
+				queued = append(queued, download)
+			} else {
+				delete(c.pending, download.videoID)
+			}
+		}
+		for i := len(queued); i < len(c.queue); i++ {
+			c.queue[i] = pendingDownload{}
+		}
+		c.queue = queued
+	}
+	if c.current != "" && c.cancel != nil {
+		if _, ok := keep[audioCacheKey(c.current)]; !ok {
+			c.cancel()
+		}
+	}
+	evicted := c.trimLocked("")
+	c.mu.Unlock()
+	c.removeFiles(evicted)
 }
 
 func (c *Cache) Get(videoID string) (string, bool) {
@@ -211,6 +273,7 @@ func (c *Cache) drain() {
 			ctx, cancel = context.WithTimeout(context.Background(), 30*time.Minute)
 			c.cancel = cancel
 		}
+		c.current = download.videoID
 		c.mu.Unlock()
 
 		if limit > 0 {
@@ -237,6 +300,7 @@ func (c *Cache) drain() {
 		}
 
 		c.mu.Lock()
+		c.current = ""
 		delete(c.pending, download.videoID)
 		c.mu.Unlock()
 	}
@@ -274,14 +338,29 @@ func (c *Cache) findLocked(videoID string) (cachedFile, bool) {
 	return file, cached
 }
 
+func (c *Cache) capacityLocked() int {
+	if c.limit == 0 {
+		return 0
+	}
+	return max(c.limit, len(c.keep))
+}
+
+func (c *Cache) pinnedLocked(key string) bool {
+	if c.limit == 0 {
+		return false
+	}
+	_, pinned := c.keep[key]
+	return pinned
+}
+
 func (c *Cache) trimLocked(keep string) []string {
-	excess := len(c.files) - c.limit
+	excess := len(c.files) - c.capacityLocked()
 	if excess <= 0 {
 		return nil
 	}
 	candidates := make([]cachedFile, 0, len(c.files))
 	for _, file := range c.files {
-		if file.key != keep {
+		if file.key != keep && !c.pinnedLocked(file.key) {
 			candidates = append(candidates, file)
 		}
 	}

@@ -135,6 +135,7 @@ go_test(
         "lyrics_test.go",
         "mcp_test.go",
         "miniplayer_test.go",
+        "offline_test.go",
         "playback_integration_test.go",
         "playbackstate_test.go",
         "playeraudio_test.go",
