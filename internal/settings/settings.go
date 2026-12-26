@@ -510,6 +510,8 @@ func (q AudioQuality) YTDLPFormat() string {
 		return "bestaudio[abr<=160]/bestaudio"
 	case QualityOpus:
 		return "bestaudio[acodec=opus][abr<=160]/bestaudio[acodec=opus]/bestaudio"
+	case QualityLossless:
+		return "bestaudio[acodec=flac]/bestaudio[ext=flac]/bestaudio"
 	}
 	return "bestaudio"
 }
