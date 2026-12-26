@@ -29,6 +29,7 @@ func (a *app) syncLANSync() {
 		return
 	}
 	mgr := lansync.NewManager(a.settings.DeviceID, a.settings.DeviceName, "desktop", &appLANHandler{a: a})
+	mgr.SetPairAuth(a.settings.PairToken, a.settings.PairedPeerID)
 	if a.settings.DeviceID == "" {
 		a.settings.DeviceID = mgr.DeviceID()
 		a.saveSettings()

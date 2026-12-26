@@ -56,6 +56,7 @@ Both **Settings → Echo Connect** views display **Sync Activity / Sync Details*
 
 - **Discovery**: mDNS `_echomusic._tcp.` (`internal/lansync/mdns.go` on Desktop, `NsdManager` in `LanSyncManager.kt` on Android).
 - **Local HTTP/1.1 JSON API** (`internal/lansync/server.go`):
+  - All endpoints except `POST /v1/pair/start` and `POST /v1/pair/verify` require `Authorization: Bearer <PairToken>` and `X-EchoMusic-Peer-ID: <senderDeviceId>` matching the paired peer. The token is exchanged in the `POST /v1/pair/verify` response and persisted by both devices. Companion Android builds must send these headers on every non-pairing request.
   - `GET /v1/state` — current playback state, queue, position, and episodes.
   - `POST /v1/control` — remote `play`, `pause`, `toggle`, `next`, `previous`, `seek`, `volume`, `shuffle`, `repeat`, `play_index`.
   - `POST /v1/handoff` — transfer queue, index, exact `positionMs`, and episodes.
