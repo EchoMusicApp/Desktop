@@ -290,10 +290,16 @@ func (a *app) enqueue(item youtube.MusicItem, playNext bool) int {
 		a.notice = "Skipped " + item.Title + ": YouTube marks it as made with AI"
 		return -1
 	}
-	if a.current.VideoID == "" || a.queue.len() == 0 {
-		a.playFrom(item, nil, 0, youtube.UpNextOptions{}, "Queue")
-		a.notice = "Playing " + item.Title
-		return a.queue.index
+	if a.current.VideoID == "" {
+		index := a.queue.insert(item, playNext, a.settings.AutoPlay)
+		a.clearQueueSelection()
+		a.rememberQueued(item.VideoID)
+		a.learnCredits(item)
+		a.startLocal(item)
+		a.syncPreload()
+		a.warmUpcoming()
+		a.syncSystemMedia()
+		return index
 	}
 	index := a.queue.insert(item, playNext, a.settings.AutoPlay)
 	a.clearQueueSelection()
