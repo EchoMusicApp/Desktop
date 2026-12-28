@@ -89,6 +89,13 @@ func (a *app) playFromWithContinuation(item youtube.MusicItem, tracks []youtube.
 	if item.VideoID == "" {
 		return
 	}
+	if options.PlaylistID != "" {
+		a.currentPlaylistID = options.PlaylistID
+		a.currentPlaylistTitle = source
+	} else {
+		a.currentPlaylistID = ""
+		a.currentPlaylistTitle = ""
+	}
 	if peer, ok := a.activeLANPeer(); ok && time.Now().After(a.lanSuppressUntil) {
 		items := tracks
 		if len(items) == 0 {

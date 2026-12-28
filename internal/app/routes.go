@@ -25,6 +25,7 @@ const (
 	routeSearch
 	routeSettings
 	routeStats
+	routeHistory
 	routeAlbum
 	routePlaylist
 	routeArtist
@@ -118,6 +119,11 @@ func appRoutes() []route {
 		{
 			id: routeStats, pattern: "/stats", title: "Stats", heading: heading("Listening stats"), nav: routeSettings, appOwned: true,
 			view: (*app).statsPage, open: (*app).loadHistory,
+		},
+		{
+			id: routeHistory, pattern: "/history", title: "History", heading: heading("Listening history"), nav: routeHistory, appOwned: true,
+			view: (*app).historyPage, open: (*app).loadHistory,
+			rail: &railEntry{label: "History", action: keymap.History, icon: m3.IconHistory, filled: m3.IconHistory},
 		},
 		{
 			id: routeAlbum, empty: emptyMessage{"This album is empty", "YouTube Music returned no songs for it."}, pattern: "/album/{id}", title: "Album", target: youtube.TargetAlbum,

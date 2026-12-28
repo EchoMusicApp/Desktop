@@ -167,6 +167,10 @@ type app struct {
 	statsRangeDays      int
 	stats               statsMemo
 
+	currentPlaylistID   string
+	currentPlaylistTitle string
+	pinnedPlaylists     map[string]bool
+
 	downloads downloads
 
 	audioCacheMu       sync.RWMutex
@@ -224,6 +228,7 @@ func newApp() *app {
 		statsRangeDays: 14,
 		swipeMods:      ui.Shift,
 		keyboard:       keyboardState{hintDelay: hintDelay},
+		pinnedPlaylists: make(map[string]bool),
 	}
 	a.notifications = mygo.NotificationsSupported
 	a.scrobble = newScrobbler()
