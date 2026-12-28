@@ -36,32 +36,46 @@ func TestHistoryRecordsPlaylistContext(t *testing.T) {
 	}
 }
 
-func TestHistoryPlaylistContextClearedAfterRecord(t *testing.T) {
+func TestHistoryPlaylistContextPersistsForQueue(t *testing.T) {
 	a := newTestApp(t)
 	a.historyPath = filepath.Join(t.TempDir(), "history.json")
 	t.Cleanup(a.historyWriter.Wait)
 	a.loadHistory()
 
-	// First play has playlist context.
+	// First play from a playlist sets the context.
 	a.currentPlaylistID = "PL1"
 	a.currentPlaylistTitle = "Playlist One"
 	a.recordHistory(youtube.MusicItem{VideoID: "vid-1", Title: "Song One"})
 
-	if a.currentPlaylistID != "" {
-		t.Errorf("currentPlaylistID = %q after record, want empty", a.currentPlaylistID)
+	// The context should persist so subsequent queue songs keep attribution.
+	if a.currentPlaylistID != "PL1" {
+		t.Errorf("currentPlaylistID = %q, want %q (context should persist)", a.currentPlaylistID, "PL1")
 	}
-	if a.currentPlaylistTitle != "" {
-		t.Errorf("currentPlaylistTitle = %q after record, want empty", a.currentPlaylistTitle)
+	if a.currentPlaylistTitle != "Playlist One" {
+		t.Errorf("currentPlaylistTitle = %q, want %q", a.currentPlaylistTitle, "Playlist One")
 	}
 
-	// Second play without playlist context should not inherit the old one.
+	// Second queue song records with the same playlist context.
 	a.recordHistory(youtube.MusicItem{VideoID: "vid-2", Title: "Song Two"})
 	if len(a.history) != 2 {
 		t.Fatalf("expected 2 history entries, got %d", len(a.history))
 	}
 	e := a.history[1]
+	if e.PlaylistID != "PL1" {
+		t.Errorf("PlaylistID = %q for second play, want PL1", e.PlaylistID)
+	}
+	if e.PlaylistTitle != "Playlist One" {
+		t.Errorf("PlaylistTitle = %q for second play, want Playlist One", e.PlaylistTitle)
+	}
+
+	// A new standalone play clears the context via playFromWithContinuation,
+	// so subsequent plays have no playlist.
+	a.currentPlaylistID = ""
+	a.currentPlaylistTitle = ""
+	a.recordHistory(youtube.MusicItem{VideoID: "vid-3", Title: "Song Three"})
+	e = a.history[2]
 	if e.PlaylistID != "" {
-		t.Errorf("PlaylistID = %q for second play, want empty", e.PlaylistID)
+		t.Errorf("PlaylistID = %q for standalone play, want empty", e.PlaylistID)
 	}
 }
 
