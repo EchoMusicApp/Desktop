@@ -288,3 +288,50 @@ func TestPinnedPlaylistsPersistThroughSettingsLoad(t *testing.T) {
 		t.Error("PL-not-pinned should not be pinned")
 	}
 }
+
+func TestPlayFromPlaylistSetsPlaylistIDOnTracks(t *testing.T) {
+	a, _ := playbackApp(t)
+	tracks := tracks("song-a", "song-b", "song-c")
+	a.playFromWithContinuation(tracks[0], tracks, 0, youtube.UpNextOptions{PlaylistID: "PL1"}, "My Playlist", "")
+
+	for i, item := range a.queue.items {
+		if item.PlaylistID != "PL1" {
+			t.Errorf("track %d PlaylistID = %q, want %q", i, item.PlaylistID, "PL1")
+		}
+	}
+	if a.currentPlaylistID != "PL1" {
+		t.Errorf("currentPlaylistID = %q, want %q", a.currentPlaylistID, "PL1")
+	}
+	if a.currentPlaylistTitle != "My Playlist" {
+		t.Errorf("currentPlaylistTitle = %q, want %q", a.currentPlaylistTitle, "My Playlist")
+	}
+}
+
+func TestAdvanceIntoRecommendationsClearsPlaylistContext(t *testing.T) {
+	a, _ := playbackApp(t)
+	a.settings.AutoPlay = true
+	a.settings.AutoSkipDisliked = false
+
+	// Play from a playlist to set context.
+	playlistTracks := tracks("song-a", "song-b", "song-c")
+	a.playFromWithContinuation(playlistTracks[0], playlistTracks, 0, youtube.UpNextOptions{PlaylistID: "PL1"}, "My Playlist", "")
+
+	// Add recommendation items to the queue.
+	recTracks := tracks("rec-1", "rec-2")
+	a.queue.items = append(a.queue.items, recTracks...)
+	a.queue.recStart = len(playlistTracks)
+
+	// Set index to the last playlist song so nextEligible returns the first recommendation.
+	a.queue.index = len(playlistTracks) - 1
+
+	// Advance - should clear playlist context at the boundary.
+	a.advanceLocal()
+
+	// Playlist context should be cleared when crossing into recommendations.
+	if a.currentPlaylistID != "" {
+		t.Errorf("currentPlaylistID = %q after advancing to recommendation, want empty", a.currentPlaylistID)
+	}
+	if a.currentPlaylistTitle != "" {
+		t.Errorf("currentPlaylistTitle = %q after advancing to recommendation, want empty", a.currentPlaylistTitle)
+	}
+}

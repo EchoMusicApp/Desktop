@@ -92,6 +92,11 @@ func (a *app) playFromWithContinuation(item youtube.MusicItem, tracks []youtube.
 	if options.PlaylistID != "" {
 		a.currentPlaylistID = options.PlaylistID
 		a.currentPlaylistTitle = source
+		for i := range tracks {
+			if tracks[i].PlaylistID == "" {
+				tracks[i].PlaylistID = options.PlaylistID
+			}
+		}
 	} else {
 		a.currentPlaylistID = ""
 		a.currentPlaylistTitle = ""
@@ -501,6 +506,12 @@ func (a *app) advance() {
 
 func (a *app) advanceLocal() {
 	if next, ok := a.queue.nextEligible(a.settings.AutoPlay, a.repeat, a.settings.AutoSkipDisliked); ok {
+		// Clear playlist context when crossing into auto-played recommendations
+		// so they don't inherit the playlist that just ended.
+		if a.queue.hasRecommendations() && next >= a.queue.recStart {
+			a.currentPlaylistID = ""
+			a.currentPlaylistTitle = ""
+		}
 		a.startNext(a.queue.moveTo(next))
 		return
 	}
