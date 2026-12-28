@@ -170,7 +170,7 @@ func (a *app) playPlaylistGroup(g *playlistGroup) {
 func (a *app) historyRow(c *ui.Context, e history.Entry) {
 	sc := m3.Of(c).Scheme
 	playedAt := relativeTime(e.PlayedAt)
-	item := youtube.MusicItem{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist, PlaylistID: e.PlaylistID, Kind: youtube.ItemKind(e.Kind)}
+	item := youtube.MusicItem{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist, Kind: youtube.ItemKind(e.Kind)}
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(10, 4).Children(func() {
 		ui.Icon(c, m3.IconHistory).FontSize(16).TextColor(sc.OnSurfaceVariant).Shrink(0)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {

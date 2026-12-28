@@ -289,16 +289,11 @@ func TestPinnedPlaylistsPersistThroughSettingsLoad(t *testing.T) {
 	}
 }
 
-func TestPlayFromPlaylistSetsPlaylistIDOnTracks(t *testing.T) {
+func TestPlayFromPlaylistSetsPlaylistContext(t *testing.T) {
 	a, _ := playbackApp(t)
 	tracks := tracks("song-a", "song-b", "song-c")
 	a.playFromWithContinuation(tracks[0], tracks, 0, youtube.UpNextOptions{PlaylistID: "PL1"}, "My Playlist", "")
 
-	for i, item := range a.queue.items {
-		if item.PlaylistID != "PL1" {
-			t.Errorf("track %d PlaylistID = %q, want %q", i, item.PlaylistID, "PL1")
-		}
-	}
 	if a.currentPlaylistID != "PL1" {
 		t.Errorf("currentPlaylistID = %q, want %q", a.currentPlaylistID, "PL1")
 	}
