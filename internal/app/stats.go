@@ -26,6 +26,8 @@ func (a *app) recordHistory(item youtube.MusicItem) {
 		PlayedAt:      time.Now(),
 	})
 	a.saveHistory()
+	a.currentPlaylistID = ""
+	a.currentPlaylistTitle = ""
 }
 
 func (a *app) loadHistory() {

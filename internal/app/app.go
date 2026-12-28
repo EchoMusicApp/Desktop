@@ -230,6 +230,9 @@ func newApp() *app {
 		keyboard:       keyboardState{hintDelay: hintDelay},
 		pinnedPlaylists: make(map[string]bool),
 	}
+	for _, id := range a.settings.PinnedPlaylists {
+		a.pinnedPlaylists[id] = true
+	}
 	a.notifications = mygo.NotificationsSupported
 	a.scrobble = newScrobbler()
 	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), &a.audioAuth, &a.traces)), a.settings.Volume)

@@ -185,6 +185,8 @@ func (a *app) audioStarted(item youtube.MusicItem, found resolvedAudio, position
 	a.aiRefills = 0
 	if changed {
 		a.recordHistory(item)
+		a.currentPlaylistID = ""
+		a.currentPlaylistTitle = ""
 	}
 	if item.IsEpisode() {
 		a.beginEpisodeProgress(item, position, found.total)

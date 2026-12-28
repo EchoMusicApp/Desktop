@@ -86,6 +86,7 @@ type Settings struct {
 	AudioQuality       AudioQuality      `json:"audioQuality,omitempty"`
 	LoudnessPreset     LoudnessPreset    `json:"loudnessPreset,omitempty"`
 	ShowCodec          bool              `json:"showCodecOnPlayer,omitempty"`
+	PinnedPlaylists    []string          `json:"pinnedPlaylists,omitempty"`
 }
 
 type TrayMark string

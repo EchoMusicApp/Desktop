@@ -17,6 +17,7 @@ type playlistGroup struct {
 	title       string
 	entries     []history.Entry
 	lastPlayed  time.Time
+	pinned      bool
 }
 
 func (a *app) historyPage(c *ui.Context) {
@@ -47,12 +48,16 @@ func (a *app) historyPage(c *ui.Context) {
 			singles = append(singles, e)
 		}
 	}
-	// Sort groups by last played (most recent first).
+	// Sort groups: pinned first, then by last played (most recent first).
 	var groupList []*playlistGroup
 	for _, g := range groups {
+		g.pinned = a.pinnedPlaylists != nil && a.pinnedPlaylists[g.id]
 		groupList = append(groupList, g)
 	}
 	sort.Slice(groupList, func(i, j int) bool {
+		if groupList[i].pinned != groupList[j].pinned {
+			return groupList[i].pinned // pinned first
+		}
 		return groupList[i].lastPlayed.After(groupList[j].lastPlayed)
 	})
 	// Sort singles by played at (most recent first).
@@ -79,9 +84,8 @@ func (a *app) historyPage(c *ui.Context) {
 				// Recent singles section.
 				if len(singles) > 0 {
 					m3.EmphasizedText(c, m3.TitleMedium, "Recent plays").TextColor(sc.OnSurfaceVariant).MinWidth(0).Shrink(1).Margin(8, 0, 4, 0)
-					for i := len(singles) - 1; i >= 0; i-- {
-						e := singles[i]
-						a.historyRow(c, e, i == 0)
+					for _, e := range singles {
+						a.historyRow(c, e)
 					}
 				}
 			})
@@ -91,22 +95,33 @@ func (a *app) historyPage(c *ui.Context) {
 
 func (a *app) playlistHistoryRow(c *ui.Context, g *playlistGroup) {
 	sc := m3.Of(c).Scheme
-	pinned := a.pinnedPlaylists != nil && a.pinnedPlaylists[g.id]
 	title := g.title
 	if title == "" {
 		title = "Playlist " + g.id
 	}
 	playedAt := relativeTime(g.lastPlayed)
+
+	// Count unique tracks in this playlist group.
+	seen := make(map[string]bool)
+	uniqueSongs := 0
+	for _, e := range g.entries {
+		if e.VideoID != "" && !seen[e.VideoID] {
+			seen[e.VideoID] = true
+			uniqueSongs++
+		}
+	}
+
+	pinned := a.pinnedPlaylists[g.id]
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(10, 4).Children(func() {
 		ui.Icon(c, m3.IconLibrary).FontSize(20).TextColor(sc.Primary).Shrink(0)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			m3.EmphasizedText(c, m3.BodyMedium, title).SingleLine().TextColor(sc.OnSurface)
-			m3.Text(c, m3.BodySmall, fmt.Sprintf("%d songs • %s", len(g.entries), playedAt)).SingleLine().TextColor(sc.OnSurfaceVariant)
+			m3.Text(c, m3.BodySmall, fmt.Sprintf("%d songs • %s", uniqueSongs, playedAt)).SingleLine().TextColor(sc.OnSurfaceVariant)
 		})
 		if pinned {
 			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconFavorite, Label: "Unpin " + title, Size: m3.ExtraSmall32, Key: "history-unpin-" + g.id}).Clicked() {
 				delete(a.pinnedPlaylists, g.id)
-				a.saveSettings()
+				a.savePinnedPlaylists()
 			}
 		} else {
 			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconFavoriteBorder, Label: "Pin " + title, Size: m3.ExtraSmall32, Key: "history-pin-" + g.id}).Clicked() {
@@ -114,7 +129,7 @@ func (a *app) playlistHistoryRow(c *ui.Context, g *playlistGroup) {
 					a.pinnedPlaylists = make(map[string]bool)
 				}
 				a.pinnedPlaylists[g.id] = true
-				a.saveSettings()
+				a.savePinnedPlaylists()
 			}
 		}
 		if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconPlay, Label: "Play " + title, Size: m3.ExtraSmall32, Key: "history-play-playlist-" + g.id}).Clicked() {
@@ -122,6 +137,15 @@ func (a *app) playlistHistoryRow(c *ui.Context, g *playlistGroup) {
 		}
 	})
 	ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.12))
+}
+
+func (a *app) savePinnedPlaylists() {
+	ids := make([]string, 0, len(a.pinnedPlaylists))
+	for id := range a.pinnedPlaylists {
+		ids = append(ids, id)
+	}
+	a.settings.PinnedPlaylists = ids
+	a.saveSettings()
 }
 
 func (a *app) playPlaylistGroup(g *playlistGroup) {
@@ -139,10 +163,11 @@ func (a *app) playPlaylistGroup(g *playlistGroup) {
 	if len(tracks) == 0 {
 		return
 	}
-	a.play(tracks[0], tracks)
+	// Play with playlist context so replays are attributed to the same source.
+	a.playFrom(tracks[0], tracks, 0, youtube.UpNextOptions{PlaylistID: g.id}, g.title)
 }
 
-func (a *app) historyRow(c *ui.Context, e history.Entry, first bool) {
+func (a *app) historyRow(c *ui.Context, e history.Entry) {
 	sc := m3.Of(c).Scheme
 	playedAt := relativeTime(e.PlayedAt)
 	item := youtube.MusicItem{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist}
@@ -156,13 +181,11 @@ func (a *app) historyRow(c *ui.Context, e history.Entry, first bool) {
 				m3.Text(c, m3.BodySmall, playedAt).SingleLine().TextColor(sc.OnSurfaceVariant)
 			}
 		})
-		if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconPlay, Label: "Play " + e.Title, Size: m3.ExtraSmall32, Key: "history-play-" + fmt.Sprint(e.PlayedAt.Unix())}).Clicked() {
+		if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconPlay, Label: "Play " + e.Title, Size: m3.ExtraSmall32, Key: "history-play-" + e.VideoID}).Clicked() {
 			a.play(item, []youtube.MusicItem{item})
 		}
 	})
-	if first {
-		ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.12))
-	}
+	ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.12))
 }
 
 func relativeTime(t time.Time) string {
@@ -172,11 +195,11 @@ func relativeTime(t time.Time) string {
 		return "just now"
 	case d < time.Hour:
 		return fmt.Sprintf("%d min ago", int(d.Minutes()))
-	case d < time.Hour*24:
+	case d < 24*time.Hour:
 		return fmt.Sprintf("%d h ago", int(d.Hours()))
-	case d < time.Hour*24*7:
+	case d < 7*24*time.Hour:
 		return fmt.Sprintf("%d d ago", int(d.Hours()/24))
-	case d < time.Hour*24*30:
+	case d < 30*24*time.Hour:
 		return fmt.Sprintf("%d wk ago", int(d.Hours()/24/7))
 	default:
 		return t.Format("Jan 2, 2006")
