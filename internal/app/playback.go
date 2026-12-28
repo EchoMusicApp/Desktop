@@ -174,6 +174,12 @@ func (a *app) skipUnplayable(item youtube.MusicItem) {
 	a.skipped++
 	a.notice = "Skipped " + item.Title + ": " + strings.TrimSuffix(a.playErr, ".")
 	a.noticeHelp = isFormatUnavailable(a.rawPlayErr)
+	// Clear playlist context when crossing into auto-played recommendations
+	// so skipped-into recommendations don't inherit the playlist.
+	if a.queue.hasRecommendations() && next >= a.queue.recStart {
+		a.currentPlaylistID = ""
+		a.currentPlaylistTitle = ""
+	}
 	a.startTrack(a.queue.moveTo(next), true)
 }
 
