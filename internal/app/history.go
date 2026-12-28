@@ -158,7 +158,7 @@ func (a *app) playPlaylistGroup(g *playlistGroup) {
 			continue
 		}
 		seen[e.VideoID] = true
-		tracks = append(tracks, youtube.MusicItem{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist, PlaylistID: g.id})
+		tracks = append(tracks, youtube.MusicItem{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist, PlaylistID: g.id, Kind: youtube.ItemKind(e.Kind)})
 	}
 	if len(tracks) == 0 {
 		return

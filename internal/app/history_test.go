@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/history"
+	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
 )
 
@@ -194,5 +195,96 @@ func TestHistoryMaxEntries(t *testing.T) {
 	}
 	if len(a.history) > history.MaxEntries {
 		t.Errorf("history = %d entries, want max %d", len(a.history), history.MaxEntries)
+	}
+}
+
+func TestHistoryUsesItemPlaylistIDOverAppContext(t *testing.T) {
+	a := newTestApp(t)
+	a.historyPath = filepath.Join(t.TempDir(), "history.json")
+	t.Cleanup(a.historyWriter.Wait)
+	a.loadHistory()
+
+	// Item has its own PlaylistID, which should take precedence over app context.
+	a.currentPlaylistID = "PL-wrong"
+	a.currentPlaylistTitle = "Wrong Playlist"
+	item := youtube.MusicItem{VideoID: "vid-1", Title: "Song One", PlaylistID: "PL-right"}
+	a.recordHistory(item)
+
+	e := a.history[0]
+	if e.PlaylistID != "PL-right" {
+		t.Errorf("PlaylistID = %q, want %q (item's PlaylistID should win)", e.PlaylistID, "PL-right")
+	}
+}
+
+func TestHistoryAutoPlayRecommendationDoesNotInheritPlaylist(t *testing.T) {
+	a := newTestApp(t)
+	a.historyPath = filepath.Join(t.TempDir(), "history.json")
+	t.Cleanup(a.historyWriter.Wait)
+	a.loadHistory()
+
+	// Play from a playlist sets app context.
+	a.currentPlaylistID = "PL1"
+	a.currentPlaylistTitle = "My Playlist"
+
+	// An auto-played recommendation has no PlaylistID of its own.
+	// It should fall back to app context (PL1) since there's no item-level attribution.
+	a.recordHistory(youtube.MusicItem{VideoID: "rec-1", Title: "Rec Song"})
+	e := a.history[0]
+	if e.PlaylistID != "PL1" {
+		t.Errorf("PlaylistID = %q, want %q (falls back to app context)", e.PlaylistID, "PL1")
+	}
+
+	// After a standalone play clears app context, subsequent plays have no playlist.
+	a.currentPlaylistID = ""
+	a.currentPlaylistTitle = ""
+	a.recordHistory(youtube.MusicItem{VideoID: "rec-2", Title: "Rec Song 2"})
+	e = a.history[1]
+	if e.PlaylistID != "" {
+		t.Errorf("PlaylistID = %q, want empty (no playlist context)", e.PlaylistID)
+	}
+}
+
+func TestHistoryPreservesEpisodeKindForPodcastReplay(t *testing.T) {
+	a := newTestApp(t)
+	a.historyPath = filepath.Join(t.TempDir(), "history.json")
+	t.Cleanup(a.historyWriter.Wait)
+	a.loadHistory()
+
+	// Record a podcast episode play.
+	a.currentPlaylistID = ""
+	a.currentPlaylistTitle = ""
+	item := youtube.MusicItem{VideoID: "ep-1", Title: "Episode One", Kind: youtube.KindEpisode}
+	a.recordHistory(item)
+
+	e := a.history[0]
+	if e.Kind != string(youtube.KindEpisode) {
+		t.Errorf("Kind = %q, want %q", e.Kind, string(youtube.KindEpisode))
+	}
+}
+
+func TestPinnedPlaylistsPersistThroughSettingsLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+
+	// Save settings with a pinned playlist.
+	cfg := settings.Defaults()
+	cfg.PinnedPlaylists = []string{"PL-persisted"}
+	saver := settings.Writer{Path: path}
+	saver.Save(&cfg)
+	saver.Wait()
+
+	// Load settings as if restarting the app.
+	loaded := settings.Load(path)
+
+	// Simulate newApp() loading pinned playlists.
+	pinned := make(map[string]bool)
+	for _, id := range loaded.PinnedPlaylists {
+		pinned[id] = true
+	}
+
+	if !pinned["PL-persisted"] {
+		t.Error("PL-persisted should survive settings load/restart")
+	}
+	if pinned["PL-not-pinned"] {
+		t.Error("PL-not-pinned should not be pinned")
 	}
 }

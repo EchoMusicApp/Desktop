@@ -17,12 +17,17 @@ func (a *app) recordHistory(item youtube.MusicItem) {
 		return
 	}
 	a.loadHistory()
+	playlistID := item.PlaylistID
+	if playlistID == "" {
+		playlistID = a.currentPlaylistID
+	}
 	a.history = history.Append(a.history, history.Entry{
 		VideoID:       item.VideoID,
-		PlaylistID:    a.currentPlaylistID,
+		PlaylistID:    playlistID,
 		PlaylistTitle: a.currentPlaylistTitle,
 		Title:         item.Title,
 		Artist:        shownArtist(item),
+		Kind:          string(item.Kind),
 		PlayedAt:      time.Now(),
 	})
 	a.saveHistory()

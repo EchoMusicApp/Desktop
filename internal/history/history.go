@@ -16,12 +16,13 @@ import (
 const MaxEntries = 5000
 
 type Entry struct {
-	VideoID      string    `json:"videoId"`
-	PlaylistID   string    `json:"playlistId,omitempty"`
-	PlaylistTitle string   `json:"playlistTitle,omitempty"`
-	Title        string    `json:"title,omitempty"`
-	Artist       string    `json:"artist,omitempty"`
-	PlayedAt     time.Time `json:"playedAt"`
+	VideoID      string     `json:"videoId"`
+	PlaylistID   string     `json:"playlistId,omitempty"`
+	PlaylistTitle string    `json:"playlistTitle,omitempty"`
+	Title        string     `json:"title,omitempty"`
+	Artist       string     `json:"artist,omitempty"`
+	Kind         string     `json:"kind,omitempty"`
+	PlayedAt     time.Time  `json:"playedAt"`
 }
 
 func Append(history []Entry, entries ...Entry) []Entry {
