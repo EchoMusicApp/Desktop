@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/EchoMusicApp/Echo-Music/internal/history"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
@@ -328,5 +330,98 @@ func TestAdvanceIntoRecommendationsClearsPlaylistContext(t *testing.T) {
 	}
 	if a.currentPlaylistTitle != "" {
 		t.Errorf("currentPlaylistTitle = %q after advancing to recommendation, want empty", a.currentPlaylistTitle)
+	}
+}
+
+func TestPlaylistHistoryDetailPageShowsPlaylistSongs(t *testing.T) {
+	a := newTestApp(t)
+	a.historyPath = filepath.Join(t.TempDir(), "history.json")
+	t.Cleanup(a.historyWriter.Wait)
+	a.loadHistory()
+
+	now := time.Now()
+	a.history = []history.Entry{
+		{VideoID: "song-a", PlaylistID: "PL1", PlaylistTitle: "My List", Title: "Song A", Artist: "Artist", PlayedAt: now.Add(-3 * time.Hour)},
+		{VideoID: "song-b", PlaylistID: "PL1", PlaylistTitle: "My List", Title: "Song B", Artist: "Artist", PlayedAt: now.Add(-2 * time.Hour)},
+		{VideoID: "song-c", PlaylistID: "PL2", PlaylistTitle: "Other List", Title: "Song C", Artist: "Artist", PlayedAt: now.Add(-1 * time.Hour)},
+		{VideoID: "song-a", PlaylistID: "PL1", PlaylistTitle: "My List", Title: "Song A", Artist: "Artist", PlayedAt: now},
+	}
+	a.historyLoaded = true
+
+	// Simulate navigating to the playlist detail page by setting the route.
+	a.router.Push("/history/playlist/PL1")
+	tt := ui.NewTester(a.view, 1000, 700)
+	tt.Frame()
+
+	// Should show Song A and Song B from PL1, but not Song C from PL2.
+	if !tt.HasText("Song A") {
+		t.Fatalf("detail page should show Song A: %q", tt.Texts())
+	}
+	if !tt.HasText("Song B") {
+		t.Fatalf("detail page should show Song B: %q", tt.Texts())
+	}
+	if tt.HasText("Song C") {
+		t.Fatalf("detail page should not show Song C from another playlist: %q", tt.Texts())
+	}
+}
+
+func TestPlaylistHistoryDetailPageBackButton(t *testing.T) {
+	a := newTestApp(t)
+	a.historyPath = filepath.Join(t.TempDir(), "history.json")
+	t.Cleanup(a.historyWriter.Wait)
+	a.loadHistory()
+
+	a.history = []history.Entry{
+		{VideoID: "song-a", PlaylistID: "PL1", PlaylistTitle: "My List", Title: "Song A", Artist: "Artist", PlayedAt: time.Now()},
+	}
+	a.historyLoaded = true
+
+	a.router.Push("/history/playlist/PL1")
+	tt := ui.NewTester(a.view, 1000, 700)
+	tt.Frame()
+
+	if !tt.HasText("Song A") {
+		t.Fatalf("detail page should show Song A: %q", tt.Texts())
+	}
+
+	// Click back to return to history page.
+	if err := tt.Click("Back to history"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Should be back on the main history page.
+	if !tt.HasText("Listening history") {
+		t.Fatalf("should be back on history page: %q", tt.Texts())
+	}
+}
+
+func TestPlaylistHistoryDetailPagePlayButton(t *testing.T) {
+	a, _ := playbackApp(t)
+	a.historyPath = filepath.Join(t.TempDir(), "history.json")
+	t.Cleanup(a.historyWriter.Wait)
+	a.loadHistory()
+
+	a.history = []history.Entry{
+		{VideoID: "song-a", PlaylistID: "PL1", PlaylistTitle: "My List", Title: "Song A", Artist: "Artist", PlayedAt: time.Now()},
+	}
+	a.historyLoaded = true
+
+	a.router.Push("/history/playlist/PL1")
+	tt := ui.NewTester(a.view, 1000, 700)
+	tt.Frame()
+
+	if !tt.HasText("Song A") {
+		t.Fatalf("detail page should show Song A: %q", tt.Texts())
+	}
+
+	// Click play on Song A.
+	if err := tt.Click("Play Song A"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if a.current.VideoID != "song-a" {
+		t.Errorf("current = %q, want song-a", a.current.VideoID)
 	}
 }

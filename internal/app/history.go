@@ -115,7 +115,10 @@ func (a *app) playlistHistoryRow(c *ui.Context, g *playlistGroup) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(10, 4).Children(func() {
 		ui.Icon(c, m3.IconLibrary).FontSize(20).TextColor(sc.Primary).Shrink(0)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			m3.EmphasizedText(c, m3.BodyMedium, title).SingleLine().TextColor(sc.OnSurface)
+			// Playlist title is clickable to view individual songs from this playlist.
+			if m3.Button(c, m3.ButtonSpec{Label: title, Icon: nil, Kind: m3.TextOnly, Size: m3.Small40, Key: "history-playlist-title-" + g.id}).Clicked() {
+				a.navigate(routeHistoryPlaylist)
+			}
 			m3.Text(c, m3.BodySmall, fmt.Sprintf("%d songs • %s", uniqueSongs, playedAt)).SingleLine().TextColor(sc.OnSurfaceVariant)
 		})
 		if pinned {
@@ -137,6 +140,55 @@ func (a *app) playlistHistoryRow(c *ui.Context, g *playlistGroup) {
 		}
 	})
 	ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.12))
+}
+
+func (a *app) playlistHistoryDetailPage(c *ui.Context) {
+	if !a.historyLoaded {
+		a.message(c, m3.IconHistory, "Playlist history", "Loading your plays…", "", nil)
+		return
+	}
+	r, id := a.route()
+	if r.id != routeHistoryPlaylist || id == "" {
+		a.message(c, m3.IconError, "Not found", "That page does not exist.", "", nil)
+		return
+	}
+
+	// Filter entries for this playlist, most recent first, deduplicated by track.
+	seen := make(map[string]bool)
+	var entries []history.Entry
+	for i := len(a.history) - 1; i >= 0; i-- {
+		e := a.history[i]
+		if e.PlaylistID != id {
+			continue
+		}
+		if e.VideoID == "" || seen[e.VideoID] {
+			continue
+		}
+		seen[e.VideoID] = true
+		entries = append(entries, e)
+	}
+
+	if len(entries) == 0 {
+		a.message(c, m3.IconHistory, "No plays yet", "No songs from this playlist have been played.", "", nil)
+		return
+	}
+
+	sc := m3.Of(c).Scheme
+	ui.Scroll(c).Grow(1).TrackScroll(a.page.scroll).Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(8, pageGutter, a.clearance()).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(840).Gap(16).Children(func() {
+				// Back button to return to the main history page.
+				if m3.Button(c, m3.ButtonSpec{Icon: m3.IconArrowBack, Label: "Back to history", Kind: m3.Tonal, Size: m3.Small40, Key: "history-back"}).Clicked() {
+					a.navigate(routeHistory)
+				}
+				ui.Box(c).Height(1).FillWidth().Background(sc.OutlineVariant.Alpha(0.25)).Margin(0, 8)
+
+				for _, e := range entries {
+					a.historyRow(c, e)
+				}
+			})
+		})
+	})
 }
 
 func (a *app) savePinnedPlaylists() {
