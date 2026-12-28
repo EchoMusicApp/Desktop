@@ -92,11 +92,6 @@ func (a *app) playFromWithContinuation(item youtube.MusicItem, tracks []youtube.
 	if options.PlaylistID != "" {
 		a.currentPlaylistID = options.PlaylistID
 		a.currentPlaylistTitle = source
-		for i := range tracks {
-			if tracks[i].PlaylistID == "" {
-				tracks[i].PlaylistID = options.PlaylistID
-			}
-		}
 	} else {
 		a.currentPlaylistID = ""
 		a.currentPlaylistTitle = ""
