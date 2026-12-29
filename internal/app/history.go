@@ -201,7 +201,8 @@ func (a *app) savePinnedPlaylists() {
 }
 
 func (a *app) playPlaylistGroup(g *playlistGroup) {
-	// Reconstruct unique tracks from the group, most recent first.
+	// Reconstruct unique tracks from the group, most recent first, with full
+	// original metadata preserved from history entries.
 	seen := make(map[string]bool)
 	var tracks []youtube.MusicItem
 	for i := len(g.entries) - 1; i >= 0; i-- {
@@ -210,7 +211,7 @@ func (a *app) playPlaylistGroup(g *playlistGroup) {
 			continue
 		}
 		seen[e.VideoID] = true
-		tracks = append(tracks, youtube.MusicItem{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist, PlaylistID: g.id, Kind: youtube.ItemKind(e.Kind)})
+		tracks = append(tracks, e.ToMusicItem())
 	}
 	if len(tracks) == 0 {
 		return
@@ -222,13 +223,14 @@ func (a *app) playPlaylistGroup(g *playlistGroup) {
 func (a *app) historyRow(c *ui.Context, e history.Entry) {
 	sc := m3.Of(c).Scheme
 	playedAt := relativeTime(e.PlayedAt)
-	item := youtube.MusicItem{VideoID: e.VideoID, Title: e.Title, Artist: e.Artist, Kind: youtube.ItemKind(e.Kind)}
+	item := e.ToMusicItem()
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(10, 4).Children(func() {
 		ui.Icon(c, m3.IconHistory).FontSize(16).TextColor(sc.OnSurfaceVariant).Shrink(0)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			m3.EmphasizedText(c, m3.BodyMedium, e.Title).SingleLine().TextColor(sc.OnSurface)
-			if e.Artist != "" {
-				m3.Text(c, m3.BodySmall, e.Artist+" • "+playedAt).SingleLine().TextColor(sc.OnSurfaceVariant)
+			subtitle := e.SubtitleLine()
+			if subtitle != "" {
+				m3.Text(c, m3.BodySmall, subtitle+" • "+playedAt).SingleLine().TextColor(sc.OnSurfaceVariant)
 			} else {
 				m3.Text(c, m3.BodySmall, playedAt).SingleLine().TextColor(sc.OnSurfaceVariant)
 			}

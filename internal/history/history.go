@@ -11,18 +11,26 @@ import (
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/fsutil"
+	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
 )
 
 const MaxEntries = 5000
 
 type Entry struct {
-	VideoID      string     `json:"videoId"`
-	PlaylistID   string     `json:"playlistId,omitempty"`
-	PlaylistTitle string    `json:"playlistTitle,omitempty"`
-	Title        string     `json:"title,omitempty"`
-	Artist       string     `json:"artist,omitempty"`
-	Kind         string     `json:"kind,omitempty"`
-	PlayedAt     time.Time  `json:"playedAt"`
+	ID            string     `json:"id,omitempty"`
+	VideoID       string     `json:"videoId"`
+	BrowseID      string     `json:"browseId,omitempty"`
+	PlaylistID    string     `json:"playlistId,omitempty"`
+	PlaylistTitle string     `json:"playlistTitle,omitempty"`
+	Title         string     `json:"title,omitempty"`
+	Subtitle      string     `json:"subtitle,omitempty"`
+	Kind          string     `json:"kind,omitempty"`
+	Duration      string     `json:"duration,omitempty"`
+	Thumbnail     string     `json:"thumbnail,omitempty"`
+	Artists       string     `json:"artists,omitempty"`
+	Album         string     `json:"album,omitempty"`
+	Artist        string     `json:"artist,omitempty"`
+	PlayedAt      time.Time  `json:"playedAt"`
 }
 
 func Append(history []Entry, entries ...Entry) []Entry {
@@ -203,4 +211,42 @@ func top(counts map[string]*Count, n int) []Count {
 func startOfDay(t time.Time) time.Time {
 	y, m, d := t.Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+}
+
+// ToMusicItem reconstructs a youtube.MusicItem from a history.Entry, preserving
+// as much original metadata as possible so playback and UI display match the
+// original track.
+func (e Entry) ToMusicItem() youtube.MusicItem {
+	return youtube.MusicItem{
+		ID:            e.ID,
+		VideoID:       e.VideoID,
+		BrowseID:      e.BrowseID,
+		PlaylistID:    e.PlaylistID,
+		Title:         e.Title,
+		Subtitle:      e.Subtitle,
+		Kind:          youtube.ItemKind(e.Kind),
+		Duration:      e.Duration,
+		Thumbnail:     e.Thumbnail,
+		Artists:       e.Artists,
+		Album:         e.Album,
+		Artist:        e.Artist,
+	}
+}
+
+// SubtitleLine builds a subtitle for display from the entry's metadata,
+// preferring Artists/Subtitle over Album, falling back to just the artist.
+func (e Entry) SubtitleLine() string {
+	if e.Artists != "" {
+		return e.Artists
+	}
+	if e.Subtitle != "" {
+		return e.Subtitle
+	}
+	if e.Album != "" {
+		return e.Album
+	}
+	if e.Artist != "" {
+		return e.Artist
+	}
+	return ""
 }
