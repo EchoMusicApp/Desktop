@@ -132,19 +132,19 @@ jobs:
           jq --arg v "$version" '.version = $v' mygo.json > mygo.json.new
           mv mygo.json.new mygo.json
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: matrix.platform == 'darwin-universal'
         with:
           name: ffmpeg-darwin-arm64
           path: resources/darwin-arm64
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: matrix.platform == 'darwin-universal'
         with:
           name: ffmpeg-darwin-amd64
           path: resources/darwin-amd64
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: matrix.platform != 'darwin-universal'
         with:
           name: ffmpeg-${{ matrix.platform }}
@@ -249,7 +249,7 @@ jobs:
         with:
           ref: ${{ needs.gate.outputs.sha }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: echomusic-*
           path: artifacts
