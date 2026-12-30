@@ -57,7 +57,9 @@ jobs:
           if-no-files-found: error
 
       - name: Submit SignPath test signing request
-        uses: signpath/github-action-submit-signing-request@v3
+        # Pinned to the v3.3 commit: this step receives the SignPath API
+        # token, so a mutable tag must never be able to retarget it.
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: 188b7832-d116-4dcb-9037-fdaacffb96d1
@@ -78,11 +80,18 @@ jobs:
           portable="$(find . -maxdepth 1 -name '*-portable.zip')"
           test -n "$setup" && test -n "$portable"
           # The test certificate is self-signed, so chain trust will not
-          # verify. What matters here is that a signature is present.
-          osslsigncode verify -in "$setup" || true
+          # verify. What matters here is that a signature is present, and
+          # this step must fail when one is missing.
+          check_signed() {
+            echo "== $1"
+            out="$(osslsigncode verify -in "$1" 2>&1 || true)"
+            echo "$out"
+            grep -q "Number of signers:" <<< "$out"
+          }
+          check_signed "$setup"
           mkdir -p portable-check
           unzip -o -q "$portable" 'Echo Music/Echo Music.exe' -d portable-check
-          osslsigncode verify -in 'portable-check/Echo Music/Echo Music.exe' || true
+          check_signed 'portable-check/Echo Music/Echo Music.exe'
 
       - name: Upload signed artifact for inspection
         uses: actions/upload-artifact@v7
