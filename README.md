@@ -17,8 +17,16 @@
 
 ---
 
+## Powered by
+
+<a href="https://www.blacksmith.sh/"><img src="assets/blacksmith-powered.png" alt="CI powered by Blacksmith" width="240"></a>
+[![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
+
+---
+
 ## Table of Contents
 
+- [Powered by](#powered-by)
 - [Overview](#overview)
 - [Screenshots](#screenshots)
 - [Features](#features)
@@ -29,7 +37,6 @@
 - [Community](#community)
 - [Support the Project](#support-the-project)
 - [Credits & Upstream](#credits--upstream)
-- [Powered by](#powered-by)
 - [License & Legal](#license--legal)
 
 ---
@@ -181,14 +188,6 @@ If Echo Music Desktop has been useful to you, consider supporting its developmen
 - **Upstream Desktop Base**: [github.com/elianiva/meiro](https://github.com/elianiva/meiro)
 - **Echo Music Mobile App**: [github.com/EchoMusicApp/Echo-Music](https://github.com/EchoMusicApp/Echo-Music)
 
----
-
-## Powered by
-
-
-[![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
-
----
 
 ## License & Legal
 
