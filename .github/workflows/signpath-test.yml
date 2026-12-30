@@ -1,0 +1,92 @@
+name: SignPath test signing
+
+# Manual proof of the SignPath Foundation setup. This test-signs the Windows
+# assets of an existing release with the SignPath test certificate and uploads
+# the result as a workflow artifact only. It never publishes a release, and
+# test-signed files must never be shipped to users. The real release workflow
+# gets signing only after SignPath reviews this setup and issues the
+# production certificate.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to test-sign (empty means latest release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test-sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the Windows release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir unsigned
+          if [ -n "$TAG" ]; then
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern 'Echo-Music-*-windows-amd64-setup.exe' \
+              --pattern 'Echo-Music-*-windows-amd64-portable.zip' \
+              --dir unsigned
+          else
+            gh release download --repo "$GITHUB_REPOSITORY" \
+              --pattern 'Echo-Music-*-windows-amd64-setup.exe' \
+              --pattern 'Echo-Music-*-windows-amd64-portable.zip' \
+              --dir unsigned
+          fi
+          ls -lh unsigned/
+          test "$(find unsigned -maxdepth 1 -type f | wc -l)" -eq 2
+
+      # SignPath requires the artifact to be a GitHub workflow artifact first.
+      # upload-artifact zips these two files at the archive root, matching the
+      # "Windows release" artifact configuration in SignPath.
+      - name: Upload unsigned artifact
+        id: upload-unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: signpath-unsigned-windows
+          path: unsigned/*
+          if-no-files-found: error
+
+      - name: Submit SignPath test signing request
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 188b7832-d116-4dcb-9037-fdaacffb96d1
+          project-slug: Desktop
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: initial
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Inspect the signed files
+        run: |
+          ls -lh signed/
+          cd signed && sha256sum ./*
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends osslsigncode unzip
+          setup="$(find . -maxdepth 1 -name '*-setup.exe')"
+          portable="$(find . -maxdepth 1 -name '*-portable.zip')"
+          test -n "$setup" && test -n "$portable"
+          # The test certificate is self-signed, so chain trust will not
+          # verify. What matters here is that a signature is present.
+          osslsigncode verify -in "$setup" || true
+          mkdir -p portable-check
+          unzip -o -q "$portable" 'Echo Music/Echo Music.exe' -d portable-check
+          osslsigncode verify -in 'portable-check/Echo Music/Echo Music.exe' || true
+
+      - name: Upload signed artifact for inspection
+        uses: actions/upload-artifact@v7
+        with:
+          name: signpath-test-signed-windows
+          path: signed/*
+          if-no-files-found: error
