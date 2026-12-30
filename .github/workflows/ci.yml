@@ -49,7 +49,7 @@ jobs:
             echo "::endgroup::"
           done
 
-# macOS excluded from blocking matrix: GitHub macOS runners queue/cancel (run 51183718905); darwin cross-compile in verify remains blocking.
+# macOS tests run on Blacksmith Mac runners; GitHub macOS runners queued/cancelled (run 51183718905).
   test:
     strategy:
       fail-fast: false
@@ -59,6 +59,8 @@ jobs:
             platform: linux
           - os: blacksmith-4vcpu-windows-2025
             platform: windows
+          - os: blacksmith-6vcpu-macos-latest
+            platform: darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
