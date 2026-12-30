@@ -22,6 +22,7 @@ package addonstream
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -281,8 +282,9 @@ func (p *Proxy) markFailed(key string) {
 }
 
 func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
+	// Token stays in the loopback URL because ffmpeg/mpv cannot attach custom headers to Range requests.
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if len(parts) != 2 || parts[0] != p.token {
+	if len(parts) != 2 || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(p.token)) != 1 {
 		http.NotFound(w, r)
 		return
 	}

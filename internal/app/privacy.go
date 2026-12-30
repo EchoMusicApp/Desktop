@@ -15,6 +15,7 @@ import (
 var (
 	posthogProjectKey, sentryProjectDSN string
 	gaMeasurementID                     = "G-C1HWL9EJV6"
+	// Override with ECHO_GA_API_SECRET in release builds.
 	gaAPISecret                         = "17_lsfabQLSKruPR2v6P0w"
 )
 

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -26,29 +27,39 @@ type hostPairState struct {
 	peer      lansync.Peer
 	code      string
 	expiresAt time.Time
+	attempts  int
 	sending   bool
 	err       string
 }
 
-func randomSixDigitCode() string {
+const maxPairVerifyAttempts = 5
+
+func randomSixDigitCode() (string, error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(900000))
 	if err != nil {
-		return "482910"
+		return "", err
 	}
-	return fmt.Sprintf("%06d", 100000+n.Int64())
+	return fmt.Sprintf("%06d", 100000+n.Int64()), nil
 }
 
-func randomPairToken() string {
+func randomPairToken() (string, error) {
 	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 func (a *app) startDesktopPairing(peer lansync.Peer) {
 	if a.lan == nil {
 		return
 	}
-	code := randomSixDigitCode()
+	code, err := randomSixDigitCode()
+	if err != nil {
+		a.lanStatus = "Pairing failed: unable to generate secure code"
+		a.refresh()
+		return
+	}
 	exp := time.Now().Add(60 * time.Second)
 	hp := &hostPairState{
 		open:      true,
@@ -153,10 +164,20 @@ func (a *app) handleDesktopPairVerify(req lansync.PairVerifyRequest) lansync.Pai
 	if hp == nil || time.Now().After(hp.expiresAt) {
 		return lansync.PairVerifyResponse{OK: false, Error: "Code expired. Check Desktop for the new code."}
 	}
-	if strings.TrimSpace(req.Code) != hp.code {
+	code := strings.TrimSpace(req.Code)
+	if subtle.ConstantTimeCompare([]byte(code), []byte(hp.code)) != 1 {
+		hp.attempts++
+		if hp.attempts >= maxPairVerifyAttempts {
+			a.hostPair = nil
+			a.refresh()
+			return lansync.PairVerifyResponse{OK: false, Error: "Too many failed attempts. Start pairing again."}
+		}
 		return lansync.PairVerifyResponse{OK: false, Error: "Incorrect 6-digit code."}
 	}
-	token := randomPairToken()
+	token, err := randomPairToken()
+	if err != nil {
+		return lansync.PairVerifyResponse{OK: false, Error: "Unable to generate pairing token."}
+	}
 	boundID := req.DeviceID
 	if boundID == "" {
 		boundID = hp.peer.ID
@@ -168,12 +189,19 @@ func (a *app) handleDesktopPairVerify(req lansync.PairVerifyRequest) lansync.Pai
 	a.settings.PairedPeerID = boundID
 	a.settings.PairedPeerName = boundName
 	a.settings.PairToken = token
+	if a.lan != nil {
+		a.lan.SetPairToken(token)
+	}
 	a.saveSettings()
 	targetPeer := hp.peer
 	a.hostPair = nil
 	a.lanStatus = "Paired with " + boundName
 	a.appendSyncLog("Paired with " + boundName)
-	a.forceSyncWithPeer(targetPeer)
+	// Delay initial sync slightly so the peer receives and stores PairToken before /v1/sync arrives.
+	a.run(func() {
+		time.Sleep(600 * time.Millisecond)
+		a.update(func() { a.forceSyncWithPeer(targetPeer) })
+	})
 	a.refresh()
 	return lansync.PairVerifyResponse{OK: true, PairToken: token}
 }
@@ -276,6 +304,9 @@ func (a *app) submitPairCode() {
 			a.settings.PairedPeerID = peer.ID
 			a.settings.PairedPeerName = peer.Name
 			a.settings.PairToken = resp.PairToken
+			if a.lan != nil {
+				a.lan.SetPairToken(resp.PairToken)
+			}
 			a.saveSettings()
 			a.pairDialog = nil
 			a.lanStatus = "Paired with " + peer.Name
@@ -290,6 +321,9 @@ func (a *app) unpairPeer(peer lansync.Peer) {
 	a.settings.PairedPeerID = ""
 	a.settings.PairedPeerName = ""
 	a.settings.PairToken = ""
+	if a.lan != nil {
+		a.lan.SetPairToken("")
+	}
 	a.saveSettings()
 	a.appendSyncLog("Unpaired from " + peer.Name)
 	if a.lan != nil {

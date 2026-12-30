@@ -3,7 +3,12 @@ package lansync
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -165,13 +170,115 @@ type Manager struct {
 	platform   string
 	handler    Handler
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	srv    *http.Server
-	ln     net.Listener
-	mdns   *mdnsService
-	port   int
-	client *http.Client
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	srv       *http.Server
+	ln        net.Listener
+	mdns      *mdnsService
+	port      int
+	client    *http.Client
+	pairToken string
+}
+
+const (
+	PairTokenHeader = "X-Echo-Pair"
+	syncEncVersion  = "aes-256-gcm-v1"
+)
+
+type encryptedEnvelope struct {
+	Enc        string `json:"enc"`
+	Nonce      string `json:"nonce"`
+	Ciphertext string `json:"ciphertext"`
+}
+
+func (m *Manager) SetPairToken(token string) {
+	m.mu.Lock()
+	m.pairToken = strings.TrimSpace(token)
+	m.mu.Unlock()
+}
+
+func (m *Manager) PairToken() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pairToken
+}
+
+func (m *Manager) requirePairToken(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		expected := m.PairToken()
+		provided := strings.TrimSpace(r.Header.Get(PairTokenHeader))
+		if expected == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func syncKeyFromToken(token string) [32]byte {
+	return sha256.Sum256([]byte("echo-lansync-v1:" + token))
+}
+
+func encryptSyncBundle(token string, bundle SyncBundle) (encryptedEnvelope, error) {
+	if token == "" {
+		return encryptedEnvelope{}, fmt.Errorf("missing pair token")
+	}
+	plain, err := json.Marshal(bundle)
+	if err != nil {
+		return encryptedEnvelope{}, err
+	}
+	key := syncKeyFromToken(token)
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return encryptedEnvelope{}, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return encryptedEnvelope{}, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return encryptedEnvelope{}, err
+	}
+	ct := aead.Seal(nil, nonce, plain, []byte(syncEncVersion))
+	return encryptedEnvelope{
+		Enc:        syncEncVersion,
+		Nonce:      base64.StdEncoding.EncodeToString(nonce),
+		Ciphertext: base64.StdEncoding.EncodeToString(ct),
+	}, nil
+}
+
+func decryptSyncBundle(token string, env encryptedEnvelope) (SyncBundle, error) {
+	var bundle SyncBundle
+	if token == "" || env.Enc != syncEncVersion {
+		return bundle, fmt.Errorf("invalid encrypted sync envelope")
+	}
+	nonce, err := base64.StdEncoding.DecodeString(env.Nonce)
+	if err != nil {
+		return bundle, err
+	}
+	ct, err := base64.StdEncoding.DecodeString(env.Ciphertext)
+	if err != nil {
+		return bundle, err
+	}
+	key := syncKeyFromToken(token)
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return bundle, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return bundle, err
+	}
+	if len(nonce) != aead.NonceSize() {
+		return bundle, fmt.Errorf("invalid nonce length")
+	}
+	plain, err := aead.Open(nil, nonce, ct, []byte(syncEncVersion))
+	if err != nil {
+		return bundle, err
+	}
+	err = json.Unmarshal(plain, &bundle)
+	return bundle, err
 }
 
 func NewManager(deviceID, deviceName, platform string, handler Handler) *Manager {
@@ -276,14 +383,14 @@ func (m *Manager) Start(parent context.Context) error {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/state", m.handleState)
-	mux.HandleFunc("/v1/control", m.handleControl)
-	mux.HandleFunc("/v1/handoff", m.handleHandoff)
-	mux.HandleFunc("/v1/episodes/sync", m.handleEpisodesSync)
+	mux.HandleFunc("/v1/state", m.requirePairToken(m.handleState))
+	mux.HandleFunc("/v1/control", m.requirePairToken(m.handleControl))
+	mux.HandleFunc("/v1/handoff", m.requirePairToken(m.handleHandoff))
+	mux.HandleFunc("/v1/episodes/sync", m.requirePairToken(m.handleEpisodesSync))
 	mux.HandleFunc("/v1/pair/start", m.handlePairStart)
 	mux.HandleFunc("/v1/pair/verify", m.handlePairVerify)
-	mux.HandleFunc("/v1/pair/unpair", m.handlePairUnpair)
-	mux.HandleFunc("/v1/sync", m.handleSync)
+	mux.HandleFunc("/v1/pair/unpair", m.requirePairToken(m.handlePairUnpair))
+	mux.HandleFunc("/v1/sync", m.requirePairToken(m.handleSync))
 
 	srv := &http.Server{
 		Handler:           mux,
@@ -523,13 +630,24 @@ func (m *Manager) handleSync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var bundle SyncBundle
-	if err := decodeJSONBody(r.Body, &bundle); err != nil {
+	var env encryptedEnvelope
+	if err := decodeJSONBody(r.Body, &env); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	token := m.PairToken()
+	bundle, err := decryptSyncBundle(token, env)
+	if err != nil {
+		http.Error(w, "invalid encrypted payload", http.StatusBadRequest)
+		return
+	}
 	reply := m.handler.ApplySyncBundle(bundle)
-	writeJSON(w, reply)
+	outEnv, err := encryptSyncBundle(token, reply)
+	if err != nil {
+		http.Error(w, "failed to encrypt response", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, outEnv)
 }
 
 // --- Client RPCs ---
@@ -554,6 +672,9 @@ func (m *Manager) fetchStateURL(ctx context.Context, url string) (PeerState, err
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return out, err
+	}
+	if token := m.PairToken(); token != "" {
+		req.Header.Set(PairTokenHeader, token)
 	}
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -600,9 +721,16 @@ func (m *Manager) SendUnpair(ctx context.Context, peer Peer, deviceID string) er
 }
 
 func (m *Manager) SendSync(ctx context.Context, peer Peer, bundle SyncBundle) (SyncBundle, error) {
-	var out SyncBundle
-	err := m.postJSONWithFallback(ctx, peer, "/v1/sync", bundle, &out)
-	return out, err
+	var env encryptedEnvelope
+	token := m.PairToken()
+	payload, err := encryptSyncBundle(token, bundle)
+	if err != nil {
+		return SyncBundle{}, err
+	}
+	if err := m.postJSONWithFallback(ctx, peer, "/v1/sync", payload, &env); err != nil {
+		return SyncBundle{}, err
+	}
+	return decryptSyncBundle(token, env)
 }
 
 func (m *Manager) postJSONWithFallback(ctx context.Context, peer Peer, path string, body any, out any) error {
@@ -630,6 +758,9 @@ func (m *Manager) postJSON(ctx context.Context, url string, body any, out any) e
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if token := m.PairToken(); token != "" {
+		req.Header.Set(PairTokenHeader, token)
+	}
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return err

@@ -17,7 +17,7 @@ import (
 )
 
 func (a *app) lanSyncEnabled() bool {
-	return a.settings.LANSync == nil || *a.settings.LANSync
+	return a.settings.LANSync != nil && *a.settings.LANSync
 }
 
 func (a *app) syncLANSync() {
@@ -29,6 +29,7 @@ func (a *app) syncLANSync() {
 		return
 	}
 	mgr := lansync.NewManager(a.settings.DeviceID, a.settings.DeviceName, "desktop", &appLANHandler{a: a})
+	mgr.SetPairToken(a.settings.PairToken)
 	if a.settings.DeviceID == "" {
 		a.settings.DeviceID = mgr.DeviceID()
 		a.saveSettings()
@@ -232,6 +233,9 @@ func (h *appLANHandler) OnUnpair(deviceID string) {
 			h.a.settings.PairedPeerID = ""
 			h.a.settings.PairedPeerName = ""
 			h.a.settings.PairToken = ""
+			if h.a.lan != nil {
+				h.a.lan.SetPairToken("")
+			}
 			h.a.saveSettings()
 			h.a.appendSyncLog("Unpaired by remote device")
 			h.a.refresh()

@@ -189,11 +189,26 @@ func TestSignInWindowReportsAClosedWindow(t *testing.T) {
 	}
 }
 
+func TestChromiumWindowArgsOmitsAutomationFlagAndScopesEdgeFlag(t *testing.T) {
+	for _, isEdge := range []bool{false, true} {
+		args := chromiumWindowArgs("/tmp/profile", "https://example.com", isEdge)
+		if slices.Contains(args, "--disable-blink-features=AutomationControlled") {
+			t.Fatalf("isEdge=%v: unexpected --disable-blink-features=AutomationControlled in %v", isEdge, args)
+		}
+		hasEdgeFlag := slices.Contains(args, "--edge-skip-compat-layer-relaunch")
+		wantEdgeFlag := runtime.GOOS == "windows" && isEdge
+		if hasEdgeFlag != wantEdgeFlag {
+			t.Fatalf("isEdge=%v GOOS=%s: hasEdgeFlag=%v, want %v (args=%v)", isEdge, runtime.GOOS, hasEdgeFlag, wantEdgeFlag, args)
+		}
+	}
+}
+
 func TestSignInWindowKeepsWindowsEdgeAliveUntilTheSessionIsRead(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Edge's compatibility-layer relaunch is Windows-only")
 	}
 	options := fakeWindow(t, "edge-signin")
+	options.kind = "edge"
 	got, err := SignInWindow(context.Background(), options)
 	if err != nil {
 		t.Fatal(err)

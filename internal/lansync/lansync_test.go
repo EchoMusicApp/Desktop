@@ -108,6 +108,12 @@ func TestHTTPControlHandoffAndEpisodeSync(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
+	// Without a pair token, control requests are rejected.
+	if _, err := mgr.SendControl(ctx, peer, ControlCommand{Action: "volume", Volume: 0.85}); err == nil {
+		t.Fatal("expected unauthorized error without pair token")
+	}
+	mgr.SetPairToken("test-pair-token")
+
 	st, err := mgr.SendControl(ctx, peer, ControlCommand{Action: "volume", Volume: 0.85})
 	if err != nil || st.Volume != 0.85 {
 		t.Fatalf("volume control failed: st=%+v err=%v", st, err)

@@ -68,6 +68,7 @@ func (f *File) Save(_ context.Context, value string) error {
 	defer mu.Unlock()
 	err := f.seal(value)
 	if errors.Is(err, errors.ErrUnsupported) {
+		log.Printf("%s stays unencrypted: OS keychain unavailable", f.Path)
 		return fsutil.WriteFileAtomic(f.Path, []byte(value), 0o600)
 	}
 	return err
