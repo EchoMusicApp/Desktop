@@ -178,6 +178,14 @@ func (a *app) handleDesktopPairVerify(req lansync.PairVerifyRequest) lansync.Pai
 	if err != nil {
 		return lansync.PairVerifyResponse{OK: false, Error: "Unable to generate pairing token."}
 	}
+	priv, pubB64, err := lansync.GenerateECDHKeyPair()
+	if err != nil {
+		return lansync.PairVerifyResponse{OK: false, Error: "Unable to negotiate encryption key."}
+	}
+	syncKey, err := lansync.DeriveSyncKey(priv, req.PubKey, token)
+	if err != nil {
+		return lansync.PairVerifyResponse{OK: false, Error: "Client did not provide a valid pairing key."}
+	}
 	boundID := req.DeviceID
 	if boundID == "" {
 		boundID = hp.peer.ID
@@ -189,8 +197,9 @@ func (a *app) handleDesktopPairVerify(req lansync.PairVerifyRequest) lansync.Pai
 	a.settings.PairedPeerID = boundID
 	a.settings.PairedPeerName = boundName
 	a.settings.PairToken = token
+	a.settings.SyncKey = syncKey
 	if a.lan != nil {
-		a.lan.SetPairToken(token)
+		a.lan.SetPairing(boundID, token, syncKey)
 	}
 	a.saveSettings()
 	targetPeer := hp.peer
@@ -203,7 +212,7 @@ func (a *app) handleDesktopPairVerify(req lansync.PairVerifyRequest) lansync.Pai
 		a.update(func() { a.forceSyncWithPeer(targetPeer) })
 	})
 	a.refresh()
-	return lansync.PairVerifyResponse{OK: true, PairToken: token}
+	return lansync.PairVerifyResponse{OK: true, PairToken: token, PubKey: pubB64}
 }
 
 type pairDialogState struct {
@@ -274,10 +283,16 @@ func (a *app) submitPairCode() {
 	d.busy, d.err = true, ""
 	mgr := a.lan
 	peer := d.peer
+	priv, pubB64, err := lansync.GenerateECDHKeyPair()
+	if err != nil {
+		d.busy, d.err = false, "Unable to negotiate encryption key"
+		return
+	}
 	req := lansync.PairVerifyRequest{
 		DeviceID:   mgr.DeviceID(),
 		DeviceName: mgr.DeviceName(),
 		Code:       code,
+		PubKey:     pubB64,
 	}
 	a.run(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -301,11 +316,18 @@ func (a *app) submitPairCode() {
 				a.refresh()
 				return
 			}
+			syncKey, keyErr := lansync.DeriveSyncKey(priv, resp.PubKey, resp.PairToken)
+			if keyErr != nil {
+				d.err = "Peer did not provide a valid pairing key"
+				a.refresh()
+				return
+			}
 			a.settings.PairedPeerID = peer.ID
 			a.settings.PairedPeerName = peer.Name
 			a.settings.PairToken = resp.PairToken
+			a.settings.SyncKey = syncKey
 			if a.lan != nil {
-				a.lan.SetPairToken(resp.PairToken)
+				a.lan.SetPairing(peer.ID, resp.PairToken, syncKey)
 			}
 			a.saveSettings()
 			a.pairDialog = nil
@@ -318,11 +340,13 @@ func (a *app) submitPairCode() {
 }
 
 func (a *app) unpairPeer(peer lansync.Peer) {
+	oldToken := a.settings.PairToken
 	a.settings.PairedPeerID = ""
 	a.settings.PairedPeerName = ""
 	a.settings.PairToken = ""
+	a.settings.SyncKey = ""
 	if a.lan != nil {
-		a.lan.SetPairToken("")
+		a.lan.SetPairing("", "", "")
 	}
 	a.saveSettings()
 	a.appendSyncLog("Unpaired from " + peer.Name)
@@ -331,7 +355,7 @@ func (a *app) unpairPeer(peer lansync.Peer) {
 		a.run(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_ = mgr.SendUnpair(ctx, peer, mgr.DeviceID())
+			_ = mgr.SendUnpairWithToken(ctx, peer, mgr.DeviceID(), oldToken)
 		})
 	}
 	a.refresh()

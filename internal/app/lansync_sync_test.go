@@ -1,6 +1,10 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,11 +130,68 @@ func TestHandleDesktopPairVerifyRejectsExpiredAndAcceptsValid(t *testing.T) {
 		code:      "112233",
 		expiresAt: time.Now().Add(time.Minute),
 	}
-	resp := a.handleDesktopPairVerify(lansync.PairVerifyRequest{DeviceID: "s25", DeviceName: "Phone", Code: " 112233 "})
-	if !resp.OK || len(resp.PairToken) != 32 {
-		t.Fatalf("expected valid pairing response, got %+v", resp)
+	// Missing client ECDH public key is rejected.
+	if resp := a.handleDesktopPairVerify(lansync.PairVerifyRequest{DeviceID: "s25", DeviceName: "Phone", Code: "112233"}); resp.OK {
+		t.Fatal("expected missing pubKey to be rejected")
 	}
-	if a.settings.PairToken != resp.PairToken || a.settings.PairedPeerID != "s25" {
+
+	priv, pubB64, err := lansync.GenerateECDHKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateECDHKeyPair: %v", err)
+	}
+	resp := a.handleDesktopPairVerify(lansync.PairVerifyRequest{DeviceID: "s25", DeviceName: "Phone", Code: " 112233 ", PubKey: pubB64})
+	if !resp.OK || len(resp.PairToken) != 32 || resp.PubKey == "" {
+		t.Fatalf("expected valid pairing response with pubKey, got %+v", resp)
+	}
+	if a.settings.PairToken != resp.PairToken || a.settings.PairedPeerID != "s25" || len(a.settings.SyncKey) != 64 {
 		t.Fatalf("settings not updated after pairing: %+v", a.settings)
+	}
+	derived, err := lansync.DeriveSyncKey(priv, resp.PubKey, resp.PairToken)
+	if err != nil || derived != a.settings.SyncKey {
+		t.Fatalf("ECDH sync key mismatch: err=%v derived=%q stored=%q", err, derived, a.settings.SyncKey)
+	}
+}
+
+func TestUnpairPeerSendsOldPairTokenAndClearsLocalState(t *testing.T) {
+	gotHeader := make(chan string, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pair/unpair" {
+			gotHeader <- r.Header.Get(lansync.PairTokenHeader)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	addr := strings.TrimPrefix(ts.URL, "http://")
+	host, portStr, _ := strings.Cut(addr, ":")
+	port, _ := strconv.Atoi(portStr)
+	peer := lansync.Peer{ID: "s25", Name: "Galaxy S25", Host: host, Port: port}
+
+	a := newTestApp(t)
+	a.lan = lansync.NewManager("desk", "Desktop", "desktop", &appLANHandler{a: a})
+	a.settings.PairedPeerID = "s25"
+	a.settings.PairedPeerName = "Galaxy S25"
+	a.settings.PairToken = "old-live-token"
+	a.settings.SyncKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	a.lan.SetPairing("s25", a.settings.PairToken, a.settings.SyncKey)
+
+	a.unpairPeer(peer)
+
+	if a.settings.PairToken != "" || a.settings.SyncKey != "" || a.settings.PairedPeerID != "" {
+		t.Fatalf("expected local pairing cleared, got %+v", a.settings)
+	}
+	if a.lan.PairToken() != "" || a.lan.SyncKey() != "" {
+		t.Fatalf("expected manager pairing cleared")
+	}
+
+	select {
+	case hdr := <-gotHeader:
+		if hdr != "old-live-token" {
+			t.Fatalf("unpair request sent %q, want old-live-token", hdr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for /v1/pair/unpair request")
 	}
 }

@@ -80,6 +80,7 @@ type Settings struct {
 	PairedPeerID       string            `json:"pairedPeerId,omitempty"`
 	PairedPeerName     string            `json:"pairedPeerName,omitempty"`
 	PairToken          string            `json:"pairToken,omitempty"`
+	SyncKey            string            `json:"syncKey,omitempty"`
 	Addons             []Addon           `json:"addons,omitempty"`
 	PreferAddons       *bool             `json:"preferExtensionAudio,omitempty"`
 	PreferredAddonID   string            `json:"preferredAddonId,omitempty"`

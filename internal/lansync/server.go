@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -111,12 +112,14 @@ type PairVerifyRequest struct {
 	DeviceID   string `json:"deviceId"`
 	DeviceName string `json:"deviceName"`
 	Code       string `json:"code"`
+	PubKey     string `json:"pubKey,omitempty"`
 }
 
 // PairVerifyResponse is returned by POST /v1/pair/verify.
 type PairVerifyResponse struct {
 	OK        bool   `json:"ok"`
 	PairToken string `json:"pairToken,omitempty"`
+	PubKey    string `json:"pubKey,omitempty"`
 	Error     string `json:"error,omitempty"`
 }
 
@@ -170,25 +173,69 @@ type Manager struct {
 	platform   string
 	handler    Handler
 
-	mu        sync.Mutex
-	cancel    context.CancelFunc
-	srv       *http.Server
-	ln        net.Listener
-	mdns      *mdnsService
-	port      int
-	client    *http.Client
-	pairToken string
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	srv          *http.Server
+	ln           net.Listener
+	mdns         *mdnsService
+	port         int
+	client       *http.Client
+	pairedPeerID string
+	pairToken    string
+	syncKey      string
 }
 
 const (
-	PairTokenHeader = "X-Echo-Pair"
-	syncEncVersion  = "aes-256-gcm-v1"
+	PairTokenHeader  = "X-Echo-Pair"
+	syncEncVersion   = "aes-256-gcm-v1"
+	maxJSONBytes     = 4 << 20
+	maxWireSyncBytes = 8 << 20
 )
 
 type encryptedEnvelope struct {
 	Enc        string `json:"enc"`
 	Nonce      string `json:"nonce"`
 	Ciphertext string `json:"ciphertext"`
+}
+
+// GenerateECDHKeyPair creates an ephemeral P-256 key pair and returns the
+// private key plus the base64-encoded X9.62 uncompressed public key (65 bytes).
+func GenerateECDHKeyPair() (*ecdh.PrivateKey, string, error) {
+	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, "", err
+	}
+	return priv, base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()), nil
+}
+
+// DeriveSyncKey computes the out-of-band AES-256 sync key (hex-encoded 32 bytes)
+// from an ephemeral P-256 ECDH exchange bound to the pair token.
+func DeriveSyncKey(priv *ecdh.PrivateKey, peerPubB64, pairToken string) (string, error) {
+	if priv == nil || strings.TrimSpace(peerPubB64) == "" || strings.TrimSpace(pairToken) == "" {
+		return "", fmt.Errorf("missing ECDH key material")
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(peerPubB64))
+	if err != nil {
+		return "", err
+	}
+	peerPub, err := ecdh.P256().NewPublicKey(pubBytes)
+	if err != nil {
+		return "", err
+	}
+	shared, err := priv.ECDH(peerPub)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte("echo-lansync-ecdh-v1:" + hex.EncodeToString(shared) + ":" + strings.TrimSpace(pairToken)))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (m *Manager) SetPairing(peerID, token, syncKey string) {
+	m.mu.Lock()
+	m.pairedPeerID = strings.TrimSpace(peerID)
+	m.pairToken = strings.TrimSpace(token)
+	m.syncKey = strings.TrimSpace(syncKey)
+	m.mu.Unlock()
 }
 
 func (m *Manager) SetPairToken(token string) {
@@ -200,6 +247,30 @@ func (m *Manager) SetPairToken(token string) {
 func (m *Manager) PairToken() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.pairToken
+}
+
+func (m *Manager) PairedPeerID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pairedPeerID
+}
+
+func (m *Manager) SyncKey() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.syncKey
+}
+
+func (m *Manager) tokenForPeer(peer Peer, path string) string {
+	if path == "/v1/pair/start" || path == "/v1/pair/verify" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pairToken == "" || m.pairedPeerID == "" || peer.ID != m.pairedPeerID {
+		return ""
+	}
 	return m.pairToken
 }
 
@@ -215,19 +286,25 @@ func (m *Manager) requirePairToken(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func syncKeyFromToken(token string) [32]byte {
-	return sha256.Sum256([]byte("echo-lansync-v1:" + token))
+func syncKeyBytes(syncKey string) ([32]byte, error) {
+	raw, err := hex.DecodeString(strings.TrimSpace(syncKey))
+	if err != nil || len(raw) != 32 {
+		return [32]byte{}, fmt.Errorf("invalid sync key")
+	}
+	var key [32]byte
+	copy(key[:], raw)
+	return key, nil
 }
 
-func encryptSyncBundle(token string, bundle SyncBundle) (encryptedEnvelope, error) {
-	if token == "" {
-		return encryptedEnvelope{}, fmt.Errorf("missing pair token")
+func encryptSyncBundle(syncKey string, bundle SyncBundle) (encryptedEnvelope, error) {
+	key, err := syncKeyBytes(syncKey)
+	if err != nil {
+		return encryptedEnvelope{}, err
 	}
 	plain, err := json.Marshal(bundle)
 	if err != nil {
 		return encryptedEnvelope{}, err
 	}
-	key := syncKeyFromToken(token)
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return encryptedEnvelope{}, err
@@ -248,9 +325,10 @@ func encryptSyncBundle(token string, bundle SyncBundle) (encryptedEnvelope, erro
 	}, nil
 }
 
-func decryptSyncBundle(token string, env encryptedEnvelope) (SyncBundle, error) {
+func decryptSyncBundle(syncKey string, env encryptedEnvelope) (SyncBundle, error) {
 	var bundle SyncBundle
-	if token == "" || env.Enc != syncEncVersion {
+	key, err := syncKeyBytes(syncKey)
+	if err != nil || env.Enc != syncEncVersion {
 		return bundle, fmt.Errorf("invalid encrypted sync envelope")
 	}
 	nonce, err := base64.StdEncoding.DecodeString(env.Nonce)
@@ -261,7 +339,6 @@ func decryptSyncBundle(token string, env encryptedEnvelope) (SyncBundle, error) 
 	if err != nil {
 		return bundle, err
 	}
-	key := syncKeyFromToken(token)
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return bundle, err
@@ -631,18 +708,18 @@ func (m *Manager) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var env encryptedEnvelope
-	if err := decodeJSONBody(r.Body, &env); err != nil {
+	if err := decodeJSONBodyLimit(r.Body, &env, maxWireSyncBytes); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	token := m.PairToken()
-	bundle, err := decryptSyncBundle(token, env)
+	syncKey := m.SyncKey()
+	bundle, err := decryptSyncBundle(syncKey, env)
 	if err != nil {
 		http.Error(w, "invalid encrypted payload", http.StatusBadRequest)
 		return
 	}
 	reply := m.handler.ApplySyncBundle(bundle)
-	outEnv, err := encryptSyncBundle(token, reply)
+	outEnv, err := encryptSyncBundle(syncKey, reply)
 	if err != nil {
 		http.Error(w, "failed to encrypt response", http.StatusInternalServerError)
 		return
@@ -653,12 +730,13 @@ func (m *Manager) handleSync(w http.ResponseWriter, r *http.Request) {
 // --- Client RPCs ---
 
 func (m *Manager) FetchState(ctx context.Context, peer Peer) (PeerState, error) {
+	token := m.tokenForPeer(peer, "/v1/state")
 	pCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
-	out, err := m.fetchStateURL(pCtx, peer.BaseURL()+"/v1/state")
+	out, err := m.fetchStateURL(pCtx, peer.BaseURL()+"/v1/state", token)
 	cancel()
 	if err != nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
 		fbCtx, fbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		fb, fbErr := m.fetchStateURL(fbCtx, fmt.Sprintf("http://127.0.0.1:%d/v1/state", peer.Port))
+		fb, fbErr := m.fetchStateURL(fbCtx, fmt.Sprintf("http://127.0.0.1:%d/v1/state", peer.Port), token)
 		fbCancel()
 		if fbErr == nil {
 			return fb, nil
@@ -667,13 +745,13 @@ func (m *Manager) FetchState(ctx context.Context, peer Peer) (PeerState, error) 
 	return out, err
 }
 
-func (m *Manager) fetchStateURL(ctx context.Context, url string) (PeerState, error) {
+func (m *Manager) fetchStateURL(ctx context.Context, url, token string) (PeerState, error) {
 	var out PeerState
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return out, err
 	}
-	if token := m.PairToken(); token != "" {
+	if token != "" {
 		req.Header.Set(PairTokenHeader, token)
 	}
 	resp, err := m.client.Do(req)
@@ -684,7 +762,7 @@ func (m *Manager) fetchStateURL(ctx context.Context, url string) (PeerState, err
 	if resp.StatusCode >= 400 {
 		return out, fmt.Errorf("peer returned %s", resp.Status)
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out)
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(&out)
 	return out, err
 }
 
@@ -717,29 +795,38 @@ func (m *Manager) SendPairVerify(ctx context.Context, peer Peer, req PairVerifyR
 }
 
 func (m *Manager) SendUnpair(ctx context.Context, peer Peer, deviceID string) error {
-	return m.postJSONWithFallback(ctx, peer, "/v1/pair/unpair", map[string]string{"deviceId": deviceID}, nil)
+	return m.SendUnpairWithToken(ctx, peer, deviceID, m.tokenForPeer(peer, "/v1/pair/unpair"))
+}
+
+func (m *Manager) SendUnpairWithToken(ctx context.Context, peer Peer, deviceID, token string) error {
+	return m.postJSONWithFallbackToken(ctx, peer, "/v1/pair/unpair", map[string]string{"deviceId": deviceID}, nil, token, maxJSONBytes)
 }
 
 func (m *Manager) SendSync(ctx context.Context, peer Peer, bundle SyncBundle) (SyncBundle, error) {
 	var env encryptedEnvelope
-	token := m.PairToken()
-	payload, err := encryptSyncBundle(token, bundle)
+	syncKey := m.SyncKey()
+	payload, err := encryptSyncBundle(syncKey, bundle)
 	if err != nil {
 		return SyncBundle{}, err
 	}
-	if err := m.postJSONWithFallback(ctx, peer, "/v1/sync", payload, &env); err != nil {
+	token := m.tokenForPeer(peer, "/v1/sync")
+	if err := m.postJSONWithFallbackToken(ctx, peer, "/v1/sync", payload, &env, token, maxWireSyncBytes); err != nil {
 		return SyncBundle{}, err
 	}
-	return decryptSyncBundle(token, env)
+	return decryptSyncBundle(syncKey, env)
 }
 
 func (m *Manager) postJSONWithFallback(ctx context.Context, peer Peer, path string, body any, out any) error {
+	return m.postJSONWithFallbackToken(ctx, peer, path, body, out, m.tokenForPeer(peer, path), maxJSONBytes)
+}
+
+func (m *Manager) postJSONWithFallbackToken(ctx context.Context, peer Peer, path string, body any, out any, token string, maxRespBytes int64) error {
 	pCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-	err := m.postJSON(pCtx, peer.BaseURL()+path, body, out)
+	err := m.postJSON(pCtx, peer.BaseURL()+path, body, out, token, maxRespBytes)
 	cancel()
 	if err != nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
 		fbCtx, fbCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
-		fbErr := m.postJSON(fbCtx, fmt.Sprintf("http://127.0.0.1:%d%s", peer.Port, path), body, out)
+		fbErr := m.postJSON(fbCtx, fmt.Sprintf("http://127.0.0.1:%d%s", peer.Port, path), body, out, token, maxRespBytes)
 		fbCancel()
 		if fbErr == nil {
 			return nil
@@ -748,7 +835,7 @@ func (m *Manager) postJSONWithFallback(ctx context.Context, peer Peer, path stri
 	return err
 }
 
-func (m *Manager) postJSON(ctx context.Context, url string, body any, out any) error {
+func (m *Manager) postJSON(ctx context.Context, url string, body any, out any, token string, maxRespBytes int64) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -758,7 +845,7 @@ func (m *Manager) postJSON(ctx context.Context, url string, body any, out any) e
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token := m.PairToken(); token != "" {
+	if token != "" {
 		req.Header.Set(PairTokenHeader, token)
 	}
 	resp, err := m.client.Do(req)
@@ -772,7 +859,7 @@ func (m *Manager) postJSON(ctx context.Context, url string, body any, out any) e
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, maxRespBytes)).Decode(out)
 }
 
 // MergeEpisodeLists merges local and remote podcast episode progress slices, preferring finished
@@ -843,7 +930,11 @@ func firstNonEmpty(a, b string) string {
 }
 
 func decodeJSONBody(body io.Reader, dst any) error {
-	return json.NewDecoder(io.LimitReader(body, 4<<20)).Decode(dst)
+	return decodeJSONBodyLimit(body, dst, maxJSONBytes)
+}
+
+func decodeJSONBodyLimit(body io.Reader, dst any, limit int64) error {
+	return json.NewDecoder(io.LimitReader(body, limit)).Decode(dst)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

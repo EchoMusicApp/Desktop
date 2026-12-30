@@ -118,6 +118,7 @@ func Run() {
 		a.every(freeOSMemoryInterval, debug.FreeOSMemory)
 		a.watchSettings()
 		a.syncMCP()
+		a.loadSyncedPlaylists()
 		a.syncLANSync()
 		a.every(30*time.Second, a.syncEpisodesWithPeers)
 		a.every(5*time.Minute, a.syncWithPairedPeer)
