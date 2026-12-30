@@ -734,9 +734,9 @@ func (m *Manager) FetchState(ctx context.Context, peer Peer) (PeerState, error) 
 	pCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 	out, err := m.fetchStateURL(pCtx, peer.BaseURL()+"/v1/state", token)
 	cancel()
-	if err != nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
+	if err != nil && token == "" && peer.Host != "127.0.0.1" && peer.Port > 0 {
 		fbCtx, fbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		fb, fbErr := m.fetchStateURL(fbCtx, fmt.Sprintf("http://127.0.0.1:%d/v1/state", peer.Port), token)
+		fb, fbErr := m.fetchStateURL(fbCtx, fmt.Sprintf("http://127.0.0.1:%d/v1/state", peer.Port), "")
 		fbCancel()
 		if fbErr == nil {
 			return fb, nil
@@ -824,9 +824,9 @@ func (m *Manager) postJSONWithFallbackToken(ctx context.Context, peer Peer, path
 	pCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	err := m.postJSON(pCtx, peer.BaseURL()+path, body, out, token, maxRespBytes)
 	cancel()
-	if err != nil && peer.Host != "127.0.0.1" && peer.Port > 0 {
+	if err != nil && token == "" && path != "/v1/sync" && peer.Host != "127.0.0.1" && peer.Port > 0 {
 		fbCtx, fbCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
-		fbErr := m.postJSON(fbCtx, fmt.Sprintf("http://127.0.0.1:%d%s", peer.Port, path), body, out, token, maxRespBytes)
+		fbErr := m.postJSON(fbCtx, fmt.Sprintf("http://127.0.0.1:%d%s", peer.Port, path), body, out, "", maxRespBytes)
 		fbCancel()
 		if fbErr == nil {
 			return nil
