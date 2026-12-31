@@ -64,6 +64,7 @@ go_library(
         "theme.go",
         "toolhelp.go",
         "upnext.go",
+        "video.go",
         "zoom.go",
     ],
     importpath = "github.com/EchoMusicApp/Echo-Music/internal/app",
@@ -106,6 +107,7 @@ go_library(
         "@com_github_egoist_mygo//plugins/updater/native",
         "@com_github_egoist_mygo//ui",
         "@com_github_egoist_mygo//ui/chart",
+        "@com_github_egoist_mygo//ui/video",
         "@com_github_fsnotify_fsnotify//:fsnotify",
     ] + select({
         "@rules_go//go/platform:darwin": [
