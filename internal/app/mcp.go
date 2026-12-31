@@ -682,6 +682,7 @@ func (a *app) mutateMCPLocal(name string, decode func(any) error) error {
 		}
 		apply = func() {
 			a.repeat = repeatMode(args.Mode)
+			a.warmUpcoming()
 			a.syncPreload()
 			a.syncSystemMedia()
 		}

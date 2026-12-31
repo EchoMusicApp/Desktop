@@ -280,7 +280,7 @@ func (a *app) loadPlayingPlaylistRest() {
 		}
 		a.queue.appendPlaylist(a.visibleItems(more.items), a.shuffle)
 		a.clearQueueSelection()
-		a.warmNext()
+		a.warmUpcoming()
 		a.ensureUpNext()
 	})
 }

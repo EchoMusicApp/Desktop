@@ -99,6 +99,8 @@ type Proxy struct {
 	files   map[string]*file
 	order   []string // keys, oldest first
 	playing string   // key of the song opened last for playing
+	warm    []string // keys waiting to download in the background, in order
+	warming string   // key downloading in the background now
 	seq     int
 	failed  map[string]time.Time
 	closed  bool
@@ -158,10 +160,174 @@ func (p *Proxy) Open(key, remote, contentType string) (string, error) {
 		}
 	}
 	p.playing = key
+	if p.warming == key {
+		p.warming = ""
+	}
+	p.removeWarmLocked(key)
 	f.play()
 	p.touch(key)
 	p.evict()
+	p.startWarmLocked()
 	return p.addressLocked(key), nil
+}
+
+// WarmSong is a song to keep fully downloaded in the background.
+type WarmSong struct {
+	Key         string
+	Remote      string
+	ContentType string
+}
+
+// Warm sets the songs to download fully in the background, one at a time,
+// in order, after the playing song has downloaded. They do not compete with
+// the song being heard for the add-on's bandwidth. A song that stops being
+// listed stops warming, and one that was only warming is dropped. It returns
+// each listed song's local address, for copying into the song cache.
+func (p *Proxy) Warm(songs []WarmSong) map[string]string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	wanted := make(map[string]struct{}, len(songs))
+	for _, song := range songs {
+		if song.Key != "" {
+			wanted[song.Key] = struct{}{}
+		}
+	}
+	for key, f := range p.files {
+		if key == p.playing {
+			continue
+		}
+		if _, ok := wanted[key]; ok {
+			continue
+		}
+		f.mu.Lock()
+		wasWarm := f.warm
+		if wasWarm {
+			f.warm = false
+		}
+		f.mu.Unlock()
+		if !wasWarm {
+			continue
+		}
+		if p.warming == key {
+			p.warming = ""
+		}
+		delete(p.files, key)
+		p.removeOrderLocked(key)
+		f.close()
+	}
+	if pf := p.files[p.playing]; pf != nil {
+		pf.mu.Lock()
+		pf.warm = false
+		pf.mu.Unlock()
+	}
+	p.warm = p.warm[:0]
+	out := make(map[string]string, len(songs))
+	seen := make(map[string]struct{}, len(songs))
+	for _, song := range songs {
+		if song.Key == "" || song.Key == p.playing {
+			continue
+		}
+		if _, duplicate := seen[song.Key]; duplicate {
+			continue
+		}
+		seen[song.Key] = struct{}{}
+		f, err := p.fileLocked(song.Key, song.Remote, song.ContentType)
+		if err != nil {
+			continue
+		}
+		f.mu.Lock()
+		complete := f.done || f.err != nil || f.completeLocked()
+		f.warm = !complete
+		f.mu.Unlock()
+		p.touch(song.Key)
+		out[song.Key] = p.addressLocked(song.Key)
+		if !complete {
+			p.warm = append(p.warm, song.Key)
+		}
+	}
+	if p.playing != "" {
+		p.touch(p.playing)
+	}
+	p.evict()
+	for key := range out {
+		if _, ok := p.files[key]; !ok {
+			delete(out, key)
+		}
+	}
+	p.startWarmLocked()
+	return out
+}
+
+// startWarmLocked activates the next background song once the playing song
+// has downloaded, so background copies never slow down what is being heard.
+func (p *Proxy) startWarmLocked() {
+	if p.closed {
+		return
+	}
+	if p.warming != "" {
+		f := p.files[p.warming]
+		if f != nil {
+			f.mu.Lock()
+			unfinished := f.warm && !f.done && f.err == nil && !f.completeLocked()
+			f.mu.Unlock()
+			if unfinished {
+				return
+			}
+		}
+		p.warming = ""
+	}
+	if pf := p.files[p.playing]; p.playing != "" && pf != nil {
+		pf.mu.Lock()
+		playing := pf.active && !pf.done && pf.err == nil && !pf.completeLocked()
+		pf.mu.Unlock()
+		if playing {
+			return
+		}
+	}
+	for len(p.warm) > 0 {
+		key := p.warm[0]
+		p.warm = p.warm[1:]
+		if key == p.playing {
+			continue
+		}
+		f := p.files[key]
+		if f == nil {
+			continue
+		}
+		f.mu.Lock()
+		if !f.warm || f.done || f.err != nil || f.completeLocked() {
+			f.mu.Unlock()
+			continue
+		}
+		f.limit, f.active = -1, true
+		f.progress = time.Now()
+		f.scheduleLocked()
+		f.cond.Broadcast()
+		f.mu.Unlock()
+		p.warming = key
+		return
+	}
+}
+
+func (p *Proxy) removeWarmLocked(key string) {
+	for i, k := range p.warm {
+		if k == key {
+			p.warm = append(p.warm[:i], p.warm[i+1:]...)
+			break
+		}
+	}
+}
+
+func (p *Proxy) removeOrderLocked(key string) {
+	for i, k := range p.order {
+		if k == key {
+			p.order = append(p.order[:i], p.order[i+1:]...)
+			break
+		}
+	}
 }
 
 // Prefetch fetches the start of a song that will play soon, such as the
@@ -267,6 +433,9 @@ func (p *Proxy) evict() {
 	for len(p.order) > keepFiles {
 		key := p.order[0]
 		p.order = p.order[1:]
+		if p.warming == key {
+			p.warming = ""
+		}
 		if f := p.files[key]; f != nil {
 			delete(p.files, key)
 			f.close()
@@ -345,6 +514,7 @@ type file struct {
 	want     int64        // where the player is reading
 	limit    int64        // fetch no further than this; -1 for the whole file
 	active   bool         // fetching is allowed (not parked)
+	warm     bool         // downloads fully in the background when its turn comes
 	workers  int          // pieces being fetched
 	noRanges bool         // the add-on ignores Range: one stream to the end
 	progress time.Time    // when a byte last arrived
@@ -398,7 +568,7 @@ func (f *file) close() {
 func (f *file) play() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.limit, f.active = -1, true
+	f.limit, f.active, f.warm = -1, true, false
 	if f.err == nil {
 		f.progress = time.Now()
 	}
@@ -411,6 +581,7 @@ func (f *file) parkIfIdle() {
 	defer f.mu.Unlock()
 	if f.readers == 0 {
 		f.active = false
+		f.cond.Broadcast()
 	}
 }
 
@@ -561,6 +732,9 @@ func (f *file) fetchPiece(from, to int64) {
 		f.scheduleLocked()
 		f.cond.Broadcast()
 		f.mu.Unlock()
+		f.proxy.mu.Lock()
+		f.proxy.startWarmLocked()
+		f.proxy.mu.Unlock()
 	}()
 	backoff := 300 * time.Millisecond
 	for f.ctx.Err() == nil {
@@ -797,6 +971,17 @@ func (f *file) waitFor(ctx context.Context, pos int64, playing bool) (int64, err
 				}
 				return avail, nil
 			}
+		}
+		if !playing && !f.active {
+			if f.warm {
+				// The song is waiting its turn to warm in the background.
+				f.cond.Wait()
+				continue
+			}
+			// A background copy waits for a download; if the song is no
+			// longer being downloaded (the player moved on), stop it so it
+			// does not hold the song cache's worker.
+			return 0, errors.New("addonstream: the song is no longer downloading")
 		}
 		if playing {
 			if f.want != pos || !f.active || f.limit >= 0 {

@@ -118,6 +118,7 @@ func (h *appLANHandler) ApplyControl(cmd lansync.ControlCommand) lansync.PeerSta
 			default:
 				a.repeat = repeatOff
 			}
+			a.warmUpcoming()
 			a.syncPreload()
 			a.syncSystemMedia()
 		case "play_index":
@@ -448,6 +449,7 @@ func (a *app) syncUIFromRemotePeerState(st lansync.PeerState) {
 	default:
 		a.repeat = repeatOff
 	}
+	a.warmUpcoming()
 	if len(st.Queue) > 0 {
 		items := make([]youtube.MusicItem, 0, len(st.Queue))
 		for _, dto := range st.Queue {

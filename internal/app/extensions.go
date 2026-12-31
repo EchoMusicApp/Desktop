@@ -35,11 +35,31 @@ var addonClient = extensions.NewClient()
 // on first use.
 var (
 	addonStreamsStarted atomic.Bool
-	addonStreams        = sync.OnceValues(func() (*addonstream.Proxy, error) {
-		addonStreamsStarted.Store(true)
-		return addonstream.New(os.TempDir(), nil)
-	})
+	addonStreamsOnce    sync.Once
+	addonStreamsProxy   *addonstream.Proxy
+	addonStreamsErr     error
 )
+
+func addonStreams() (*addonstream.Proxy, error) {
+	addonStreamsOnce.Do(func() {
+		addonStreamsStarted.Store(true)
+		addonStreamsProxy, addonStreamsErr = addonstream.New(os.TempDir(), nil)
+	})
+	return addonStreamsProxy, addonStreamsErr
+}
+
+// resetAddonStreams stops the shared proxy and forgets it. Tests use it so
+// one test's downloads do not carry into the next.
+func resetAddonStreams() {
+	if addonStreamsStarted.Load() {
+		if proxy, err := addonStreams(); err == nil {
+			proxy.Close()
+		}
+	}
+	addonStreamsOnce = sync.Once{}
+	addonStreamsProxy, addonStreamsErr = nil, nil
+	addonStreamsStarted.Store(false)
+}
 
 // closeAddonStreams stops the downloads and removes their files on quit.
 func closeAddonStreams() {
