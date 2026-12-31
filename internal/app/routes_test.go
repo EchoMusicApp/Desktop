@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/youtube"
@@ -21,7 +22,7 @@ func TestRouteTableIsComplete(t *testing.T) {
 			t.Errorf("%s has no heading", r.pattern)
 		}
 		id := ""
-		if r.isDetail() {
+		if strings.Contains(r.pattern, "{id}") {
 			id = "MPREb a/b"
 		}
 		got, gotID := matchRoute(r.path(id))

@@ -47,6 +47,22 @@ type SliderSpec struct {
 	Hue          bool
 	Vertical     bool
 	Disabled     bool
+	// Preview names the value under the pointer, in a bubble over the bar.
+	Preview func(value float64) string
+	// Marks are parts of the range to colour, each from its start to its end.
+	Marks [][2]float64
+}
+
+const sliderBubbleWidth = 64
+
+func sliderBubble(c *ui.Context, text string, x float32) {
+	sc := Of(c).Scheme
+	ui.Row(c.Key("bubble")).Absolute().Left(x - sliderBubbleWidth/2).Top(-18).Width(sliderBubbleWidth).Justify(ui.Center).PassThrough().Children(func() {
+		bubble := ui.Box(c).Height(24).PaddingX(9).Radius(Full).Center().Background(sc.InverseSurface)
+		bubble.Children(func() {
+			Text(c, LabelMedium, text).TextColor(sc.InverseOnSurface).NoWrap().FontFeatures("tnum")
+		})
+	})
 }
 
 func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.Element {
@@ -87,7 +103,8 @@ func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.E
 	if spec.Wavy {
 		amplitude = Animate(s, "wave", pick(spec.Waving, float32(2.4), 0), SpatialDefault)
 	}
-	active, inactive, handle := sc.Primary, sc.SecondaryContainer, sc.Primary
+	// The track takes the text colour: a container colour vanishes on a bar of the same tone.
+	active, inactive, handle := sc.Primary, sc.OnSurface.Alpha(0.16), sc.Primary
 	if spec.Hue {
 		inactive = sc.SurfaceContainerHighest
 	}
@@ -95,15 +112,25 @@ func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.E
 		active, inactive, handle = sc.OnSurface.Alpha(0.38), sc.OnSurface.Alpha(0.12), sc.OnSurface.Alpha(0.38)
 	}
 	focused := s.FocusVisible()
+	hover := Animate(s, "hover", pick(!spec.Disabled && (s.Hovered() || pressed), float32(1), 0), EffectsDefault)
+	if !spec.Vertical && !spec.Hue {
+		thick += 1.5 * hover
+	}
 	still := c.Preferences().ReduceMotion
+	if x, _, over := s.PointerPosition(); spec.Preview != nil && !spec.Vertical && !spec.Disabled && (over || pressed) {
+		if w := s.Bounds().W - 2*pad; w > 0 {
+			at := min(max((x-pad)/w, 0), 1)
+			s.Children(func() { sliderBubble(c, spec.Preview(lo+float64(at)*(hi-lo)), pad+at*w) })
+		}
+	}
 
 	s.Draw(func(p *ui.Painter, r ui.Rect) {
 		x0, x1 := r.X+pad, r.X+r.W-pad
 		cy := r.Y + r.H/2
 		hx := x0 + (x1-x0)*frac
-		gap := float32(6)
+		gap := float32(4)
 		if pressed {
-			gap = 4
+			gap = 3
 		}
 		radius := thick / 2
 
@@ -123,6 +150,9 @@ func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.E
 			d := max(thick+10, 18)
 			if pressed {
 				d += 2
+			}
+			if hover > 0.01 {
+				p.Fill(ui.Rect{X: cx - d/2 - 5, Y: hy - d/2 - 5, W: d + 10, H: d + 10}, handle.Alpha(0.16*hover), d/2+5)
 			}
 			p.Fill(ui.Rect{X: cx - d/2, Y: hy - d/2, W: d, H: d}, handle, d/2)
 			if focused {
@@ -150,9 +180,6 @@ func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.E
 
 		if left := hx + gap + handleW/2; x1-left > 1 {
 			p.Fill(ui.Rect{X: left, Y: cy - thick/2, W: x1 - left, H: thick}, inactive, radius)
-			if x1-left > 14 && !spec.Wavy {
-				p.Fill(ui.Rect{X: x1 - 6, Y: cy - 2, W: 4, H: 4}, active, 2)
-			}
 		}
 		if end := hx - gap - handleW/2; end-x0 > 1 {
 			if amplitude < 0.05 {
@@ -184,6 +211,12 @@ func Slider(c *ui.Context, value *float64, lo, hi float64, spec SliderSpec) ui.E
 				}
 				p.StrokePath(&path, thick, active)
 				p.Fill(ui.Rect{X: x0 - radius, Y: cy - radius, W: thick, H: thick}, active, radius)
+			}
+		}
+		if hi > lo {
+			for _, mark := range spec.Marks {
+				from, to := float32(min(max((mark[0]-lo)/(hi-lo), 0), 1)), float32(min(max((mark[1]-lo)/(hi-lo), 0), 1))
+				p.Fill(ui.Rect{X: x0 + (x1-x0)*from, Y: cy - thick/2, W: max((x1-x0)*(to-from), 2), H: thick}, sc.Tertiary, radius)
 			}
 		}
 		p.Fill(handleBox(p, hx, cy, handleW, handleH), handle, handleW/2)

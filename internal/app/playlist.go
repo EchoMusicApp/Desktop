@@ -90,7 +90,7 @@ func (a *app) newPlaylistDialog(c *ui.Context) {
 			m3.Text(c, m3.BodyMedium, "It will hold “"+song.Title+"”.").TextColor(sc.OnSurfaceVariant).SingleLine()
 		}
 		m3.Text(c, m3.BodyMedium, "Echo Music makes it private to your account.").TextColor(sc.OnSurfaceVariant)
-		box := ui.Column(c.Key("playlist-name")).Padding(12, 16).Radius(m3.Large).Background(sc.SurfaceContainerHighest)
+		box := ui.Column(c.Key("playlist-name")).Padding(12, 16).Radius(m3.Medium).Background(sc.SurfaceContainerHighest).Border(1, sc.Hairline())
 		if box.FocusWithin() {
 			box.Border(2, sc.Primary)
 		}
@@ -168,7 +168,7 @@ func (a *app) deletePlaylistDialog(c *ui.Context) {
 			if m3.Button(c, m3.ButtonSpec{Label: "Cancel", Kind: m3.TextOnly, Key: "cancel-delete-playlist"}).Clicked() {
 				a.deletePlaylist = nil
 			}
-			if m3.Button(c, m3.ButtonSpec{Label: "Delete", Kind: m3.Filled, Disabled: d.busy, Key: "confirm-delete-playlist"}).Clicked() {
+			if m3.Button(c, m3.ButtonSpec{Label: "Delete", Danger: true, Disabled: d.busy, Key: "confirm-delete-playlist"}).Clicked() {
 				a.confirmDeletePlaylist()
 			}
 		})

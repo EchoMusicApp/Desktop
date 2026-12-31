@@ -17,6 +17,7 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/discordrpc"
 	"github.com/EchoMusicApp/Echo-Music/internal/history"
 	"github.com/EchoMusicApp/Echo-Music/internal/lansync"
+	"github.com/EchoMusicApp/Echo-Music/internal/lastfm"
 	"github.com/EchoMusicApp/Echo-Music/internal/lru"
 	"github.com/EchoMusicApp/Echo-Music/internal/lyrics"
 	"github.com/EchoMusicApp/Echo-Music/internal/mcpcontrol"
@@ -25,6 +26,8 @@ import (
 	"github.com/EchoMusicApp/Echo-Music/internal/report"
 	"github.com/EchoMusicApp/Echo-Music/internal/sentry"
 	"github.com/EchoMusicApp/Echo-Music/internal/settings"
+	"github.com/EchoMusicApp/Echo-Music/internal/sponsorblock"
+	"github.com/EchoMusicApp/Echo-Music/internal/wikipedia"
 	"github.com/EchoMusicApp/Echo-Music/internal/ytdlp"
 	"github.com/EchoMusicApp/Echo-Music/internal/ga4"
 	"github.com/EchoMusicApp/Echo-Music/internal/m3"
@@ -101,6 +104,12 @@ type app struct {
 	notice        string
 	noticeHelp    bool
 	noticePremium bool
+	noticeAction  noticeAction
+	library       libraryView
+	libraryField  ui.Handle
+	linkLoad      task
+	played        historyMemo
+	flash         flash
 
 	theme themeState
 
@@ -148,18 +157,31 @@ type app struct {
 	newPlaylist    *newPlaylistState
 	deletePlaylist *deletePlaylistState
 	addToPlaylist  *addToPlaylistState
+	about          *aboutState
+	importing      *importState
+	moods          moodsState
+	year           yearMemo
+	sleepTimer     sleepTimer
+	skips          segmentSkips
+	listenBrainz   listenBrainzState
+	backupError    string
+	findSegments   func(ctx context.Context, videoID string) ([]sponsorblock.Segment, error)
+	findAbout      func(ctx context.Context, title, artist string) (wikipedia.About, error)
 	privacy        privacyState
 
 	knownPlaylists knownPlaylists
 
 	playback
 	aiFilter   aiFilterState
+	// hiddenVersion counts changes to what is hidden, so cached pages rebuild.
+	hiddenVersion uint64
 	nowPlaying nowPlayingState
 	notch      notchState
 
 	historyPath         string
 	history             []history.Entry
 	historyLoaded       bool
+	historyVersion      int // goes up with every change, for what is worked out from the history
 	historyLoading      bool
 	historyDiscard      bool
 	confirmClearHistory bool
@@ -227,6 +249,9 @@ func newApp() *app {
 	}
 	a.notifications = mygo.NotificationsSupported
 	a.scrobble = newScrobbler()
+	a.listenBrainz.outbox = &lastfm.Outbox{}
+	a.findSegments = sponsorblock.Client{}.Segments
+	a.findAbout = wikipedia.Client{}.Lookup
 	a.playback = newPlayback(audio.NewURLs(resolveAudio(youtube.NewClient(youtube.Options{}), &a.audioAuth, &a.traces)), a.settings.Volume)
 	a.aiFilter = newAIFilter()
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)

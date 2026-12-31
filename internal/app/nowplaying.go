@@ -59,8 +59,10 @@ type nowPlayingState struct {
 	miniOpen             bool
 	speedMenu            string
 	speedChoices         bool
+	sleepChoices         bool
 	devicesMenu          bool
 	barDevicesMenu       bool
+	lyricsMenu           bool
 }
 
 type relatedState struct {
@@ -172,6 +174,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	wide := w > 960
 	panel := ui.Column(c.Key("now-playing")).Absolute().Left(0).Right(0).
 		Background(sc.Surface).Radius(m3.ExtraLarge).Clip()
+	nowPlayingGlow(panel, sc, wide)
 	away := float32(0)
 	if a.nowPlaying.closing {
 		away = riseDistance
@@ -189,8 +192,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 		return
 	}
 	panel.Children(func() {
-		ui.Row(c).Height(58).PaddingX(pageGutter).Gap(32).AlignItems(ui.Center).Shrink(0).
-			BorderWidth(0, 0, 1, 0).BorderColor(sc.OutlineVariant.Alpha(0.2)).Children(func() {
+		ui.Row(c).Height(64).PaddingX(pageGutter).Gap(32).AlignItems(ui.Center).Shrink(0).Children(func() {
 			left := ui.Row(c).Gap(16).AlignItems(ui.Center).MinWidth(0)
 			if wide {
 				left.Grow(1.15).Basis(0)
@@ -203,7 +205,12 @@ func (a *app) nowPlayingView(c *ui.Context) {
 						a.nowPlaying.closing = true
 					}
 				}, keymap.ClosePlayer)
-				m3.EmphasizedText(c, m3.TitleMedium, "Now playing").TextColor(sc.OnSurface).SingleLine()
+				ui.Column(c).MinWidth(0).Shrink(1).Children(func() {
+					m3.EmphasizedText(c, m3.TitleMedium, "Now playing").TextColor(sc.OnSurface).SingleLine()
+					if a.queue.source != "" {
+						m3.Text(c, m3.BodySmall, "From "+a.queue.source).TextColor(sc.OnSurfaceVariant).SingleLine()
+					}
+				})
 			})
 			var bar, field ui.Element
 			searchWrap := a.hinted(c, func() { bar, field = a.searchBarWith(c, "np-search", 40, &a.nowPlayingSearchField) }, keymap.Search).MinWidth(0)
@@ -227,12 +234,34 @@ func (a *app) nowPlayingView(c *ui.Context) {
 					a.nowPlayingMain(c, w, h)
 				})
 			}
-			if wide {
-				ui.Box(c).Width(1).FillHeight().Background(sc.OutlineVariant.Alpha(0.2)).Shrink(0)
-			}
 			if wide || a.nowPlaying.queueOnly {
 				a.sidePanel(c, wide, false)
 			}
+		})
+	})
+}
+
+// nowPlayingGlow lights the page from behind the cover, in the cover's colours.
+func nowPlayingGlow(panel ui.Element, sc m3.Scheme, wide bool) {
+	strong, soft := float32(0.34), float32(0.16)
+	if !sc.Dark {
+		strong, soft = 0.22, 0.12
+	}
+	x := float32(0.5)
+	if wide {
+		x = 0.29
+	}
+	panel.Draw(func(p *ui.Painter, r ui.Rect) {
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		p.Clip(r, m3.ExtraLarge, func() {
+			p.FillRadialGradient(r, ui.RadialGradient{Center: ui.Point{X: x, Y: 0.38}, Radius: max(r.W, r.H) * 0.55, Oklab: true, Stops: []ui.GradientStop{
+				{Color: sc.Primary.Alpha(strong), At: 0}, {Color: sc.Primary.Alpha(strong * 0.35), At: 0.5}, {Color: sc.Primary.Alpha(0), At: 1},
+			}}, 0)
+			p.FillRadialGradient(r, ui.RadialGradient{Center: ui.Point{X: 1, Y: 1}, Radius: max(r.W, r.H) * 0.6, Oklab: true, Stops: []ui.GradientStop{
+				{Color: sc.Tertiary.Alpha(soft), At: 0}, {Color: sc.Tertiary.Alpha(0), At: 1},
+			}}, 0)
 		})
 	})
 }
@@ -242,13 +271,13 @@ func (a *app) nowPlayingMain(c *ui.Context, windowWidth, windowHeight float32) {
 	wide := windowWidth > 960
 
 	// Adaptive sizing for all aspect ratios
-	availH := windowHeight - 290
+	availH := windowHeight - 330
 	availW := windowWidth*0.48 - 40
 	if !wide {
 		availW = windowWidth - 48
 	}
 	artMax := min(availH, availW)
-	artSize := min(max(artMax, 150), 440)
+	artSize := min(max(artMax, 150), 520)
 
 	maxControlsW := min(max(artSize+60, 360), 520)
 	if !wide {
@@ -275,19 +304,19 @@ func (a *app) nowPlayingMain(c *ui.Context, windowWidth, windowHeight float32) {
 
 	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Center().Gap(gapBetween).Children(func() {
 		if a.current.IsWide() {
-			wideW := min(max(availW, 240), 540)
+			wideW := min(max(availW, 240), 640)
 			wideH := wideW * 9 / 16
 			if wideH > availH {
 				wideH = max(availH, 135)
 				wideW = wideH * 16 / 9
 			}
-			a.nowPlayingArtworkRect(c, 1024, wideW, wideH, 16)
+			a.nowPlayingArtworkRect(c, 1024, wideW, wideH, m3.LargeIncreased)
 		} else {
-			a.nowPlayingArtwork(c, 1024, artSize, 16)
+			a.nowPlayingArtwork(c, 1024, artSize, m3.LargeIncreased)
 		}
 		ui.Column(c).FillWidth().MaxWidth(maxControlsW).Gap(controlsGap).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				a.trackLineCentered(c, m3.TitleLarge, m3.BodyMedium, true).Grow(1)
+				a.trackLineCentered(c, m3.HeadlineMedium, m3.BodyLarge, true).Grow(1)
 			})
 			a.scrubber(c)
 			a.codecLine(c)
@@ -296,22 +325,27 @@ func (a *app) nowPlayingMain(c *ui.Context, windowWidth, windowHeight float32) {
 				a.transport(c, transportSize, transportGap)
 				a.dislikeButton(c)
 			})
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 				a.devicesButton(c, "np-devices")
+				a.playerPills(c, "np")
+				a.speedButton(c, "np-speed")
 				ui.Row(c).Height(32).Padding(0, 12, 0, 4).Radius(m3.Full).
-					Background(sc.SurfaceContainerHighest.Alpha(0.88)).
-					Border(1, sc.OutlineVariant.Alpha(0.55)).
+					Background(sc.OnSurface.Alpha(0.08)).
+					Border(1, sc.Hairline()).
 					AlignItems(ui.Center).Children(func() {
 					a.volumeControl(c, 76)
 				})
 			})
+			if !wide && windowHeight >= 720 {
+				ui.Row(c).FillWidth().Justify(ui.Center).Children(func() { a.nextUp(c, "np-next-up", sc.OnSurface) })
+			}
 		})
 	})
 }
 
 func (a *app) trackLineCentered(c *ui.Context, title, subtitle m3.Role, links bool) ui.Element {
 	sc := m3.Of(c).Scheme
-	return ui.Column(c).Gap(2).MinWidth(0).AlignItems(ui.Center).Children(func() {
+	return ui.Column(c).Gap(4).MinWidth(0).AlignItems(ui.Center).Children(func() {
 		m3.EmphasizedText(c, title, a.current.Title).MaxLines(2).TextAlign(ui.Center).TextColor(sc.OnSurface).ContentTransition(ui.ContentTransition{})
 		line, colour := a.current.Subtitle, sc.OnSurfaceVariant
 		if a.playErr != "" {
@@ -379,8 +413,8 @@ func (a *app) devicesButton(c *ui.Context, key string) {
 
 	btn := ui.ButtonBase(c.Key(key))
 	btn.Height(32).Padding(4, 12).Radius(m3.Full).
-		Background(m3.StateFill(sc.SurfaceContainerHighest.Alpha(0.88), sc.OnSurface, btn.Hovered(), btn.Pressed(), btn.FocusVisible())).
-		Border(1, sc.OutlineVariant.Alpha(0.55)).
+		Background(m3.StateFill(sc.OnSurface.Alpha(0.08), sc.OnSurface, btn.Hovered(), btn.Pressed(), btn.FocusVisible())).
+		Border(1, sc.Hairline()).
 		AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).
 		Label("Audio device: " + currentDevice).Tooltip("Select playback device")
 	btn.Children(func() {
@@ -564,7 +598,7 @@ func (a *app) nowPlayingArtworkRect(c *ui.Context, imageSize int, artW, artH, ra
 			})
 		})
 	})
-	m3.Elevation(c, artwork, 3)
+	m3.Elevation(c, artwork, 5)
 	if menuButton.Clicked() {
 		switch {
 		case a.menu.suppressKey == key:
@@ -590,8 +624,8 @@ func panelSurface(sc m3.Scheme) ui.Color { return sc.SurfaceContainerLow.Alpha(0
 
 func (a *app) sidePanel(c *ui.Context, wide, compactQueue bool) {
 	sc := m3.Of(c).Scheme
-	card := ui.Column(c.Key("np-side")).Radius(m3.Large).Background(sc.SurfaceContainerLow).Clip().
-		Border(1, sc.OutlineVariant.Alpha(0.2)).Gap(4)
+	card := ui.Column(c.Key("np-side")).Radius(m3.LargeIncreased).Background(sc.SurfaceContainerLow).Clip().
+		Border(1, sc.Hairline()).Gap(4)
 	if compactQueue {
 		card.Padding(6, 0, 0)
 	} else {
@@ -637,21 +671,27 @@ func (a *app) nowPlayingTabs(c *ui.Context, compact bool) {
 			selected := *selectedTab == i
 			container, content := ui.Transparent, sc.OnSurfaceVariant
 			if selected {
-				container, content = sc.SecondaryContainer, sc.OnSecondaryContainer
+				container, content = sc.OnSurface.Alpha(0.1), sc.OnSurface
+			} else if button.Hovered() {
+				content = sc.OnSurface
 			}
 			label := t.label
 			if t.tab == tabLyrics && a.current.IsEpisode() {
 				label = "Details"
 			}
-			button.Grow(1).Basis(0).MinWidth(0).Height(36).Center().Radius(m3.Full).
+			shown := label
+			if n := a.queue.remaining(); t.tab == tabQueue && n > 0 && !compact {
+				shown += " · " + strconv.Itoa(n)
+			}
+			button.Grow(1).Basis(0).MinWidth(0).Height(38).Center().Radius(m3.Full).
 				Cursor(ui.CursorPointer).Label(label).Tooltip(label).
 				Background(m3.StateFill(container, content, button.Hovered(), button.Pressed(), button.FocusVisible()))
 			button.Children(func() {
-				role := m3.LabelMedium
+				role := m3.LabelLarge
 				if compact {
 					role = m3.LabelSmall
 				}
-				text := m3.Text(c, role, label).SingleLine().TextAlign(ui.Center).TextColor(content)
+				text := m3.Text(c, role, shown).SingleLine().TextAlign(ui.Center).TextColor(content)
 				if selected {
 					text.FontWeight(600)
 				}
@@ -748,7 +788,24 @@ func (a *app) queueView(c *ui.Context, compact bool) {
 			m3.Text(c, m3.BodySmall, "Recommendations aren't available right now.").TextColor(sc.Error).Shrink(0)
 		}
 		ui.Row(c).Margin(-pull, 0).Padding(0, 0, pad).AlignItems(ui.Center).Children(func() {
-			m3.Text(c, m3.BodySmall, strconv.Itoa(q.remaining())+" up next").Grow(1).TextColor(sc.OnSurfaceVariant)
+			line := strconv.Itoa(q.remaining()) + " up next"
+			if q.remaining() > 0 && !compact {
+				if length := longTime(playTime(q.items[q.index+1:])); length != "" {
+					line += " · " + length
+				}
+				if ends := a.queueEnds(c.Now()); ends != "" {
+					line += " · " + ends
+				}
+			}
+			m3.Text(c, m3.BodySmall, line).Grow(1).MinWidth(0).SingleLine().TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
+			if !compact {
+				if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconMusicNote, Label: "Go to the song that plays", Size: m3.ExtraSmall32, Disabled: q.len() == 0, Key: "queue-current"}).Clicked() {
+					a.nowPlaying.queueFollow = ""
+				}
+				if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconShuffle, Label: "Mix the songs still to come", Size: m3.ExtraSmall32, Disabled: q.limit(false)-q.index <= 2, Key: "queue-mix"}).Clicked() {
+					a.shuffleRest()
+				}
+			}
 			clear := func() {
 				m3.Button(c, m3.ButtonSpec{Label: "Clear queue", Kind: m3.TextOnly, Size: m3.ExtraSmall32, Disabled: q.remaining() < 1, Key: "queue-clear"}).OnClick(a.clearUpcoming)
 			}
@@ -760,7 +817,7 @@ func (a *app) queueView(c *ui.Context, compact bool) {
 		})
 	})
 	if q.len() == 0 {
-		a.message(c, m3.IconQueue, "The queue is empty", "", "", nil)
+		a.message(c, m3.IconQueue, "The queue is empty", "Play a song, or choose “Add to queue” in its menu.", "", nil)
 		return
 	}
 	list := &a.nowPlaying.queueList
@@ -827,9 +884,20 @@ func (a *app) relatedView(c *ui.Context) {
 	case r.load.busy():
 		ui.Column(c).Grow(1).Center().Children(func() { m3.LoadingIndicator(c, 56, true) })
 	case r.err != "":
-		a.message(c, m3.IconExplore, r.err, "", "", nil)
+		a.message(c, m3.IconExplore, r.err, "", "Try again", func() {
+			r.videoID = ""
+			a.loadRelated()
+		})
 	default:
 		items, tracks := r.items, r.tracks
+		if len(tracks) > 0 {
+			ui.Row(c).Padding(4, 16, 4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				m3.Text(c, m3.BodySmall, songTotals(tracks)).Grow(1).TextColor(m3.Of(c).Scheme.OnSurfaceVariant)
+				if m3.Button(c, m3.ButtonSpec{Label: "Play all", Icon: m3.IconPlay, Kind: m3.Tonal, Size: m3.ExtraSmall32, Key: "related-play"}).Clicked() {
+					a.playFrom(tracks[0], tracks, 0, youtube.UpNextOptions{}, "Related")
+				}
+			})
+		}
 		list := &a.nowPlaying.relatedList
 		list.Key = func(i int) any {
 			if i >= len(items) {

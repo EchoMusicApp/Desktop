@@ -78,14 +78,14 @@ func Dialog(c *ui.Context, open *bool, width float32, build func()) {
 	_, windowHeight := c.Size()
 	ui.Overlay(c, func() {
 		back := ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().
-			Background(sc.Scrim.Alpha(0.4)).Modal()
+			Background(sc.Scrim.Alpha(pick(sc.Dark, float32(0.62), 0.42))).Modal()
 		var panel ui.Element
 		back.Children(func() {
 			panel = ui.Scroll(c).Width(width).MaxWidthPercent(dialogMaxWidthPercent).MaxHeight(windowHeight-dialogWindowMargin).
-				Padding(24).Gap(16).Radius(ExtraLarge).Background(sc.SurfaceContainerHigh).
+				Padding(28).Gap(18).Radius(ExtraLarge).Background(sc.Raised()).Border(1, sc.Hairline()).
 				TextColor(sc.OnSurface).Role(ui.RoleDialog).Label("dialog-panel").
 				ScrollbarInsets(16, 6, 16, 0)
-			Elevation(c, panel, 3)
+			Elevation(c, panel, 5)
 			panel.Children(build)
 		})
 		if scrimPressed(back, panel) || back.OverlayShortcut(0, ui.KeyEscape) {
@@ -110,24 +110,26 @@ func Snackbars(c *ui.Context, inset float32) {
 		for _, t := range toasts {
 			toast := ui.ToastBase(c, t)
 			toast.Root.Row().AlignItems(ui.Center).Gap(16).Padding(6, 8, 6, 16).MinHeight(48).MaxWidth(560).
-				Radius(Medium).Background(sc.InverseSurface).TextColor(sc.InverseOnSurface)
-			Elevation(c, toast.Root, 3)
+				Radius(Large).Background(sc.SurfaceContainerHighest).Border(1, sc.Hairline()).TextColor(sc.OnSurface)
+			Elevation(c, toast.Root, 4)
 			toast.Root.Transition(SpatialFast.Motion())
 			toast.Root.Children(func() {
 				if t.Type == "error" {
 					ui.Icon(c, IconError).FontSize(20).TextColor(sc.Error)
+				} else {
+					ui.Icon(c, IconCheck).FontSize(20).TextColor(sc.Primary)
 				}
-				BodyMedium.Style(ui.Text(c, t.Title), false).TextColor(sc.InverseOnSurface).Grow(1).MaxLines(2)
+				BodyMedium.Style(ui.Text(c, t.Title), false).TextColor(sc.OnSurface).Grow(1).MaxLines(2)
 				if t.Action != "" {
 					action := toast.ActionButton().Padding(0, 12).Height(MinTarget).Radius(Full).Center().
-						Cursor(ui.CursorPointer).TextColor(sc.InversePrimary)
-					action.Background(StateFill(ui.Transparent, sc.InversePrimary, action.Hovered(), action.Pressed(), false))
+						Cursor(ui.CursorPointer).TextColor(sc.Primary)
+					action.Background(StateFill(ui.Transparent, sc.Primary, action.Hovered(), action.Pressed(), false))
 					action.Children(func() {
-						LabelLarge.Style(ui.Text(c, t.Action), true).TextColor(sc.InversePrimary)
+						LabelLarge.Style(ui.Text(c, t.Action), true).TextColor(sc.Primary)
 					})
 				}
 				toast.CloseButton().Label("Dismiss").Size(40, 40).Radius(Full).Center().Cursor(ui.CursorPointer).
-					TextColor(sc.InverseOnSurface).Children(func() {
+					TextColor(sc.OnSurfaceVariant).Children(func() {
 					ui.Icon(c, IconClose).FontSize(20)
 				})
 			})
@@ -139,26 +141,44 @@ func Menu(c *ui.Context, anchor ui.Element, open *bool, width float32, build fun
 	sc := Of(c).Scheme
 	wasOpen := *open
 	ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
-		panel.Key(anchor.ID()).Width(width).Padding(8).Radius(Large).Margin(8, 0, 0, 0).Background(sc.SurfaceContainerHigh).
-			TextColor(sc.OnSurface)
-		Elevation(c, panel, 3)
-		ui.Column(c).Gap(2).Role(ui.RoleMenu).Modal().FocusGroup(ui.Vertical).Children(build)
+		panel.Key(anchor.ID()).Width(width).Padding(6).Radius(Large).Margin(8, 0, 0, 0).Background(sc.Raised()).
+			Border(1, sc.Hairline()).TextColor(sc.OnSurface)
+		Elevation(c, panel, 4)
+		// A menu taller than the room it has scrolls instead of squeezing its entries.
+		ui.Scroll(c).MinHeight(0).Shrink(1).Children(func() {
+			ui.Column(c).FillWidth().Shrink(0).Gap(2).Role(ui.RoleMenu).Modal().FocusGroup(ui.Vertical).Children(build)
+		})
 	})
 	if wasOpen && !*open {
 		c.AnimationFrame()
 	}
 }
 
+// MenuDivider parts the groups of a menu.
+func MenuDivider(c *ui.Context) {
+	ui.Box(c).Height(1).Margin(4, 8).Shrink(0).Background(Of(c).Scheme.Hairline()).AccessHidden(true)
+}
+
 func MenuItem(c *ui.Context, label string, icon *ui.SVG) ui.Element {
 	sc := Of(c).Scheme
+	return menuItem(c, label, icon, sc.OnSurface, sc.OnSurfaceVariant)
+}
+
+// DangerMenuItem marks an action that deletes something.
+func DangerMenuItem(c *ui.Context, label string, icon *ui.SVG) ui.Element {
+	sc := Of(c).Scheme
+	return menuItem(c, label, icon, sc.Error, sc.Error)
+}
+
+func menuItem(c *ui.Context, label string, icon *ui.SVG, ink, iconInk ui.Color) ui.Element {
 	b := ui.ButtonBase(c.Key("menu-" + label))
-	b.Height(48).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(Medium).Cursor(ui.CursorPointer).Label(label).Role(ui.RoleMenuItem).
-		Background(StateFill(ui.Transparent, sc.OnSurface, b.Hovered(), b.Pressed(), b.FocusVisible()))
+	b.Height(38).PaddingX(12).Gap(12).AlignItems(ui.Center).Radius(10).Cursor(ui.CursorPointer).Label(label).Role(ui.RoleMenuItem).
+		Background(StateFill(ui.Transparent, ink, b.Hovered(), b.Pressed(), b.FocusVisible()))
 	b.Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).FontSize(24).TextColor(sc.OnSurfaceVariant)
+			ui.Icon(c, icon).FontSize(20).TextColor(iconInk)
 		}
-		LabelLarge.Style(ui.Text(c, label), false).TextColor(sc.OnSurface).SingleLine().Grow(1).FontSize(15)
+		LabelLarge.Style(ui.Text(c, label), false).TextColor(ink).SingleLine().Grow(1)
 	})
 	return b
 }
@@ -178,7 +198,7 @@ func ArtRect(c *ui.Context, art *ui.Bitmap, width, height, radius float32, overl
 	box.Children(func() {
 		if art == nil {
 			ui.Box(c).Fill().Center().Children(func() {
-				ui.Icon(c, IconMusicNote).FontSize(max(min(width, height)*0.4, 18)).TextColor(sc.OnSurfaceVariant.Alpha(0.6))
+				ui.Icon(c, IconMusicNote).FontSize(max(min(width, height)*0.4, 18)).TextColor(sc.OnSurfaceVariant.Alpha(0.5))
 			})
 		} else {
 			ui.Image(c, art).Key("art").Fill().Radius(radius).ContentTransition(ui.ContentTransition{}).Fit(ui.Cover)
@@ -186,6 +206,11 @@ func ArtRect(c *ui.Context, art *ui.Bitmap, width, height, radius float32, overl
 		for _, overlay := range overlays {
 			overlay()
 		}
+	})
+	// The edge keeps a dark cover from melting into a dark page.
+	edge := sc.Hairline()
+	box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		p.Stroke(ui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: r.W - 1, H: r.H - 1}, edge, min(radius, min(r.W, r.H)/2), 1)
 	})
 	return box
 }
@@ -276,7 +301,11 @@ func (s *CarouselState) VisibleRange(count int, itemWidth, gap, padding float32,
 
 const carouselUnmeasuredItems = 4
 
-const carouselFoot float32 = 8
+// Room inside the clipped row for a hovered card to rise and cast its shadow.
+const (
+	carouselHead float32 = 10
+	carouselFoot float32 = 20
+)
 
 func Carousel(c *ui.Context, s *CarouselState, key any, gap, padX float32, items func()) ui.Element {
 	if s.gliding {
@@ -289,7 +318,7 @@ func Carousel(c *ui.Context, s *CarouselState, key any, gap, padX float32, items
 		}
 	}
 	row := ui.ScrollHorizontal(c.Key(key)).TrackScroll(&s.ScrollState).Gap(gap).AlignItems(ui.Start).
-		Padding(0, padX, carouselFoot, padX).Scrollbars(false).Margin(0, 0, 12)
+		Padding(carouselHead, padX, carouselFoot, padX).Scrollbars(false).Margin(-carouselHead, 0, 0)
 	row.Children(items)
 	s.view = row.Bounds().W
 	return row

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -55,8 +56,26 @@ func (a *app) cardMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 		a.songMenu(c, anchor, key, item, songOptions{})
 		return
 	}
-	m3.Menu(c, anchor, &a.menu.open, 232, func() {
+	m3.Menu(c, anchor, &a.menu.open, 248, func() {
 		close := func() { a.menu.close() }
+		a.menuHeader(c, item)
+		if target.Kind == youtube.TargetAlbum || target.Kind == youtube.TargetPlaylist {
+			if m3.MenuItem(c, "Play", m3.IconPlay).Clicked() {
+				a.playCollection(item, key, false)
+				close()
+			}
+			for _, next := range []bool{true, false} {
+				label, icon := "Add to queue", m3.IconQueue
+				if next {
+					label, icon = "Play next", m3.IconNext
+				}
+				if m3.MenuItem(c, label, icon).Clicked() {
+					a.withCollectionTracks(item, key, true, func(songs []youtube.MusicItem, _ string) { a.enqueueAll(songs, item.Title, next) })
+					close()
+				}
+			}
+			m3.MenuDivider(c)
+		}
 		label := ""
 		icon := m3.IconChevronRight
 		switch target.Kind {
@@ -91,7 +110,7 @@ func (a *app) cardMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 		}
 		if (target.Kind == youtube.TargetAlbum || target.Kind == youtube.TargetPlaylist) && a.downloads.dir != "" {
 			if _, _, saved, _ := a.collectionDownload(target.ID); saved {
-				if m3.MenuItem(c, "Remove download", m3.IconDelete).Clicked() {
+				if m3.DangerMenuItem(c, "Remove download", m3.IconDelete).Clicked() {
 					a.removeCollectionDownload(target.ID)
 					close()
 				}
@@ -100,12 +119,15 @@ func (a *app) cardMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 				close()
 			}
 		}
+		if target.Kind == youtube.TargetArtist {
+			a.blockMenuItem(c, target.ID, item.Title, close)
+		}
 		if target.ID != "" && m3.MenuItem(c, "Copy link", m3.IconCopy).Clicked() {
 			c.WriteClipboard(youtube.BrowseURL(target.ID))
 			c.Toast("Link copied")
 			close()
 		}
-		if target.Kind == youtube.TargetPlaylist && m3.MenuItem(c, "Delete playlist", m3.IconDelete).Clicked() {
+		if target.Kind == youtube.TargetPlaylist && m3.DangerMenuItem(c, "Delete playlist", m3.IconDelete).Clicked() {
 			a.askDeletePlaylist(target.ID, item.Title)
 			close()
 		}
@@ -119,17 +141,25 @@ func (a *app) songMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 	m3.Menu(c, anchor, &a.menu.open, 232, func() {
 		close := func() { a.menu.close() }
 		entry := func(label string, icon *ui.SVG) ui.Element {
-			return m3.MenuItem(c, label, icon).Height(40)
+			return m3.MenuItem(c, label, icon).Height(36)
 		}
 		if a.menu.copying {
 			a.copyMenuPage(c, entry, item, close)
 			return
+		}
+		if o.list != queueList {
+			a.menuHeader(c, item)
 		}
 		if artistID := item.ArtistID(); artistID != "" {
 			if entry("Go to artist", m3.IconPerson).Clicked() {
 				a.openTarget(youtube.Target{Kind: youtube.TargetArtist, ID: artistID}, detail{})
 				close()
 			}
+		}
+		if target, name := albumOf(item); target.ID != "" && entry("Go to album", m3.IconAlbum).Clicked() {
+			a.nowPlaying.closing = a.nowPlaying.open
+			a.openTarget(target, detail{title: name, art: item.Thumbnail})
+			close()
 		}
 		if o.list == "queue" {
 			a.queueMenuItems(o.position, entry, close)
@@ -181,6 +211,15 @@ func (a *app) songMenu(c *ui.Context, anchor ui.Element, key string, item youtub
 			a.removeFromPlaylist(playlistID, item)
 			close()
 		}
+		m3.MenuDivider(c)
+		if entry("About this song", m3.IconInfo).Clicked() {
+			a.openAboutSong(item)
+			close()
+		}
+		if artistID := item.ArtistID(); artistID != "" && entry("Block artist", m3.IconVisibilityOff).Clicked() {
+			a.setArtistBlocked(artistID, item.Artist, true)
+			close()
+		}
 		if entry("Copy", m3.IconCopy).Clicked() {
 			a.menu.copying = true
 		}
@@ -215,9 +254,20 @@ func (a *app) copyMenuPage(c *ui.Context, entry func(string, *ui.SVG) ui.Element
 		c.Toast("Artist copied")
 		close()
 	}
+	if item.VideoID != "" && entry("Open in YouTube Music", m3.IconOpenInNew).Clicked() {
+		if err := a.openURL(youtube.WatchURL(item.VideoID)); err != nil {
+			a.notice = "Could not open the browser"
+		}
+		close()
+	}
 	if entry("Copy link", m3.IconCopy).Clicked() {
 		c.WriteClipboard(youtube.WatchURL(item.VideoID))
 		c.Toast("Link copied")
+		close()
+	}
+	if item.VideoID != "" && !item.IsEpisode() && entry("Copy link for any app", m3.IconOpenInNew).Clicked() {
+		c.WriteClipboard("https://song.link/y/" + url.PathEscape(item.VideoID))
+		c.Toast("Link copied. It opens in Spotify, Apple Music and more")
 		close()
 	}
 }
@@ -257,6 +307,18 @@ func (a *app) queueMenuItems(index int, entry func(string, *ui.SVG) ui.Element, 
 	})
 }
 
+func (a *app) blockMenuItem(c *ui.Context, id, name string, close func()) {
+	blocked := a.artistBlocked(id)
+	label, icon := "Block artist", m3.IconVisibilityOff
+	if blocked {
+		label, icon = "Unblock artist", m3.IconPerson
+	}
+	if id != "" && m3.MenuItem(c, label, icon).Clicked() {
+		a.setArtistBlocked(id, name, !blocked)
+		close()
+	}
+}
+
 func (a *app) heroMenu(c *ui.Context, anchor ui.Element) {
 	if !a.menu.owns("hero") {
 		return
@@ -274,12 +336,15 @@ func (a *app) heroMenu(c *ui.Context, anchor ui.Element) {
 				close()
 			}
 		}
+		if r.target == youtube.TargetArtist {
+			a.blockMenuItem(c, id, a.page.detail.title, close)
+		}
 		if id != "" && m3.MenuItem(c, "Copy link", m3.IconCopy).Clicked() {
 			c.WriteClipboard(youtube.BrowseURL(id))
 			c.Toast("Link copied")
 			close()
 		}
-		if r.id == routePlaylist && m3.MenuItem(c, "Delete playlist", m3.IconDelete).Clicked() {
+		if r.id == routePlaylist && m3.DangerMenuItem(c, "Delete playlist", m3.IconDelete).Clicked() {
 			a.askDeletePlaylist(id, a.page.detail.title)
 			close()
 		}

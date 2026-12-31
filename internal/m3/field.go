@@ -53,17 +53,18 @@ func SearchBar(c *ui.Context, spec SearchSpec) (result SearchResult, bar, field 
 		if spec.Container.A != 0 {
 			container = spec.Container
 		}
-		border, borderWidth := sc.OutlineVariant.Alpha(0.55), float32(1)
+		border, borderWidth := sc.Hairline(), float32(1)
 		if bar.FocusWithin() {
 			if spec.Container.A != 0 {
 				container = Layer(container, sc.OnSurface, 0.08)
 			} else {
 				container = sc.SurfaceContainerHighest
 			}
-			border, borderWidth = sc.Primary, 2
+			border, borderWidth = sc.Primary, 1.5
+			bar.Shadow(0, 0, 0, 4, sc.Primary.Alpha(0.16))
 		} else if bar.Hovered() {
 			container = Layer(container, sc.OnSurface, StateHover)
-			border = sc.Outline.Alpha(0.75)
+			border = sc.OnSurface.Alpha(0.18)
 		}
 		bar.PaddingX(16).Radius(Full).Border(borderWidth, border).Background(container).Transition(Fade(EffectsFast)).Cursor(ui.CursorText)
 	}
@@ -73,10 +74,10 @@ func SearchBar(c *ui.Context, spec SearchSpec) (result SearchResult, bar, field 
 				result.Dismissed = true
 			}
 		} else {
-			ui.Icon(c, IconSearch).FontSize(24).TextColor(sc.OnSurfaceVariant)
+			ui.Icon(c, IconSearch).FontSize(22).TextColor(pick(bar.FocusWithin(), sc.Primary, sc.OnSurfaceVariant))
 		}
 		input := ui.TextInputBase(c.Key("input"), spec.Value).Placeholder(spec.Placeholder).Label(spec.Placeholder).
-			Grow(1).MinWidth(0).FontSize(16).TextColor(sc.OnSurface).Padding(0, spec.TrailingPadding, 0, 0).FocusRing(false)
+			Grow(1).MinWidth(0).FontSize(15).TextColor(sc.OnSurface).Padding(0, spec.TrailingPadding, 0, 0).FocusRing(false)
 		field = input
 		if spec.Focus != nil {
 			input.Bind(spec.Focus)

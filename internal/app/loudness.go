@@ -14,7 +14,11 @@ const loudnessTimeout = 15 * time.Second
 func (a *app) applyLoudness() {
 	value, ok := a.loudnessMap.Get(a.current.VideoID)
 	a.loudness, a.loudnessOK = value.LoudnessDB, ok
-	a.player.SetVolume(playbackVolume(a.volume, a.loudness, a.loudnessOK && a.settings.NormalizeLoudness, a.settings.LogVolume))
+	a.player.SetVolume(a.outputVolume())
+}
+
+func (a *app) outputVolume() float64 {
+	return playbackVolume(a.volume, a.loudness, a.loudnessOK && a.settings.NormalizeLoudness, a.settings.LogVolume)
 }
 
 const loudnessWait = 2 * time.Second

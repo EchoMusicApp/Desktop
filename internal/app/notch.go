@@ -187,7 +187,7 @@ func (a *app) notchView(c *ui.Context) {
 	}
 	base := a.resolveTheme(c)
 	style := base.Style
-	if style == m3.Gradient {
+	if style.Glows() {
 		style = m3.Vibrant
 	}
 	themeCopy := *m3.New(m3.Config{Seed: base.Seed, Mode: m3.Dark, Style: style, Font: base.Font}, true)

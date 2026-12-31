@@ -64,11 +64,11 @@ func (a *app) lastFMCredentialsForm(c *ui.Context) {
 		})
 		ui.Column(c).Gap(8).Children(func() {
 			ui.TextInputBase(c.Key("lastfm-api-key"), &s.apiKeyInput).
-				FillWidth().Height(44).Padding(10, 12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).
+				FillWidth().Height(44).Padding(10, 12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).Border(1, sc.Hairline()).
 				TextColor(sc.OnSurface).FontSize(14).Label("API key").Placeholder("API key").
 				OnSubmit(a.saveLastFMCredentials)
 			ui.TextInputBase(c.Key("lastfm-api-secret"), &s.apiSecretInput).
-				Password().FillWidth().Height(44).Padding(10, 12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).
+				Password().FillWidth().Height(44).Padding(10, 12).Radius(m3.Medium).Background(sc.SurfaceContainerHigh).Border(1, sc.Hairline()).
 				TextColor(sc.OnSurface).FontSize(14).Label("Shared secret").Placeholder("Shared secret").
 				OnSubmit(a.saveLastFMCredentials)
 		})
@@ -212,7 +212,9 @@ func (a *app) disconnectLastFM() {
 	s.connect.stop()
 	s.load.stop()
 	s.flush.stop()
-	s.listen = nil
+	if a.settings.ListenBrainzUser == "" {
+		s.listen = nil
+	}
 	s.session, s.reconnect, s.connectErr = "", false, ""
 	a.settings.LastFMUser, a.settings.LastFMPaused = "", false
 	s.outbox.Clear()
@@ -236,10 +238,14 @@ func (a *app) setLastFMPaused(paused bool) {
 		return
 	}
 	a.settings.LastFMPaused = paused
-	a.scrobble.listen = nil
+	if a.settings.ListenBrainzUser == "" {
+		a.scrobble.listen = nil
+	}
 	a.saveSettings()
 	if !paused {
-		a.followCurrent()
+		if a.scrobble.listen == nil {
+			a.followCurrent()
+		}
 		a.flushScrobbles()
 	}
 }

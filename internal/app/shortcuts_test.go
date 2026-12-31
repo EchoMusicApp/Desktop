@@ -179,7 +179,7 @@ func TestKeyboardMenusKeepFocusAndRunActions(t *testing.T) {
 		path, title, first, last, link string
 	}{
 		{"/album/MPREb_test", "Album Track One", "Play next", "Copy", "https://music.youtube.com/watch?v=vid-3"},
-		{"/home", "Deep Focus", "Open album", "Copy link", "https://music.youtube.com/browse/MPREb_test"},
+		{"/home", "Deep Focus", "Play", "Copy link", "https://music.youtube.com/browse/MPREb_test"},
 	} {
 		t.Run(item.title, func(t *testing.T) {
 			a := newTestApp(t)

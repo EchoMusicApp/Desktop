@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
@@ -21,6 +22,7 @@ type songOptions struct {
 	track       int
 	inset       bool
 	directQueue bool
+	playedAt    string // shown in place of the length
 	source      string
 	compact     bool
 	calls       rowCalls
@@ -115,12 +117,15 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 	playingQueueRow := o.list == queueList && o.position == a.queue.index
 	radius := c.Theme().Radius
 	height, artSize, padding, gap, iconSize := float32(rowHeight), float32(48), float32(8), float32(12), float32(24)
-	titleRole, subtitleRole := m3.BodyLarge, m3.BodyMedium
+	titleRole, subtitleRole := m3.TitleMedium, m3.BodyMedium
 	artPixels := 128
 	described := o.inset && item.Description != ""
 	switch {
 	case o.compact:
 		height, artSize, padding, gap, iconSize, artPixels = 44, 32, 4, 8, 20, 96
+		titleRole, subtitleRole = m3.TitleSmall, m3.BodySmall
+	case a.settings.CompactRows && !described && o.list != queueList:
+		height, artSize, padding, gap, artPixels = 50, 38, 6, 12, 96
 		titleRole, subtitleRole = m3.TitleSmall, m3.BodySmall
 	case described:
 		height, artSize, gap, artPixels = 120, 96, 16, 256
@@ -132,7 +137,16 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 	}
 	container := ui.Transparent
 	if playing {
-		container = sc.SecondaryContainer
+		container = sc.Primary.Alpha(0.14)
+		if a.total > 0 {
+			done := float32(min(a.scrub/a.total.Seconds(), 1))
+			row.DrawOver(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W * done, H: 2}, sc.Primary, 1)
+			})
+		}
+	}
+	if o.list == queueList && o.position < a.queue.index {
+		row.Opacity(0.55)
 	}
 	var main, menuButton, menuAnchor, queueButton, playNextButton, actions ui.Element
 	hasAnchor := false
@@ -154,7 +168,7 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 		main.Children(func() {
 			titleColour, subColour := sc.OnSurface, sc.OnSurfaceVariant
 			if playing {
-				titleColour, subColour = sc.OnSecondaryContainer, sc.OnSecondaryContainer.Alpha(0.8)
+				titleColour = sc.Primary
 			} else if selected {
 				titleColour, subColour = sc.OnPrimary, sc.OnPrimary.Alpha(0.8)
 			}
@@ -168,7 +182,7 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 					case hovered && isSong:
 						ui.Icon(c, m3.IconPlay).FontSize(iconSize).TextColor(sc.OnSurface)
 					default:
-						m3.Text(c, m3.BodyLarge, strconv.Itoa(o.number)).TextColor(sc.OnSurfaceVariant)
+						m3.Text(c, m3.BodyMedium, strconv.Itoa(o.number)).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
 					}
 				})
 			} else {
@@ -176,9 +190,9 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 				if item.IsWide() {
 					artWidth = float32(int(artSize * 16 / 9))
 				}
-				a.artRect(c, item.Thumbnail, artPixels, artWidth, artSize, artRadius(item, m3.Medium), func() {
+				a.artRect(c, item.Thumbnail, artPixels, artWidth, artSize, artRadius(item, m3.Small), func() {
 					if isSong && (playing || hovered) {
-						ui.Box(c).Fill().Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).Radius(artRadius(item, m3.Medium)).Center().Background(sc.Scrim.Alpha(0.45)).Children(func() {
+						ui.Box(c).Fill().Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).Radius(artRadius(item, m3.Small)).Center().Background(sc.Scrim.Alpha(0.5)).Children(func() {
 							switch {
 							case playing && a.loading():
 								m3.LoadingIndicatorIn(c, iconSize, ui.RGB(255, 255, 255))
@@ -199,6 +213,9 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 				if playing {
 					title.FontWeight(600)
 				}
+				if full := longTitle(item.Title, 44); full != "" {
+					title.Tooltip(full)
+				}
 				if described {
 					m3.Text(c, m3.BodyMedium, item.Description).MaxLines(2).TextColor(subColour).Padding(2, 0)
 				}
@@ -206,13 +223,20 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 					m3.Text(c, subtitleRole, item.Subtitle).SingleLine().TextColor(subColour)
 				}
 			})
+			if isSong && item.Like == youtube.Liked {
+				ui.Icon(c, m3.IconFavorite).FontSize(16).TextColor(sc.Primary).Label("Liked")
+			}
+			if isSong && o.list != queueList && a.downloading(item.VideoID) {
+				m3.LoadingIndicatorIn(c, 18, sc.Primary).Label("Downloading")
+			}
 			showsDownloadMark := isSong && o.list != queueList && a.isDownloaded(item.VideoID)
 			if showsDownloadMark {
-				ui.Icon(c, m3.IconDownloadDone).FontSize(18).TextColor(subColour).Label("Downloaded")
+				ui.Icon(c, m3.IconDownloadDone).FontSize(18).TextColor(sc.Primary).Label("Downloaded")
 			}
 			buttons := isSong && !o.compact && !playingQueueRow
+			trailing := cmp.Or(o.playedAt, item.Duration)
 			switch {
-			case item.Duration != "" || buttons:
+			case trailing != "" || buttons:
 				ui.Row(c).Shrink(0).Gap(rowActionGap).AlignItems(ui.Center).Children(func() {
 					if buttons {
 						actions = ui.Row(c).Shrink(0).Gap(-5).Children(func() {
@@ -230,13 +254,13 @@ func (a *app) songRow(c *ui.Context, item youtube.MusicItem, queue []youtube.Mus
 							})
 						})
 					}
-					if item.Duration != "" {
-						m3.Text(c, m3.BodyMedium, item.Duration).SingleLine().
+					if trailing != "" {
+						m3.Text(c, m3.BodyMedium, trailing).SingleLine().
 							TextColor(subColour).Shrink(0).FontFeatures("tnum")
 					}
 				})
 			case !isSong:
-				ui.Icon(c, m3.IconChevronRight).FontSize(24).TextColor(sc.OnSurfaceVariant)
+				ui.Icon(c, m3.IconChevronRight).FontSize(20).TextColor(sc.OnSurfaceVariant)
 			}
 			menuAnchor, hasAnchor = a.menu.pointerAnchor(c, key)
 		})

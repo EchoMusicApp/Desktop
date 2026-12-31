@@ -662,8 +662,8 @@ func artistPage() string {
 
 const searchResponse = `{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{
 	"header":{"chipCloudRenderer":{"chips":[
-		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Songs"}]},"navigationEndpoint":{"searchEndpoint":{"query":"yor","params":"EgWKAQIIAWoSEAUQAxAJ"}}}},
-		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Albums"}]},"navigationEndpoint":{"searchEndpoint":{"query":"yor","params":"EgWKAQIYAWoSEAUQAxAJ"}}}}
+		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Songs"}]},"navigationEndpoint":{"searchEndpoint":{"query":"yor","params":"EgWKAQIIAWoGEAUQAxAJ"}}}},
+		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Albums"}]},"navigationEndpoint":{"searchEndpoint":{"query":"yor","params":"EgWKAQIYAWoGEAUQAxAJ"}}}}
 	]}},
 	"contents":[
 		{"musicCardShelfRenderer":{
@@ -733,8 +733,8 @@ const searchMixedResponse = `{"contents":{"tabbedSearchResultsRenderer":{"tabs":
 const searchFilteredResponse = `{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{
 	"header":{"chipCloudRenderer":{"chips":[
 		{"chipCloudChipRenderer":{"navigationEndpoint":{"searchEndpoint":{"query":"yor"}}}},
-		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Songs"}]},"navigationEndpoint":{"searchEndpoint":{"query":"yor","params":"EgWKAQIIAWoSEAUQAxAJ"}}}},
-		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Albums"}]},"navigationEndpoint":{"searchEndpoint":{"query":"yor","params":"EgWKAQIYAWoSEAUQAxAJ"}}}}
+		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Songs"}]},"navigationEndpoint":{"searchEndpoint":{"query":"yor","params":"EgWKAQIIAWoGEAUQAxAJ"}}}},
+		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Albums"}]},"navigationEndpoint":{"searchEndpoint":{"query":"yor","params":"EgWKAQIYAWoGEAUQAxAJ"}}}}
 	]}},
 	"contents":[
 		{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{

@@ -39,6 +39,8 @@ func (s stored) scrobble() Scrobble {
 }
 
 type Outbox struct {
+	KeepOld bool // for services that take plays of any age, which Last.fm does not
+
 	path string
 
 	mu      sync.Mutex
@@ -87,7 +89,7 @@ func (o *Outbox) Batch(now time.Time) []Scrobble {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	cutoff := now.Add(-MaxAge).Unix()
-	if n := len(o.items); n > 0 {
+	if n := len(o.items); n > 0 && !o.KeepOld {
 		o.items = slices.DeleteFunc(o.items, func(s stored) bool { return s.StartedUnix < cutoff })
 		if len(o.items) != n {
 			o.changedLocked()

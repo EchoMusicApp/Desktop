@@ -10,8 +10,8 @@ import (
 
 const searchPageResponse = `{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{
 	"header":{"chipCloudRenderer":{"chips":[
-		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Songs"}]},"navigationEndpoint":{"searchEndpoint":{"query":"ambient","params":"EgWKAQIIAWoSEAUQAxAJ"}}}},
-		{"chipCloudChipRenderer":{"text":{"simpleText":"Albums"},"navigationEndpoint":{"searchEndpoint":{"query":"ambient","params":"EgWKAQIYAWoSEAUQAxAJ"}}}},
+		{"chipCloudChipRenderer":{"text":{"runs":[{"text":"Songs"}]},"navigationEndpoint":{"searchEndpoint":{"query":"ambient","params":"EgWKAQIIAWoGEAUQAxAJ"}}}},
+		{"chipCloudChipRenderer":{"text":{"simpleText":"Albums"},"navigationEndpoint":{"searchEndpoint":{"query":"ambient","params":"EgWKAQIYAWoGEAUQAxAJ"}}}},
 		{"chipCloudChipRenderer":{"navigationEndpoint":{"searchEndpoint":{"query":"ambient"}}}}
 	]}},
 	"contents":[

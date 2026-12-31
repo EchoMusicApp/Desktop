@@ -664,10 +664,10 @@ func TestSearchShowsYouTubesFilters(t *testing.T) {
 	if err := tt.Click("Songs"); err != nil {
 		t.Fatal(err)
 	}
-	if searches.Load() != 1 || !strings.Contains(searchBody(), "EgWKAQIIAWoSEAUQAxAJ") {
+	if searches.Load() != 1 || !strings.Contains(searchBody(), "EgWKAQIIAWoGEAUQAxAJ") {
 		t.Fatalf("the filter did not search with its parameters: %q", searchBody())
 	}
-	if !tt.HasText("Filtered Song") || a.search.params != "EgWKAQIIAWoSEAUQAxAJ" {
+	if !tt.HasText("Filtered Song") || a.search.params != "EgWKAQIIAWoGEAUQAxAJ" {
 		t.Fatalf("the filter did not show its own results: %q", tt.Texts())
 	}
 

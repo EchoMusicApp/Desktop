@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"log"
 	"strings"
@@ -73,13 +74,37 @@ func (a *app) aiDisclosure(item youtube.MusicItem) youtube.AIDisclosure {
 	return youtube.AIUnknown
 }
 
-func (a *app) excludesItem(item youtube.MusicItem) bool {
-	return a.settings.ExcludeAIGenerated && isMusicTrack(item) &&
-		a.aiDisclosure(item) == youtube.AIAlteredOrGenerated
+func (a *app) excludesItem(item youtube.MusicItem) bool { return a.excludedReason(item) != "" }
+
+// clearedToPlay is false until YouTube has said that item is not made with AI, when such songs are skipped.
+func (a *app) clearedToPlay(item youtube.MusicItem) bool {
+	return !a.hidesItem(item) && (!a.settings.ExcludeAIGenerated || !isMusicTrack(item) || a.aiDisclosure(item) == youtube.AINone)
+}
+
+func (a *app) excludedReason(item youtube.MusicItem) string {
+	switch {
+	case a.settings.ExcludeAIGenerated && isMusicTrack(item) && a.aiDisclosure(item) == youtube.AIAlteredOrGenerated:
+		return aiExcludedReason
+	case a.blocksArtistOf(item):
+		return blockedReason
+	case a.hidesItem(item):
+		return videoHiddenReason
+	}
+	return ""
+}
+
+func (a *app) excludedNotice(item youtube.MusicItem) string {
+	switch a.excludedReason(item) {
+	case blockedReason:
+		return "you blocked the artist"
+	case videoHiddenReason:
+		return "video songs are hidden"
+	}
+	return "YouTube marks it as made with AI"
 }
 
 func (a *app) visibleItems(items []youtube.MusicItem) []youtube.MusicItem {
-	if !a.settings.ExcludeAIGenerated {
+	if !a.settings.ExcludeAIGenerated && !a.hidesSongs() {
 		return items
 	}
 	kept := make([]youtube.MusicItem, 0, len(items))
@@ -118,14 +143,39 @@ func (a *app) setExcludeAIGenerated(enabled bool) {
 }
 
 func (a *app) applyAIFilterChange() {
-	if a.settings.ExcludeAIGenerated {
-		a.queue.dropMarkedAI(a.excludesItem)
-	} else if a.playErr == aiExcludedReason {
-		a.playErr, a.rawPlayErr = "", ""
+	a.queue.dropMarkedAI(a.excludesItem)
+	switch a.playErr {
+	case aiExcludedReason, blockedReason, videoHiddenReason:
+		if !a.excludesItem(a.current) {
+			a.playErr, a.rawPlayErr = "", ""
+		}
 	}
+	a.hiddenVersion++
 	a.page.rowsDirty = true
 	a.queueChanged()
+	if a.current.VideoID != "" && a.hidesItem(a.current) && a.playErr == "" {
+		a.leaveHiddenSong()
+	}
 	a.refresh()
+}
+
+// leaveHiddenSong moves on from the current song once it may no longer play.
+func (a *app) leaveHiddenSong() {
+	switch _, remote := a.activeLANPeer(); {
+	case remote:
+		if a.effectivePlaying() {
+			a.advance()
+		}
+	case a.player.Playing() || a.starting():
+		notice := a.notice
+		a.skipExcluded(a.current)
+		a.notice = cmp.Or(notice, a.notice)
+	default:
+		// Paused music stays silent; pressing play goes to the next song.
+		reason := a.excludedReason(a.current)
+		a.stopAtQueueEnd()
+		a.playErr, a.rawPlayErr = reason, reason
+	}
 }
 
 func (a *app) checkAIBeforePlay(item youtube.MusicItem, startAt time.Duration, changed bool) bool {
@@ -166,13 +216,14 @@ func (a *app) skipExcluded(item youtube.MusicItem) {
 	if title == "" {
 		title = "This song"
 	}
-	a.notice = "Skipped " + title + ": YouTube marks it as made with AI"
+	a.notice = "Skipped " + title + ": " + a.excludedNotice(item)
+	reason := a.excludedReason(item)
 	for range a.queue.len() {
 		next, ok := a.queue.next(a.settings.AutoPlay, a.repeat)
 		if !ok {
 			if a.settings.AutoPlay && a.aiRefills < maxAIRefills {
 				a.aiRefills++
-				a.playErr, a.rawPlayErr = aiExcludedReason, aiExcludedReason
+				a.playErr, a.rawPlayErr = reason, reason
 				a.upNext.waiting = true
 				a.finishEpisodeProgress(false)
 				a.player.Stop()
@@ -191,6 +242,6 @@ func (a *app) skipExcluded(item youtube.MusicItem) {
 	a.current = a.queue.current()
 	a.total = parseDuration(a.current.Duration)
 	a.scrub = 0
-	a.playErr, a.rawPlayErr = aiExcludedReason, aiExcludedReason
+	a.playErr, a.rawPlayErr = reason, reason
 	a.stopAtQueueEnd()
 }

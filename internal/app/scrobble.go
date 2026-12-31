@@ -117,7 +117,7 @@ func (a *app) beginListen(item youtube.MusicItem, automatic bool) {
 	s := &a.scrobble
 	_, queued := s.queued[item.VideoID]
 	delete(s.queued, item.VideoID)
-	if !a.scrobbling() {
+	if !a.followsListens() {
 		s.listen = nil
 		return
 	}
@@ -141,7 +141,7 @@ func (a *app) withKnownCredits(item youtube.MusicItem) youtube.MusicItem {
 }
 
 func (a *app) learnCredits(items ...youtube.MusicItem) {
-	if a.settings.LastFMUser == "" {
+	if a.settings.LastFMUser == "" && a.settings.ListenBrainzUser == "" {
 		return
 	}
 	for _, item := range items {
@@ -216,10 +216,17 @@ func (a *app) observe(at time.Time, position, total time.Duration) {
 	l := s.listen
 	switch l.Observe(at, position, total) {
 	case lastfm.Started:
-		a.sendNowPlaying(l.Track)
+		if a.scrobbling() {
+			a.sendNowPlaying(l.Track)
+		}
+		a.listenBrainzPlaying(l.Track)
 	case lastfm.Qualified:
-		s.outbox.Add(l.Scrobble(total))
-		a.flushScrobbles()
+		play := l.Scrobble(total)
+		if a.scrobbling() {
+			s.outbox.Add(play)
+			a.flushScrobbles()
+		}
+		a.listenBrainzPlayed(play)
 	case lastfm.Nothing:
 	}
 }

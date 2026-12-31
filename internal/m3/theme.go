@@ -108,12 +108,12 @@ func (t *Theme) UI(base *ui.Theme) *ui.Theme {
 	u.AccentPressed = Layer(s.Primary, s.OnPrimary, StatePress)
 	u.AccentText = s.OnPrimary
 	u.Danger = s.Error
-	u.Selection = s.Primary.Alpha(0.32)
+	u.Selection = s.Primary.Alpha(0.36)
 	u.Focus = s.Secondary
 	u.Inverse = s.InverseSurface
 	u.InverseText = s.InverseOnSurface
-	u.Scrollbar = s.Primary.Alpha(0.72)
-	u.ScrollbarWidth = 4
+	u.Scrollbar = s.OnSurface.Alpha(0.24)
+	u.ScrollbarWidth = 5
 	u.Radius = Medium
 	u.Spacing = 4
 	u.FontSize = 14
@@ -147,20 +147,21 @@ func Elevation(c *ui.Context, e ui.Element, level int) ui.Element {
 	t := Of(c)
 	k := float32(1)
 	if t.Dark {
-		k = 1.6
+		k = 2.4
 	}
 	shadow := t.Scheme.Shadow
+	// A tight contact shadow and a wide, faint one.
 	switch level {
 	case 1:
-		e.Shadow(0, 1, 2, 0, shadow.Alpha(0.30*k))
+		e.Shadow(0, 1, 3, 0, shadow.Alpha(0.14*k))
 	case 2:
-		e.Shadow(0, 1, 2, 0, shadow.Alpha(0.30*k))
+		e.Shadow(0, 1, 3, 0, shadow.Alpha(0.10*k)).Shadow(0, 4, 12, 0, shadow.Alpha(0.10*k))
 	case 3:
-		e.Shadow(0, 1, 3, 0, shadow.Alpha(0.30*k))
+		e.Shadow(0, 2, 5, 0, shadow.Alpha(0.10*k)).Shadow(0, 8, 24, 0, shadow.Alpha(0.14*k))
 	case 4:
-		e.Shadow(0, 2, 3, 0, shadow.Alpha(0.30*k))
+		e.Shadow(0, 2, 6, 0, shadow.Alpha(0.10*k)).Shadow(0, 14, 36, 0, shadow.Alpha(0.18*k))
 	case 5:
-		e.Shadow(0, 4, 4, 0, shadow.Alpha(0.30*k))
+		e.Shadow(0, 4, 10, 0, shadow.Alpha(0.12*k)).Shadow(0, 24, 60, 0, shadow.Alpha(0.24*k))
 	}
 	return e
 }
@@ -174,21 +175,21 @@ type Role struct {
 }
 
 var (
-	DisplayLarge   = Role{57, 64, 400, 500, -0.25}
-	DisplayMedium  = Role{45, 52, 400, 500, 0}
-	DisplaySmall   = Role{36, 44, 400, 500, 0}
-	HeadlineLarge  = Role{32, 40, 400, 600, 0}
-	HeadlineMedium = Role{28, 36, 400, 600, 0}
-	HeadlineSmall  = Role{24, 32, 400, 600, 0}
-	TitleLarge     = Role{22, 28, 400, 600, 0}
-	TitleMedium    = Role{16, 24, 500, 700, 0.15}
-	TitleSmall     = Role{14, 20, 500, 700, 0.1}
-	BodyLarge      = Role{16, 24, 400, 500, 0.5}
-	BodyMedium     = Role{14, 20, 400, 500, 0.25}
-	BodySmall      = Role{12, 16, 400, 500, 0.4}
-	LabelLarge     = Role{14, 20, 500, 700, 0.1}
-	LabelMedium    = Role{12, 16, 500, 700, 0.5}
-	LabelSmall     = Role{11, 16, 500, 700, 0.5}
+	DisplayLarge   = Role{57, 64, 400, 700, -1.2}
+	DisplayMedium  = Role{45, 52, 400, 700, -0.9}
+	DisplaySmall   = Role{36, 44, 400, 700, -0.7}
+	HeadlineLarge  = Role{32, 40, 400, 700, -0.6}
+	HeadlineMedium = Role{28, 36, 400, 700, -0.5}
+	HeadlineSmall  = Role{24, 32, 400, 700, -0.35}
+	TitleLarge     = Role{22, 28, 400, 700, -0.25}
+	TitleMedium    = Role{16, 24, 500, 600, 0}
+	TitleSmall     = Role{14, 20, 500, 600, 0}
+	BodyLarge      = Role{16, 24, 400, 500, 0.05}
+	BodyMedium     = Role{14, 20, 400, 500, 0.05}
+	BodySmall      = Role{12, 16, 400, 500, 0.1}
+	LabelLarge     = Role{14, 20, 500, 600, 0.05}
+	LabelMedium    = Role{12, 16, 500, 600, 0.2}
+	LabelSmall     = Role{11, 16, 500, 600, 0.25}
 )
 
 func (r Role) Style(e ui.Element, emphasized bool) ui.Element {

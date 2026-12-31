@@ -13,12 +13,14 @@ import (
 )
 
 const (
-	cardWidth     = 160
+	cardWidth     = 168
 	cardArt       = cardWidth
 	cardWideWidth = 284
 	cardWideArtH  = 160
-	cardGap       = 4
+	cardGap       = 16
+	cardLift      = 5
 	shelfGap      = 8
+	cardShelfGap  = 20
 	columnWidth   = 392
 	minTopColumn  = 340
 	rowHeight     = 64
@@ -54,6 +56,7 @@ func (a *app) pageList(c *ui.Context) {
 	list := ui.List(c, a.list, len(rows), func(i int) {
 		a.rowView(c, rows, i)
 	}).Grow(1).Padding(0, 0, a.clearance()).TrackScroll(a.page.scroll).HandleInput(a.pullScroll)
+	a.topButton(c)
 	r, _ := a.route()
 	a.listWidthLastFrame = list.Bounds().W
 	first, _ := a.list.Visible()
@@ -82,7 +85,7 @@ func (a *app) rowView(c *ui.Context, rows []row, i int) {
 		if r.shelf == "playlist-sort-header" {
 			sc := m3.Of(c).Scheme
 			ui.Row(c).Padding(8, pageGutter-8, 8, pageGutter).Gap(12).AlignItems(ui.Center).Background(sc.Surface).
-				BorderWidth(0, 0, 1, 0).BorderColor(sc.OutlineVariant.Alpha(0.25)).Children(func() {
+				BorderWidth(0, 0, 1, 0).BorderColor(sc.Hairline()).Children(func() {
 				m3.EmphasizedText(c, m3.TitleLarge, r.title).SingleLine().Grow(1).MinWidth(0).TextColor(sc.OnSurface)
 				a.playlistSearch(c)
 				a.playlistSort(c)
@@ -90,6 +93,12 @@ func (a *app) rowView(c *ui.Context, rows []row, i int) {
 		} else {
 			a.sectionHeading(c, r, next, i == 0)
 		}
+	case rowLinks:
+		a.exploreLinks(c)
+	case rowRecent:
+		a.recentRow(c, r.items)
+	case rowTools:
+		a.toolsRow(c)
 	case rowCards:
 		a.cardShelf(c, r)
 	case rowColumns:
@@ -112,7 +121,7 @@ func (a *app) rowView(c *ui.Context, rows []row, i int) {
 		a.sectionHeading(c, r, false, false)
 	case rowMore:
 		ui.Row(c).Justify(ui.Center).Padding(16).Children(func() {
-			if m3.Button(c, m3.ButtonSpec{Label: r.title, Kind: m3.Tonal, Size: m3.Medium56, Key: "more"}).Clicked() {
+			if m3.Button(c, m3.ButtonSpec{Label: r.title, Kind: m3.Tonal, Size: m3.Regular48, Key: "more"}).Clicked() {
 				if r.shelf == "similar" {
 					a.moreSimilar()
 					return
@@ -149,17 +158,26 @@ func (a *app) carousel(key string) *m3.CarouselState {
 
 func (a *app) sectionHeading(c *ui.Context, r row, paged, first bool) {
 	sc := m3.Of(c).Scheme
-	top := float32(28)
+	top := float32(32)
 	if first {
-		top = 4
+		top = 8
 	}
-	ui.Row(c).Padding(top, pageGutter-8, 8, pageGutter).Gap(8).AlignItems(ui.Center).Children(func() {
-		m3.EmphasizedText(c, m3.TitleLarge, r.title).SingleLine().Grow(1).MinWidth(0).TextColor(sc.OnSurface)
+	ui.Row(c).Padding(top, pageGutter, 12, pageGutter).Gap(8).AlignItems(ui.Center).Children(func() {
+		m3.EmphasizedText(c, m3.HeadlineSmall, r.title).SingleLine().Shrink(1).MinWidth(0).TextColor(sc.OnSurface)
+		if r.body != "" {
+			m3.Text(c, m3.TitleMedium, r.body).TextColor(sc.OnSurfaceVariant).FontFeatures("tnum")
+		}
+		ui.Spacer(c)
 		if !paged {
 			return
 		}
 		if r.playAll && len(r.queue) > 0 {
-			if m3.Button(c, m3.ButtonSpec{Label: "Play all", Kind: m3.Outlined, Size: m3.Small40, Key: r.shelf + "-play-all"}).Clicked() {
+			if m3.IconButton(c, m3.IconButtonSpec{Icon: m3.IconShuffle, Label: "Shuffle " + r.title, Size: m3.ExtraSmall32, Key: r.shelf + "-shuffle"}).Clicked() {
+				_, tracks := drawFirst(r.queue)
+				a.shuffle = true
+				a.playFrom(tracks[0], tracks, 0, youtube.UpNextOptions{}, r.title)
+			}
+			if m3.Button(c, m3.ButtonSpec{Label: "Play all", Icon: m3.IconPlay, Kind: m3.Tonal, Size: m3.ExtraSmall32, Key: r.shelf + "-play-all"}).Clicked() {
 				a.playShelf(r)
 			}
 		}
@@ -170,7 +188,7 @@ func (a *app) sectionHeading(c *ui.Context, r row, paged, first bool) {
 			label string
 		}{{-1, m3.IconChevronLeft, "Earlier"}, {1, m3.IconChevronRight, "Later"}} {
 			if m3.IconButton(c, m3.IconButtonSpec{
-				Icon: step.icon, Label: step.label, Kind: m3.TonalIcon,
+				Icon: step.icon, Label: step.label, Kind: m3.OutlinedIcon,
 				Disabled: !st.CanPage(step.dir), Key: r.shelf + step.label,
 			}).Clicked() {
 				st.Page(step.dir)
@@ -203,22 +221,23 @@ func (a *app) shelfScroll(c *ui.Context) func(ev ui.InputEvent) bool {
 }
 
 func (a *app) cardShelf(c *ui.Context, r row) {
-	const gap = shelfGap
+	const gap = cardShelfGap
 	cWidth := float32(cardWidth)
 	if isWideShelf(r.items) {
 		cWidth = float32(cardWideWidth)
 	}
 	st := a.carousel(r.shelf)
 	again := st.NeedsMeasurement()
-	first, last := st.VisibleRange(len(r.items), cWidth, gap, pageGutter-8, 1)
+	first, last := st.VisibleRange(len(r.items), cWidth, gap, pageGutter, 1)
 	ui.Column(c).Children(func() {
-		m3.Carousel(c, st, r.shelf, gap, pageGutter-8, func() {
+		m3.Carousel(c, st, r.shelf, gap, pageGutter, func() {
 			shelfSpacer(c, float32(first)*(cWidth+gap)-gap)
 			for i := first; i < last; i++ {
 				a.card(c, r.items[i], r.cards[i], r.queue)
 			}
 			shelfSpacer(c, float32(len(r.items)-last)*(cWidth+gap)-gap)
 		}).HandleInput(a.shelfScroll(c))
+		shelfFades(c, st)
 	})
 	if again {
 		c.Invalidate()
@@ -237,7 +256,7 @@ func (a *app) gridColumns(r *route) int {
 }
 
 func gridInner(width float32) float32 {
-	return width - 2*(pageGutter-8)
+	return width - 2*pageGutter
 }
 
 func gridGap(width float32, columns int) float32 {
@@ -253,7 +272,7 @@ func (a *app) cardGrid(c *ui.Context, r row) {
 		width = 1000
 	}
 	gap := gridGap(width, a.page.rowsKey.columns)
-	ui.Row(c).Gap(gap).AlignItems(ui.Start).Padding(0, pageGutter-8, cardGap).Children(func() {
+	ui.Row(c).Gap(gap).AlignItems(ui.Start).Padding(cardLift, pageGutter, cardGap-cardLift).Children(func() {
 		for i, item := range r.items {
 			a.card(c, item, r.cards[i], r.queue)
 		}
@@ -268,10 +287,10 @@ func shelfSpacer(c *ui.Context, width float32) {
 
 func (a *app) columnShelf(c *ui.Context, r row) {
 	const gap = shelfGap
-	width := a.columnShelfWidth(r)
+	groups := (len(r.items) + 3) / 4
+	width := a.columnShelfWidth(groups)
 	st := a.carousel(r.shelf)
 	again := st.NeedsMeasurement()
-	groups := (len(r.items) + 3) / 4
 	first, last := st.VisibleRange(groups, width, gap, pageGutter-8, 1)
 	ui.Column(c).Children(func() {
 		m3.Carousel(c, st, r.shelf, gap, pageGutter-8, func() {
@@ -287,21 +306,24 @@ func (a *app) columnShelf(c *ui.Context, r row) {
 			}
 			shelfSpacer(c, float32(groups-last)*(width+gap)-gap)
 		}).HandleInput(a.shelfScroll(c))
+		shelfFades(c, st)
 	})
 	if again {
 		c.Invalidate()
 	}
 }
 
-func (a *app) columnShelfWidth(r row) float32 {
-	if !r.playAll || a.listWidthLastFrame <= 0 {
+func (a *app) columnShelfWidth(groups int) float32 {
+	if a.listWidthLastFrame <= 0 {
 		return columnWidth
 	}
 	inner := a.listWidthLastFrame - 2*(pageGutter-8)
-	if inner < 3*minTopColumn+2*shelfGap {
+	// Two or three columns share the page's width, so a short shelf leaves no empty side.
+	columns := float32(min(max(groups, 2), 3))
+	if inner < columns*minTopColumn+(columns-1)*shelfGap {
 		return columnWidth
 	}
-	return min(columnWidth, (inner-2*shelfGap)/3)
+	return (inner - (columns-1)*shelfGap) / columns
 }
 
 func itemKey(prefix string, item youtube.MusicItem) string {
@@ -373,7 +395,7 @@ func artRadius(item youtube.MusicItem, square float32) float32 {
 	if item.Target().Kind == youtube.TargetArtist {
 		return m3.Full
 	}
-	return 0
+	return square
 }
 
 type artKey struct {
@@ -496,25 +518,35 @@ func (a *app) card(c *ui.Context, item youtube.MusicItem, view cardView, queue [
 	}
 	card := ui.ButtonBase(c.Key(key))
 	hovered := card.Hovered()
-	card.Column().AlignItems(ui.Start).Width(curCardWidth).Shrink(0).Padding(0, 0, 12, 0).Gap(10).Radius(m3.Small).Cursor(ui.CursorPointer).
-		Background(m3.Layer(sc.Surface, sc.OnSurface, hoverOpacity(hovered || card.FocusVisible()))).
+	card.Column().AlignItems(ui.Start).Width(curCardWidth).Shrink(0).Padding(0, 0, 8, 0).Gap(12).Radius(m3.Large).Cursor(ui.CursorPointer).
 		Label(item.Title)
+	raised := float32(0)
+	if hovered || card.FocusVisible() {
+		raised = 1
+	}
+	lift := m3.Animate(card, "lift", raised, m3.EffectsSlow)
 	played, menuClicked := false, false
 	var menuButton, menuAnchor ui.Element
 	hasMenu, hasAnchor := false, false
 	card.Children(func() {
-		radius := artRadius(item, m3.ExtraLarge)
+		radius := artRadius(item, m3.Large)
 		opening := a.isOpening(key)
 		art := a.artRect(c, item.Thumbnail, 512, curArtWidth, curArtHeight, radius, func() {
 			if isNewPlaylist(item) {
 				ui.Box(c).Size(curArtWidth, curArtHeight).Radius(radius).Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
-					Background(sc.SurfaceContainerHighest).Center().Children(func() {
-					ui.Icon(c, m3.IconAdd).FontSize(max(curArtHeight*0.4, 18)).TextColor(sc.OnSurfaceVariant)
+					Background(sc.PrimaryContainer).Center().Children(func() {
+					ui.Icon(c, m3.IconAdd).FontSize(max(curArtHeight*0.28, 18)).TextColor(sc.OnPrimaryContainer)
 				})
 				return
 			}
 			if item.IsVideo() {
 				m3.VideoBadge(c, curArtHeight)
+			}
+			if a.playingFrom(item) {
+				ui.Box(c).Size(36, 36).Radius(m3.Full).Center().Background(sc.PrimaryContainer).
+					Attach(ui.AnchorBottomLeft, ui.AnchorBottomLeft).Left(10).Bottom(10).Label("Playing").Children(func() {
+					m3.Equalizer(c, 16, a.player.Playing(), sc.OnPrimaryContainer)
+				})
 			}
 			if opening {
 				ui.Box(c).Size(40, 40).Radius(m3.Full).Center().Background(sc.PrimaryContainer).
@@ -526,15 +558,15 @@ func (a *app) card(c *ui.Context, item youtube.MusicItem, view cardView, queue [
 			if kind != youtube.TargetNone {
 				menuButton = m3.IconButton(c, m3.IconButtonSpec{
 					Icon: m3.IconMore, Label: view.menuLabel, Key: view.menu,
-					Container: sc.SurfaceContainerHighest.Alpha(0.85),
-				}).Attach(ui.AnchorTopRight, ui.AnchorTopRight).Top(0).Right(0)
+					Container: sc.SurfaceContainerHighest.Alpha(0.85), Size: m3.ExtraSmall32,
+				}).Attach(ui.AnchorTopRight, ui.AnchorTopRight).Top(2).Right(2)
 				hasMenu = true
 				if !hovered && !card.FocusWithin() && !a.menu.opened(view.menu) {
 					menuButton.Opacity(0).PassThrough()
 				}
 			}
 			if kind == youtube.TargetTrack || kind == youtube.TargetAlbum || kind == youtube.TargetPlaylist || kind == youtube.TargetArtist {
-				fab := m3.FAB(c, m3.FABSpec{Icon: m3.IconPlay, Size: m3.FABSmall, Tone: m3.FABPrimary, Radius: 16, Key: "play"}).
+				fab := m3.FAB(c, m3.FABSpec{Icon: m3.IconPlay, Size: m3.FABSmall, Tone: m3.FABPrimary, Radius: 20, Key: "play"}).
 					Attach(ui.AnchorBottomRight, ui.AnchorBottomRight).Right(12).Bottom(12)
 				fab.Label(view.playLabel)
 				if !hovered && !card.FocusWithin() {
@@ -545,13 +577,23 @@ func (a *app) card(c *ui.Context, item youtube.MusicItem, view cardView, queue [
 				}
 			}
 		})
+		if lift > 0.01 {
+			art.Translate(0, -cardLift*lift).Shadow(0, 14*lift, 28, 0, sc.Shadow.Alpha(0.34*lift))
+		}
 		if item.Target().Opens() {
 			art.Transition(ui.ElementTransition{Animation: &ui.Snappy, Match: coverMatch{card: key}})
 		}
-		ui.Column(c).Width(curCardWidth).Shrink(0).Padding(0, 4, 0, 4).Gap(4).Children(func() {
-			m3.EmphasizedText(c, m3.TitleSmall, item.Title).Width(curCardWidth - 8).SingleLine().TextColor(sc.OnSurface)
+		ui.Column(c).Width(curCardWidth).Shrink(0).Gap(2).Children(func() {
+			ink := sc.OnSurface
+			if a.playingFrom(item) {
+				ink = sc.Primary
+			}
+			title := m3.EmphasizedText(c, m3.TitleSmall, item.Title).Width(curCardWidth).SingleLine().TextColor(ink)
+			if full := longTitle(item.Title, int(curCardWidth/8)); full != "" {
+				title.Tooltip(full)
+			}
 			if item.Subtitle != "" {
-				m3.Text(c, m3.BodySmall, item.Subtitle).Width(curCardWidth - 8).SingleLine().TextColor(sc.OnSurfaceVariant)
+				m3.Text(c, m3.BodySmall, item.Subtitle).Width(curCardWidth).SingleLine().TextColor(sc.OnSurfaceVariant)
 			}
 		})
 		menuAnchor, hasAnchor = a.menu.pointerAnchor(c, view.menu)

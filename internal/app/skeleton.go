@@ -11,9 +11,12 @@ import (
 
 func skeletonPulse(c *ui.Context) ui.Color {
 	sc := m3.Of(c).Scheme
+	if c.Preferences().ReduceMotion {
+		return sc.SurfaceContainerHighest.Alpha(0.5)
+	}
 	c.AnimationFrame()
 	t := float64(c.Now().UnixNano()) / 1e9
-	alpha := float32(0.42 + 0.24*(0.5+0.5*math.Sin(t*3.2)))
+	alpha := float32(0.4 + 0.24*(0.5+0.5*math.Sin(t*2.4)))
 	return sc.SurfaceContainerHighest.Alpha(alpha)
 }
 
@@ -79,10 +82,10 @@ func (a *app) cardShelfSkeleton(c *ui.Context, wide bool, tone ui.Color) {
 		w, h = float32(cardWideWidth), float32(cardWideArtH)
 	}
 	ui.Column(c).Gap(12).Children(func() {
-		ui.Row(c).Padding(16, pageGutter, 4, pageGutter).Children(func() {
+		ui.Row(c).Padding(8, pageGutter, 4, pageGutter).Children(func() {
 			skeletonBox(c, 180, 24, m3.Small, tone)
 		})
-		ui.Row(c).Padding(0, pageGutter-8).Gap(shelfGap).Clip().Children(func() {
+		ui.Row(c).Padding(0, pageGutter).Gap(cardShelfGap).Clip().Children(func() {
 			for i := 0; i < 6; i++ {
 				a.cardSkeleton(c, w, h, tone)
 			}
@@ -91,9 +94,9 @@ func (a *app) cardShelfSkeleton(c *ui.Context, wide bool, tone ui.Color) {
 }
 
 func (a *app) cardSkeleton(c *ui.Context, w, h float32, tone ui.Color) {
-	ui.Column(c).Width(w).Shrink(0).Padding(0, 0, 12, 0).Gap(10).Children(func() {
-		skeletonBox(c, w, h, m3.Medium, tone)
-		ui.Column(c).Padding(0, 4).Gap(6).Children(func() {
+	ui.Column(c).Width(w).Shrink(0).Padding(0, 0, 8, 0).Gap(12).Children(func() {
+		skeletonBox(c, w, h, m3.Large, tone)
+		ui.Column(c).Gap(6).Children(func() {
 			skeletonBox(c, w*0.82, 14, m3.Full, tone)
 			skeletonBox(c, w*0.56, 12, m3.Full, tone)
 		})
@@ -102,12 +105,12 @@ func (a *app) cardSkeleton(c *ui.Context, w, h float32, tone ui.Color) {
 
 func (a *app) columnShelfSkeleton(c *ui.Context, wide bool, tone ui.Color) {
 	ui.Column(c).Gap(8).Children(func() {
-		ui.Row(c).Padding(16, pageGutter, 4, pageGutter).Children(func() {
-			skeletonBox(c, 160, 24, m3.Small, tone)
+		ui.Row(c).Padding(8, pageGutter, 4, pageGutter).Children(func() {
+			skeletonBox(c, 180, 28, m3.Small, tone)
 		})
 		ui.Row(c).Padding(0, pageGutter-8).Gap(shelfGap).Clip().Children(func() {
 			for col := 0; col < 3; col++ {
-				ui.Column(c).Width(columnWidth).Shrink(0).Children(func() {
+				ui.Column(c).Width(a.columnShelfWidth(3)).Shrink(0).Children(func() {
 					for row := 0; row < 4; row++ {
 						a.trackRowSkeleton(c, wide, tone)
 					}
@@ -119,7 +122,7 @@ func (a *app) columnShelfSkeleton(c *ui.Context, wide bool, tone ui.Color) {
 
 func (a *app) gridSkeleton(c *ui.Context, tone ui.Color) {
 	cols := max(1, a.gridColumns(&route{grid: true}))
-	ui.Column(c).Padding(16, pageGutter-8).Gap(16).Children(func() {
+	ui.Column(c).Padding(cardLift, pageGutter).Gap(16).Children(func() {
 		for r := 0; r < 3; r++ {
 			ui.Row(c).Gap(cardGap).Children(func() {
 				for col := 0; col < cols; col++ {
@@ -146,7 +149,7 @@ func (a *app) detailSkeleton(c *ui.Context, r *route, tone ui.Color) {
 func (a *app) searchSkeleton(c *ui.Context, tone ui.Color) {
 	ui.Column(c).Padding(8, pageGutter-8).Gap(16).Children(func() {
 		ui.Row(c).Padding(12, 12).Gap(16).AlignItems(ui.Center).Children(func() {
-			skeletonBox(c, 72, 72, m3.Medium, tone)
+			skeletonBox(c, 132, 132, m3.Large, tone)
 			ui.Column(c).Gap(8).Grow(1).Children(func() {
 				skeletonBox(c, 220, 20, m3.Small, tone)
 				skeletonBox(c, 140, 14, m3.Full, tone)
@@ -162,7 +165,7 @@ func (a *app) episodeRowSkeleton(c *ui.Context, tone ui.Color) {
 	const artH = float32(96)
 	const artW = float32(170)
 	ui.Row(c).Height(120).Padding(8, 8).Gap(16).AlignItems(ui.Center).Children(func() {
-		skeletonBox(c, artW, artH, m3.Medium, tone)
+		skeletonBox(c, artW, artH, m3.Small, tone)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
 			skeletonBox(c, 280, 16, m3.Full, tone)
 			skeletonBox(c, 420, 12, m3.Full, tone)
@@ -178,7 +181,7 @@ func (a *app) trackRowSkeleton(c *ui.Context, wide bool, tone ui.Color) {
 		artW = float32(int(artH * 16 / 9))
 	}
 	ui.Row(c).Height(h).Padding(8, 8).Gap(12).AlignItems(ui.Center).Children(func() {
-		skeletonBox(c, artW, artH, m3.Medium, tone)
+		skeletonBox(c, artW, artH, m3.Small, tone)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
 			skeletonBox(c, 200, 14, m3.Full, tone)
 			skeletonBox(c, 130, 12, m3.Full, tone)

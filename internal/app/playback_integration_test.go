@@ -2019,6 +2019,7 @@ func TestSystemMediaAndHistoryNameTheArtist(t *testing.T) {
 
 func TestClickingThePlayingQueueRowTogglesPlayback(t *testing.T) {
 	a, _ := tonesApp(t, 600)
+	a.settings.HideRecent = true
 	items := tracks("a", "b")
 	a.play(items[0], items)
 	pollUntil(t, a, "a to play", func() bool { return a.player.Playing() })

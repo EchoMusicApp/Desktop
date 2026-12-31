@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -119,7 +120,7 @@ func (a *app) onNavigate() {
 	a.list.ScrollTo(0, ui.Start)
 	a.page = &pageData{rowsDirty: true, list: a.list, scroll: &ui.ScrollState{}}
 	a.pages.Delete(location)
-	if r.isDetail() {
+	if r.isDetail() || r.sub {
 		a.page.detail, _ = a.details.Get(a.path())
 	}
 	if r.load != nil && (r.needsAccount == nil || a.signedIn()) {
@@ -523,7 +524,7 @@ func normalizeMatchText(s string) string {
 	b.Grow(len(s))
 	space := false
 	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+		if unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 			space = false
 		} else if !space {

@@ -2,6 +2,7 @@ package keymap
 
 import (
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -28,6 +29,22 @@ const (
 	ZoomIn      Action = "zoomIn"
 	ZoomOut     Action = "zoomOut"
 	ResetZoom   Action = "resetZoom"
+	SeekBack    Action = "seekBack"
+	SeekForward Action = "seekForward"
+	Slower      Action = "slower"
+	Faster      Action = "faster"
+	Like        Action = "like"
+	CopyLink    Action = "copyLink"
+	NowPlaying  Action = "nowPlaying"
+	Queue       Action = "queue"
+	Lyrics      Action = "lyrics"
+	FullScreen  Action = "fullScreen"
+	Podcasts    Action = "podcasts"
+	Downloads   Action = "downloads"
+	Stats       Action = "stats"
+	GoBack      Action = "goBack"
+	Sidebar     Action = "sidebar"
+	Shortcuts   Action = "shortcuts"
 )
 
 type Binding struct {
@@ -67,19 +84,35 @@ var Actions = []Info{
 	{Mute, "Mute", "Playback", []Binding{{Cmd: true, Mods: ui.Shift, Key: ui.KeyM}}},
 	{Shuffle, "Shuffle", "Playback", []Binding{{Cmd: true, Mods: ui.Shift, Key: ui.KeyS}}},
 	{Repeat, "Repeat", "Playback", []Binding{{Cmd: true, Mods: ui.Shift, Key: ui.KeyR}}},
+	{SeekBack, "Back 10 seconds", "Playback", []Binding{cmd(ui.KeyBracketLeft)}},
+	{SeekForward, "Forward 10 seconds", "Playback", []Binding{cmd(ui.KeyBracketRight)}},
+	{Slower, "Play slower", "Playback", []Binding{{Cmd: true, Mods: ui.Shift, Key: ui.KeyComma}}},
+	{Faster, "Play faster", "Playback", []Binding{{Cmd: true, Mods: ui.Shift, Key: ui.KeyPeriod}}},
+	{Like, "Like the song", "Playback", []Binding{cmd(ui.KeyL)}},
+	{CopyLink, "Copy the song link", "Playback", []Binding{{Cmd: true, Mods: ui.Shift, Key: ui.KeyC}}},
+	{NowPlaying, "Open or close the player", "Player", []Binding{cmd(ui.KeyP)}},
+	{Queue, "Up next", "Player", []Binding{cmd(ui.KeyU)}},
+	{Lyrics, "Lyrics", "Player", []Binding{cmd(ui.KeyY)}},
+	{FullScreen, "Full screen player", "Player", []Binding{{Key: ui.KeyF11}, {Cmd: true, Mods: ui.Shift, Key: ui.KeyF}}},
 	{Search, "Search", "Navigation", []Binding{cmd(ui.KeyK), cmd(ui.KeyF)}},
 	{Home, "Home", "Navigation", []Binding{cmd(ui.Key1)}},
 	{Explore, "Explore", "Navigation", []Binding{cmd(ui.Key2)}},
 	{Library, "Library", "Navigation", []Binding{cmd(ui.Key3)}},
+	{Downloads, "Downloads", "Navigation", []Binding{cmd(ui.Key4)}},
+	{Podcasts, "Podcasts", "Navigation", []Binding{cmd(ui.Key5)}},
+	{Stats, "Listening stats", "Navigation", []Binding{cmd(ui.Key6)}},
+	{GoBack, "Go back", "Navigation", []Binding{{Mods: ui.Alt, Key: ui.KeyLeft}}},
 	{Settings, "Settings", "Navigation", []Binding{cmd(ui.KeyComma)}},
 	{Refresh, "Refresh the page", "Navigation", []Binding{cmd(ui.KeyR)}},
 	{ClosePlayer, "Close the player panel", "Navigation", []Binding{{Key: ui.KeyEscape}}},
+	{Sidebar, "Widen or narrow the side menu", "Window", []Binding{cmd(ui.KeyB)}},
+	{Shortcuts, "Show all shortcuts", "Window", []Binding{cmd(ui.KeySlash), {Key: ui.KeyF1}}},
 	{ZoomIn, "Zoom in", "Window", []Binding{cmd(ui.KeyEqual)}},
 	{ZoomOut, "Zoom out", "Window", []Binding{cmd(ui.KeyMinus)}},
 	{ResetZoom, "Actual size", "Window", []Binding{cmd(ui.Key0)}},
 }
 
-var Groups = []string{"Playback", "Navigation", "Window"}
+var Groups = []string{"Playback", "Player", "Navigation", "Window"}
 
 func Title(a Action) string {
 	for _, info := range Actions {
@@ -96,6 +129,7 @@ type Map struct {
 
 func New(overrides map[string]string) Map {
 	m := Map{bindings: make(map[Action][]Binding, len(Actions))}
+	chosen := map[Binding]Action{}
 	for _, info := range Actions {
 		m.bindings[info.Action] = info.Defaults
 	}
@@ -109,6 +143,14 @@ func New(overrides map[string]string) Map {
 			continue
 		}
 		m.bindings[info.Action] = []Binding{b}
+		chosen[b] = info.Action
+	}
+	// A key the user chose wins over the default of another action.
+	for _, info := range Actions {
+		m.bindings[info.Action] = slices.DeleteFunc(slices.Clone(m.bindings[info.Action]), func(b Binding) bool {
+			owner, taken := chosen[b]
+			return taken && owner != info.Action
+		})
 	}
 	return m
 }

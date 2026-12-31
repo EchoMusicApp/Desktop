@@ -98,6 +98,9 @@ func TestOverrides(t *testing.T) {
 	if _, taken := m.Conflict(Home, Binding{Cmd: true, Key: ui.KeyK}); taken {
 		t.Error("a key given up is still taken")
 	}
+	if got := m.Bindings(NowPlaying); len(got) != 0 {
+		t.Errorf("a chosen key still runs its old action too: %+v", got)
+	}
 }
 
 func TestHintPartsDropTheModifierAlreadyDown(t *testing.T) {
