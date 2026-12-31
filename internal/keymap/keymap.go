@@ -28,6 +28,7 @@ const (
 	ZoomIn      Action = "zoomIn"
 	ZoomOut     Action = "zoomOut"
 	ResetZoom   Action = "resetZoom"
+	History     Action = "history"
 )
 
 type Binding struct {
@@ -71,6 +72,7 @@ var Actions = []Info{
 	{Home, "Home", "Navigation", []Binding{cmd(ui.Key1)}},
 	{Explore, "Explore", "Navigation", []Binding{cmd(ui.Key2)}},
 	{Library, "Library", "Navigation", []Binding{cmd(ui.Key3)}},
+	{History, "History", "Navigation", []Binding{cmd(ui.Key4)}},
 	{Settings, "Settings", "Navigation", []Binding{cmd(ui.KeyComma)}},
 	{Refresh, "Refresh the page", "Navigation", []Binding{cmd(ui.KeyR)}},
 	{ClosePlayer, "Close the player panel", "Navigation", []Binding{{Key: ui.KeyEscape}}},

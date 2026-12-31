@@ -128,6 +128,8 @@ func (a *app) perform(action keymap.Action) {
 		a.navigate(routeExplore)
 	case keymap.Library:
 		a.navigate(routeLibrary)
+	case keymap.History:
+		a.navigate(routeHistory)
 	case keymap.Settings:
 		a.navigate(routeSettings)
 	case keymap.Refresh:

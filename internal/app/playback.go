@@ -89,6 +89,13 @@ func (a *app) playFromWithContinuation(item youtube.MusicItem, tracks []youtube.
 	if item.VideoID == "" {
 		return
 	}
+	if options.PlaylistID != "" {
+		a.currentPlaylistID = options.PlaylistID
+		a.currentPlaylistTitle = source
+	} else {
+		a.currentPlaylistID = ""
+		a.currentPlaylistTitle = ""
+	}
 	if peer, ok := a.activeLANPeer(); ok && time.Now().After(a.lanSuppressUntil) {
 		items := tracks
 		if len(items) == 0 {
@@ -167,6 +174,12 @@ func (a *app) skipUnplayable(item youtube.MusicItem) {
 	a.skipped++
 	a.notice = "Skipped " + item.Title + ": " + strings.TrimSuffix(a.playErr, ".")
 	a.noticeHelp = isFormatUnavailable(a.rawPlayErr)
+	// Clear playlist context when crossing into auto-played recommendations
+	// so skipped-into recommendations don't inherit the playlist.
+	if a.queue.hasRecommendations() && next >= a.queue.recStart {
+		a.currentPlaylistID = ""
+		a.currentPlaylistTitle = ""
+	}
 	a.startTrack(a.queue.moveTo(next), true)
 }
 
@@ -494,6 +507,12 @@ func (a *app) advance() {
 
 func (a *app) advanceLocal() {
 	if next, ok := a.queue.nextEligible(a.settings.AutoPlay, a.repeat, a.settings.AutoSkipDisliked); ok {
+		// Clear playlist context when crossing into auto-played recommendations
+		// so they don't inherit the playlist that just ended.
+		if a.queue.hasRecommendations() && next >= a.queue.recStart {
+			a.currentPlaylistID = ""
+			a.currentPlaylistTitle = ""
+		}
 		a.startNext(a.queue.moveTo(next))
 		return
 	}
