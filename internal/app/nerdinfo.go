@@ -62,6 +62,7 @@ func (t *resolveTraces) get(videoID string) (resolveTrace, bool) {
 type playingAudio struct {
 	videoID      string
 	url          string
+	playURL      string // local buffered address the player reads, when different from url
 	file         bool
 	codec        string
 	addon        string // name of the add-on that served the stream, if any

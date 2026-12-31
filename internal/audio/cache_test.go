@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +92,139 @@ func TestCacheFromDownloadToRestart(t *testing.T) {
 	path, _ = cache.Get("long")
 	if data, _ := os.ReadFile(path); !bytes.Equal(data, long) {
 		t.Error("a track downloaded by ranges was not cached byte for byte")
+	}
+}
+
+func TestPinnedSongsSurviveEvictionWithASmallLimit(t *testing.T) {
+	media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mp4")
+		_, _ = w.Write([]byte("audio for " + r.URL.Path))
+	}))
+	defer media.Close()
+	cache, _, err := Open(t.TempDir(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	cached := func(id string) bool { _, ok := cache.Get(id); return ok }
+	waitCached := func(id string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !cached(id) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s was never cached", id)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	cache.SetKeep([]string{"a", "b", "c", "d"})
+	for _, id := range []string{"a", "b", "c", "d"} {
+		cache.Add(id, media.URL+"/"+id)
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		waitCached(id)
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		if !cache.Has(id) {
+			t.Errorf("%s is not reported as cached or queued", id)
+		}
+	}
+
+	// With the window narrowed to d, the cache still keeps its limit of 2:
+	// d stays pinned and only one of the unpinned songs remains.
+	cache.SetKeep([]string{"d"})
+	if !cached("d") {
+		t.Fatal("the pinned song was evicted")
+	}
+	remaining := 0
+	for _, id := range []string{"a", "b", "c"} {
+		if cached(id) {
+			remaining++
+		}
+	}
+	if remaining != 1 {
+		t.Errorf("%d unpinned songs remain, want 1", remaining)
+	}
+
+	cache.Add("e", media.URL+"/e")
+	waitCached("e")
+	if !cached("d") || !cached("e") {
+		t.Errorf("d=%v e=%v, want both cached", cached("d"), cached("e"))
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if cached(id) {
+			t.Errorf("old song %s stayed after e was cached", id)
+		}
+	}
+
+	cache.Add("f", media.URL+"/f")
+	waitCached("f")
+	if !cached("d") || !cached("f") || cached("e") {
+		t.Errorf("after f: d=%v e=%v f=%v, want d and f", cached("d"), cached("e"), cached("f"))
+	}
+}
+
+func TestSetKeepCancelsAndDropsDownloadsOutsideTheWindow(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	started := make(chan struct{}, 1)
+	cancelled := make(chan struct{}, 1)
+	media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/old" {
+			started <- struct{}{}
+			select {
+			case <-r.Context().Done():
+				cancelled <- struct{}{}
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "audio/mp4")
+		_, _ = w.Write([]byte("audio " + r.URL.Path))
+	}))
+	defer media.Close()
+	cache, _, err := Open(t.TempDir(), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+
+	cache.Add("old", media.URL+"/old")
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first download never started")
+	}
+	cache.Add("old2", media.URL+"/old2")
+	cache.SetKeep([]string{"new"})
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a download outside the window was not cancelled")
+	}
+	cache.Add("new", media.URL+"/new")
+
+	deadline := time.Now().Add(5 * time.Second)
+	for _, ok := cache.Get("new"); !ok; _, ok = cache.Get("new") {
+		if time.Now().After(deadline) {
+			t.Fatal("new was never cached")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mu.Lock()
+	asked := append([]string(nil), seen...)
+	mu.Unlock()
+	for _, path := range asked {
+		if path == "/old2" {
+			t.Errorf("a queued download outside the window was still started: %v", asked)
+		}
+	}
+	if _, ok := cache.Get("old"); ok {
+		t.Error("a cancelled download was cached")
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/EchoMusicApp/Echo-Music/internal/audio"
@@ -52,6 +54,8 @@ type playback struct {
 	preloaded           preloadedAudio
 	preloadFailed       string
 	preloadFor          string
+	warmMu              sync.Mutex
+	warmSeq             atomic.Uint64
 	upNext              upNextState
 	queueRest           task
 	opening             task
@@ -59,7 +63,7 @@ type playback struct {
 
 	suspendedWhilePlaying bool
 
-	resumeID        string
+	resumeID         string
 	episodes         []playstate.Episode
 	episodesHydrated map[string]bool
 	episodeProgress  *episodeProgressSync
@@ -286,10 +290,16 @@ func (a *app) enqueue(item youtube.MusicItem, playNext bool) int {
 		a.notice = "Skipped " + item.Title + ": YouTube marks it as made with AI"
 		return -1
 	}
-	if a.current.VideoID == "" || a.queue.len() == 0 {
-		a.playFrom(item, nil, 0, youtube.UpNextOptions{}, "Queue")
-		a.notice = "Playing " + item.Title
-		return a.queue.index
+	if a.current.VideoID == "" {
+		index := a.queue.insert(item, playNext, a.settings.AutoPlay)
+		a.clearQueueSelection()
+		a.rememberQueued(item.VideoID)
+		a.learnCredits(item)
+		a.startLocal(item)
+		a.syncPreload()
+		a.warmUpcoming()
+		a.syncSystemMedia()
+		return index
 	}
 	index := a.queue.insert(item, playNext, a.settings.AutoPlay)
 	a.clearQueueSelection()
@@ -301,6 +311,7 @@ func (a *app) enqueue(item youtube.MusicItem, playNext bool) int {
 		a.notice = "Added " + item.Title + " to the queue"
 	}
 	a.syncPreload()
+	a.warmUpcoming()
 	a.syncSystemMedia()
 	return index
 }
@@ -373,7 +384,7 @@ func (a *app) clearUpcoming() {
 func (a *app) queueChanged() {
 	a.clearQueueSelection()
 	a.nowPlaying.queueFollow = ""
-	a.warmNext()
+	a.warmUpcoming()
 	a.syncPreload()
 	a.ensureUpNext()
 	a.syncSystemMedia()
@@ -637,7 +648,6 @@ func (a *app) pause() {
 	a.pauseLocal()
 }
 
-
 // A machine that suspends under playback tears down the audio device, and the song then needs a
 // manual restart (#69). Playing holds a keep-running request, the same one downloads use, so the
 // system stays awake while music plays; the display may still sleep, which is what a music player
@@ -775,6 +785,7 @@ func (a *app) cycleRepeat() {
 		a.sendRemoteControl(peer, lansync.ControlCommand{Action: "repeat", Repeat: rep})
 		return
 	}
+	a.warmUpcoming()
 	a.syncPreload()
 	a.syncSystemMedia()
 }
@@ -783,7 +794,10 @@ func (a *app) setAudioCacheLimit(limit int) {
 	a.settings.CacheSongs = audio.ValidLimit(limit)
 	a.cacheSongsText = strconv.Itoa(a.settings.CacheSongs)
 	cache, count := a.currentAudioCache(), a.settings.CacheSongs
-	a.run(func() { cache.SetLimit(count) })
+	if cache != nil {
+		a.run(func() { cache.SetLimit(count) })
+	}
+	a.warmUpcoming()
 	a.saveSettings()
 }
 

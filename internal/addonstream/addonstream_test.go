@@ -527,3 +527,218 @@ func TestASlowButWorkingAddonIsNotCancelledIntoAStall(t *testing.T) {
 		t.Error("a slow but working add-on was marked failed")
 	}
 }
+
+// gateRelay serves Range requests and holds each gated path mid-body until
+// its channel is closed, so a test can watch what the proxy does meanwhile.
+type gateRelay struct {
+	data    []byte
+	mu      sync.Mutex
+	gates   map[string]chan struct{}
+	started map[string]int
+	order   []string
+}
+
+func (g *gateRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimPrefix(r.URL.Path, "/")
+	g.mu.Lock()
+	g.started[key]++
+	if g.started[key] == 1 {
+		g.order = append(g.order, key)
+	}
+	gate := g.gates[key]
+	g.mu.Unlock()
+	size := int64(len(g.data))
+	start, end, ranged, ok := parseRange(r.Header.Get("Range"), size)
+	if !ok {
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	w.Header().Set("Content-Type", "audio/flac")
+	w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+	if ranged {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+		w.WriteHeader(http.StatusPartialContent)
+	}
+	pos := start
+	if gate != nil {
+		// Send one full block so the download has a visible start, then wait.
+		chunk := min(blockSize, end-pos+1)
+		if _, err := w.Write(g.data[pos : pos+chunk]); err != nil {
+			return
+		}
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		pos += chunk
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if pos <= end {
+		_, _ = w.Write(g.data[pos : end+1])
+	}
+}
+
+func (g *gateRelay) seen(key string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.started[key]
+}
+
+func (g *gateRelay) firstRequests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.order...)
+}
+
+func waitUntil(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestWarmDownloadsSongsAfterThePlayingSongOneAtATime(t *testing.T) {
+	nowGate, nextGate := make(chan struct{}), make(chan struct{})
+	relay := &gateRelay{
+		data:    testData(600 << 10),
+		gates:   map[string]chan struct{}{"now": nowGate, "next1": nextGate},
+		started: map[string]int{},
+	}
+	server := httptest.NewServer(relay)
+	t.Cleanup(server.Close)
+	p := newTestProxy(t)
+	current, err := p.Open("now", server.URL+"/now", "audio/flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the playing song's first block", func() bool { return headOf(p, "now") > 0 })
+
+	locals := p.Warm([]WarmSong{
+		{Key: "next1", Remote: server.URL + "/next1", ContentType: "audio/flac"},
+		{Key: "next2", Remote: server.URL + "/next2", ContentType: "audio/flac"},
+	})
+	if len(locals) != 2 || locals["next1"] == "" || locals["next2"] == "" {
+		t.Fatalf("Warm returned %v", locals)
+	}
+	// A background copy of a warming song waits for its turn rather than
+	// failing and holding up the cache.
+	type copied struct {
+		key  string
+		body []byte
+		err  error
+	}
+	copies := make(chan copied, 2)
+	for _, key := range []string{"next1", "next2"} {
+		key := key
+		go func() {
+			resp, err := http.Get(BackgroundCopy(locals[key]))
+			if err != nil {
+				copies <- copied{key: key, err: err}
+				return
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			copies <- copied{key: key, body: body, err: err}
+		}()
+	}
+	time.Sleep(150 * time.Millisecond)
+	if relay.seen("next1") != 0 || relay.seen("next2") != 0 {
+		t.Fatalf("background songs started while the playing song was still downloading: %v", relay.firstRequests())
+	}
+	select {
+	case c := <-copies:
+		t.Fatalf("background copy of %s finished early (%d bytes, %v)", c.key, len(c.body), c.err)
+	default:
+	}
+
+	// Finish the playing song; only then may the first background song start.
+	go func() { <-time.After(50 * time.Millisecond); close(nowGate) }()
+	if body, _ := get(t, current, ""); !bytes.Equal(body, relay.data) {
+		t.Fatal("the playing song's bytes differ")
+	}
+	waitUntil(t, "the first background song", func() bool { return relay.seen("next1") > 0 })
+	time.Sleep(150 * time.Millisecond)
+	if relay.seen("next2") != 0 {
+		t.Fatal("the second background song started before the first finished")
+	}
+	if p.current() != "now" {
+		t.Errorf("warming changed the playing song to %q", p.current())
+	}
+	close(nextGate)
+	got := map[string][]byte{}
+	for range 2 {
+		select {
+		case c := <-copies:
+			if c.err != nil {
+				t.Fatalf("background copy of %s: %v", c.key, c.err)
+			}
+			got[c.key] = c.body
+		case <-time.After(5 * time.Second):
+			t.Fatal("a background copy never finished")
+		}
+	}
+	for _, key := range []string{"next1", "next2"} {
+		if !bytes.Equal(got[key], relay.data) {
+			t.Errorf("%s copied %d bytes, want the whole song intact (%d bytes)", key, len(got[key]), len(relay.data))
+		}
+	}
+	order := relay.firstRequests()
+	if len(order) < 3 || order[0] != "now" || order[1] != "next1" || order[2] != "next2" {
+		t.Errorf("relay requests began %v, want now, next1, next2", order)
+	}
+	// Opening a warmed song reuses its download.
+	before := relay.seen("next1")
+	if again, _ := p.Open("next1", server.URL+"/next1", "audio/flac"); again != locals["next1"] {
+		t.Errorf("opening the warmed song gave %q, want %q", again, locals["next1"])
+	}
+	if body, _ := get(t, locals["next1"], ""); !bytes.Equal(body, relay.data) {
+		t.Error("the warmed song's bytes differ")
+	}
+	if relay.seen("next1") != before {
+		t.Error("opening a warmed song asked the relay again")
+	}
+}
+
+func TestWarmDropsSongsThatLeftTheWindow(t *testing.T) {
+	nowGate := make(chan struct{})
+	relay := &gateRelay{
+		data:    testData(300 << 10),
+		gates:   map[string]chan struct{}{"now": nowGate},
+		started: map[string]int{},
+	}
+	server := httptest.NewServer(relay)
+	t.Cleanup(server.Close)
+	p := newTestProxy(t)
+	p.Open("now", server.URL+"/now", "audio/flac")
+	waitUntil(t, "the playing song's first block", func() bool { return headOf(p, "now") > 0 })
+	p.Warm([]WarmSong{
+		{Key: "old", Remote: server.URL + "/old", ContentType: "audio/flac"},
+		{Key: "kept", Remote: server.URL + "/kept", ContentType: "audio/flac"},
+	})
+	locals := p.Warm([]WarmSong{
+		{Key: "kept", Remote: server.URL + "/kept", ContentType: "audio/flac"},
+		{Key: "new", Remote: server.URL + "/new", ContentType: "audio/flac"},
+	})
+	if _, ok := locals["old"]; ok {
+		t.Errorf("a song out of the window was still returned: %v", locals)
+	}
+	p.mu.Lock()
+	_, hasOld := p.files["old"]
+	p.mu.Unlock()
+	if hasOld {
+		t.Error("a song out of the window was still kept for warming")
+	}
+	close(nowGate)
+	waitUntil(t, "the kept song to warm", func() bool { return headOf(p, "kept") == int64(len(relay.data)) })
+	waitUntil(t, "the new song to warm", func() bool { return headOf(p, "new") == int64(len(relay.data)) })
+	if relay.seen("old") != 0 {
+		t.Error("a song that left the window was downloaded")
+	}
+}
