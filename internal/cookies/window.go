@@ -48,6 +48,7 @@ type WindowOptions struct {
 	Poll       time.Duration
 	Settle     time.Duration
 
+	kind        string
 	family      browserFamily
 	profileRoot string
 	read        profileReader
@@ -130,7 +131,7 @@ func SignInWindow(ctx context.Context, options WindowOptions) (string, error) {
 
 func (o WindowOptions) browser(ctx context.Context, canReadFirefox bool) (candidate, bool) {
 	if o.Executable != "" {
-		return candidate{family: o.family, path: o.Executable, profileRoot: o.profileRoot}, true
+		return candidate{kind: o.kind, family: o.family, path: o.Executable, profileRoot: o.profileRoot}, true
 	}
 	return findBrowser(ctx, canReadFirefox)
 }
@@ -171,7 +172,8 @@ func cookieDatabaseModTime(profile string) time.Time {
 func (b candidate) windowArgs(profile, url string) []string {
 	switch b.family {
 	case chromiumFamily:
-		return chromiumWindowArgs(profile, url)
+		isEdge := b.kind == "edge" || strings.Contains(strings.ToLower(filepath.Base(b.path)), "edge")
+		return chromiumWindowArgs(profile, url, isEdge)
 	case firefoxFamily:
 		return firefoxWindowArgs(profile, url)
 	default:
@@ -179,14 +181,13 @@ func (b candidate) windowArgs(profile, url string) []string {
 	}
 }
 
-func chromiumWindowArgs(profile, url string) []string {
+func chromiumWindowArgs(profile, url string, isEdge bool) []string {
 	args := []string{
 		"--user-data-dir=" + profile,
 		"--remote-debugging-port=0",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-sync",
-		"--disable-blink-features=AutomationControlled",
 	}
 	switch runtime.GOOS {
 	case "linux":
@@ -194,7 +195,9 @@ func chromiumWindowArgs(profile, url string) []string {
 	case "darwin":
 		args = append(args, "--use-mock-keychain")
 	case "windows":
-		args = append(args, "--edge-skip-compat-layer-relaunch")
+		if isEdge {
+			args = append(args, "--edge-skip-compat-layer-relaunch")
+		}
 	}
 	return append(args, url)
 }

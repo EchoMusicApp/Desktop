@@ -17,7 +17,7 @@ import (
 )
 
 func (a *app) lanSyncEnabled() bool {
-	return a.settings.LANSync == nil || *a.settings.LANSync
+	return a.settings.LANSync != nil && *a.settings.LANSync
 }
 
 func (a *app) syncLANSync() {
@@ -29,6 +29,7 @@ func (a *app) syncLANSync() {
 		return
 	}
 	mgr := lansync.NewManager(a.settings.DeviceID, a.settings.DeviceName, "desktop", &appLANHandler{a: a})
+	mgr.SetPairing(a.settings.PairedPeerID, a.settings.PairToken, a.settings.SyncKey)
 	if a.settings.DeviceID == "" {
 		a.settings.DeviceID = mgr.DeviceID()
 		a.saveSettings()
@@ -232,6 +233,10 @@ func (h *appLANHandler) OnUnpair(deviceID string) {
 			h.a.settings.PairedPeerID = ""
 			h.a.settings.PairedPeerName = ""
 			h.a.settings.PairToken = ""
+			h.a.settings.SyncKey = ""
+			if h.a.lan != nil {
+				h.a.lan.SetPairing("", "", "")
+			}
 			h.a.saveSettings()
 			h.a.appendSyncLog("Unpaired by remote device")
 			h.a.refresh()
@@ -602,13 +607,17 @@ func (a *app) pullHandoffFromPeer(peer lansync.Peer) {
 }
 
 func (a *app) refreshLANRemoteStates() {
-	if a.lan == nil || len(a.lanPeers) == 0 {
+	if a.lan == nil || a.settings.PairedPeerID == "" || len(a.lanPeers) == 0 {
 		return
 	}
 	mgr := a.lan
+	pairedID := a.settings.PairedPeerID
 	peers := append([]lansync.Peer(nil), a.lanPeers...)
 	a.run(func() {
 		for _, peer := range peers {
+			if peer.ID != pairedID {
+				continue
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			st, err := mgr.FetchState(ctx, peer)
 			cancel()
@@ -631,14 +640,18 @@ func (a *app) refreshLANRemoteStates() {
 }
 
 func (a *app) syncEpisodesWithPeers() {
-	if a.lan == nil || len(a.lanPeers) == 0 {
+	if a.lan == nil || a.settings.PairedPeerID == "" || len(a.lanPeers) == 0 {
 		return
 	}
 	mgr := a.lan
+	pairedID := a.settings.PairedPeerID
 	peers := append([]lansync.Peer(nil), a.lanPeers...)
 	local := a.localEpisodesDTO()
 	a.run(func() {
 		for _, peer := range peers {
+			if peer.ID != pairedID {
+				continue
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			merged, err := mgr.SyncEpisodes(ctx, peer, local)
 			cancel()
