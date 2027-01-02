@@ -99,6 +99,7 @@ func TestHTTPControlHandoffAndEpisodeSync(t *testing.T) {
 		episodes: []EpisodeDTO{{VideoID: "ep1", PositionMs: 30000, UpdatedAt: 100}},
 	}
 	mgr := NewManager("desk-1", "Mac", "desktop", h)
+	mgr.SetPairAuth("test-token", "desk-1")
 	if err := mgr.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

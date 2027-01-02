@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -165,13 +166,59 @@ type Manager struct {
 	platform   string
 	handler    Handler
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	srv    *http.Server
-	ln     net.Listener
-	mdns   *mdnsService
-	port   int
-	client *http.Client
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	srv          *http.Server
+	ln           net.Listener
+	mdns         *mdnsService
+	port         int
+	client       *http.Client
+	pairToken    string
+	pairedPeerID string
+}
+
+// SetPairAuth configures the bearer token and paired peer identity used by
+// both the HTTP server and outgoing client RPCs. Empty values disable access.
+func (m *Manager) SetPairAuth(token, pairedPeerID string) {
+	m.mu.Lock()
+	m.pairToken = token
+	m.pairedPeerID = pairedPeerID
+	m.mu.Unlock()
+}
+
+func (m *Manager) pairAuth() (string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pairToken, m.pairedPeerID
+}
+
+func (m *Manager) requirePairAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pair/start" || r.URL.Path == "/v1/pair/verify" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		token, peerID := m.pairAuth()
+		if token == "" || peerID == "" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 ||
+			r.Header.Get("X-EchoMusic-Peer-ID") != peerID {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (m *Manager) setClientAuthHeaders(req *http.Request) {
+	token, _ := m.pairAuth()
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("X-EchoMusic-Peer-ID", m.deviceID)
 }
 
 func NewManager(deviceID, deviceName, platform string, handler Handler) *Manager {
@@ -286,7 +333,7 @@ func (m *Manager) Start(parent context.Context) error {
 	mux.HandleFunc("/v1/sync", m.handleSync)
 
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           m.requirePairAuth(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -528,6 +575,11 @@ func (m *Manager) handleSync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	_, peerID := m.pairAuth()
+	if bundle.SenderID != peerID {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	reply := m.handler.ApplySyncBundle(bundle)
 	writeJSON(w, reply)
 }
@@ -555,6 +607,7 @@ func (m *Manager) fetchStateURL(ctx context.Context, url string) (PeerState, err
 	if err != nil {
 		return out, err
 	}
+	m.setClientAuthHeaders(req)
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return out, err
@@ -630,6 +683,7 @@ func (m *Manager) postJSON(ctx context.Context, url string, body any, out any) e
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	m.setClientAuthHeaders(req)
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return err

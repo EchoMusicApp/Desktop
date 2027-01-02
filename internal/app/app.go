@@ -287,7 +287,12 @@ func (a *app) update(fn func()) {
 
 func (a *app) refresh() { a.desktop.invalidate() }
 
-func (a *app) saveSettings() { a.saver.Save(&a.settings) }
+func (a *app) saveSettings() {
+	if a.lan != nil {
+		a.lan.SetPairAuth(a.settings.PairToken, a.settings.PairedPeerID)
+	}
+	a.saver.Save(&a.settings)
+}
 
 func (a *app) client() *youtube.Client {
 	if s := a.account.session; s != nil {
